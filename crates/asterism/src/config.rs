@@ -21,8 +21,11 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_agents: BTreeMap<String, CustomAgent>,
     /// Non-secret integration setting values, by integration name; secrets live in `secrets.toml`.
-    #[serde(default, alias = "plugins", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub integrations: BTreeMap<String, BTreeMap<String, toml::Value>>,
+    /// Left over from before the built-in integrations; merged into `integrations` on load.
+    #[serde(default, skip_serializing)]
+    pub plugins: BTreeMap<String, BTreeMap<String, toml::Value>>,
     /// Forge for `owner/repo` shorthand; the first installed forge when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_forge: Option<String>,
@@ -82,9 +85,18 @@ impl Config {
     /// Reads the node config; a missing file means no customisation.
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|e| {
-                Error::new(ErrorKind::InvalidParams, format!("{}: {e}", path.display()))
-            }),
+            Ok(text) => {
+                let mut config: Self = toml::from_str(&text).map_err(|e| {
+                    Error::new(ErrorKind::InvalidParams, format!("{}: {e}", path.display()))
+                })?;
+                for (name, legacy) in std::mem::take(&mut config.plugins) {
+                    let values = config.integrations.entry(name).or_default();
+                    for (key, value) in legacy {
+                        values.entry(key).or_insert(value);
+                    }
+                }
+                Ok(config)
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
@@ -230,13 +242,34 @@ mod tests {
 
     #[test]
     fn config_reads_legacy_plugins_section() {
-        let config: Config = toml::from_str("[plugins.linear]\nfoo = 1\n").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[plugins.linear]\nfoo = 1\n").unwrap();
+        let config = Config::load(&path).unwrap();
         assert_eq!(
             config.integrations["linear"]["foo"],
             toml::Value::Integer(1)
         );
         let text = toml::to_string(&config).unwrap();
         assert!(text.contains("[integrations.linear]"), "{text}");
+    }
+
+    #[test]
+    fn config_merges_legacy_plugins_with_integrations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[plugins.linear]\nfoo = 1\nbar = 2\n[plugins.github]\nx = 3\n[integrations.linear]\nfoo = 9\n",
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        let int = toml::Value::Integer;
+        assert_eq!(config.integrations["linear"]["foo"], int(9));
+        assert_eq!(config.integrations["linear"]["bar"], int(2));
+        assert_eq!(config.integrations["github"]["x"], int(3));
+        let text = toml::to_string(&config).unwrap();
+        assert!(!text.contains("plugins"), "{text}");
     }
 
     #[test]
