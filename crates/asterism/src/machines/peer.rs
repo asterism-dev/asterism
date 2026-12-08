@@ -267,7 +267,7 @@ mod tests {
             method::SESSION_SEND,
             method::PROJECT_ADD,
             method::PROJECT_ENSURE,
-            method::PLUGIN_SET_SETTINGS,
+            method::INTEGRATION_SET_SETTINGS,
             method::AGENT_CONFIG_SET,
             method::AGENT_PRESETS,
             method::CUSTOM_AGENT_SET,
@@ -275,7 +275,6 @@ mod tests {
             method::NODE_CONFIG_SET,
             method::REMOTE_DEVICE_ADD,
             method::MACHINE_ADD,
-            method::STORE_ADD,
         ] {
             assert!(!machine_allowed(name), "{name}");
         }

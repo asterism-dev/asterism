@@ -213,14 +213,14 @@ fn hook_with_hung_stdin_returns_promptly() {
 }
 
 #[test]
-fn claude_hook_payloads_are_normalized_by_the_plugin() {
+fn claude_hook_payloads_are_normalized_by_the_cli() {
     let node = Node::new();
     let task = node.json(&["task", "new", "--no-agent", "idle prompt"])["task"]["id"].to_string();
     let session =
         node.json(&["session", "start", &task, "--", "sh", "-c", "sleep 30"])["id"].to_string();
     let hook = |event: &str, payload: &[u8]| {
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_asterism-plugin-claude"))
-            .args(["hook", event])
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_asterism"))
+            .args(["claude-hook", event])
             .env("ASTERISM_HOME", node.home())
             .env("ASTERISM_SESSION", &session)
             .env("ASTERISM_CLI", env!("CARGO_BIN_EXE_asterism"))
@@ -258,8 +258,8 @@ fn claude_subagent_hooks_track_start_and_stop() {
     let session =
         node.json(&["session", "start", &task, "--", "sh", "-c", "sleep 30"])["id"].to_string();
     let hook = |event: &str, payload: &[u8]| {
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_asterism-plugin-claude"))
-            .args(["hook", event])
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_asterism"))
+            .args(["claude-hook", event])
             .env("ASTERISM_HOME", node.home())
             .env("ASTERISM_SESSION", &session)
             .env("ASTERISM_CLI", env!("CARGO_BIN_EXE_asterism"))

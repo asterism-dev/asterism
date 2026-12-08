@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use asterism_proto::paths::Paths;
 use asterism_proto::rpc::ErrorKind;
-use asterism_proto::types::{PluginSettings, SettingSpec, SettingType};
+use asterism_proto::types::{IntegrationSettings, SettingSpec, SettingType};
 use serde_json::{Map, Value};
 
 use crate::agent_settings::{write_atomic, SAVE_LOCK};
@@ -63,13 +63,13 @@ pub fn write_private(path: &Path, contents: &str) -> Result<()> {
     Ok(result?)
 }
 
-/// Every value the plugin receives: stored values and secrets, defaults for the rest.
-pub fn resolved(paths: &Paths, plugin: &str, schema: &[SettingSpec]) -> Result<Map<String, Value>> {
+/// Every value the integration receives: stored values and secrets, defaults for the rest.
+pub fn resolved(paths: &Paths, name: &str, schema: &[SettingSpec]) -> Result<Map<String, Value>> {
     let stored = Config::load(&paths.config())?
-        .plugins
-        .remove(plugin)
+        .integrations
+        .remove(name)
         .unwrap_or_default();
-    let secrets = load_secrets(paths)?.remove(plugin).unwrap_or_default();
+    let secrets = load_secrets(paths)?.remove(name).unwrap_or_default();
     let mut values = Map::new();
     for spec in schema {
         let value = match spec.kind {
@@ -88,7 +88,7 @@ pub fn resolved(paths: &Paths, plugin: &str, schema: &[SettingSpec]) -> Result<M
 /// Like `resolved`, but never reads or returns a `Secret` setting.
 pub fn non_secret_values(
     paths: &Paths,
-    plugin: &str,
+    name: &str,
     schema: &[SettingSpec],
 ) -> Result<Map<String, Value>> {
     let open: Vec<SettingSpec> = schema
@@ -96,7 +96,7 @@ pub fn non_secret_values(
         .filter(|s| s.kind != SettingType::Secret)
         .cloned()
         .collect();
-    resolved(paths, plugin, &open)
+    resolved(paths, name, &open)
 }
 
 /// What to push to a machine: the hub's value or `null` (reset) for each non-secret key the machine knows.
@@ -122,18 +122,18 @@ pub fn settings_update(
         .collect()
 }
 
-pub fn view(paths: &Paths, plugin: &str, schema: &[SettingSpec]) -> Result<PluginSettings> {
+pub fn view(paths: &Paths, name: &str, schema: &[SettingSpec]) -> Result<IntegrationSettings> {
     let is_secret = |key: &str| {
         schema
             .iter()
             .any(|s| s.key == key && s.kind == SettingType::Secret)
     };
-    let mut settings = PluginSettings {
+    let mut settings = IntegrationSettings {
         schema: schema.to_vec(),
         values: BTreeMap::new(),
         secrets_set: Vec::new(),
     };
-    for (key, value) in resolved(paths, plugin, schema)? {
+    for (key, value) in resolved(paths, name, schema)? {
         if is_secret(&key) {
             settings.secrets_set.push(key);
         } else {
@@ -144,8 +144,8 @@ pub fn view(paths: &Paths, plugin: &str, schema: &[SettingSpec]) -> Result<Plugi
 }
 
 /// Titles of required settings without a value.
-pub fn missing(paths: &Paths, plugin: &str, schema: &[SettingSpec]) -> Result<Vec<String>> {
-    let values = resolved(paths, plugin, schema)?;
+pub fn missing(paths: &Paths, name: &str, schema: &[SettingSpec]) -> Result<Vec<String>> {
+    let values = resolved(paths, name, schema)?;
     Ok(schema
         .iter()
         .filter(|s| s.required && !values.contains_key(&s.key))
@@ -183,7 +183,7 @@ pub(crate) fn check(spec: &SettingSpec, value: &Value) -> Result<()> {
 /// Applies updates; `null` restores the default or clears a secret.
 pub fn save(
     paths: &Paths,
-    plugin: &str,
+    name: &str,
     schema: &[SettingSpec],
     updates: &BTreeMap<String, Value>,
 ) -> Result<()> {
@@ -199,8 +199,8 @@ pub fn save(
     let _guard = crate::lock(&SAVE_LOCK);
     let mut config = Config::load(&paths.config())?;
     let mut secrets = load_secrets(paths)?;
-    let stored = config.plugins.entry(plugin.to_string()).or_default();
-    let stored_secrets = secrets.entry(plugin.to_string()).or_default();
+    let stored = config.integrations.entry(name.to_string()).or_default();
+    let stored_secrets = secrets.entry(name.to_string()).or_default();
     for (spec, value) in checked {
         match (spec.kind, value) {
             (_, Value::Null) => {
@@ -217,7 +217,7 @@ pub fn save(
             }
         }
     }
-    config.plugins.retain(|_, values| !values.is_empty());
+    config.integrations.retain(|_, values| !values.is_empty());
     secrets.retain(|_, values| !values.is_empty());
     let text =
         toml::to_string(&secrets).map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
@@ -320,7 +320,7 @@ mod tests {
 
         let config = std::fs::read_to_string(paths.config()).unwrap();
         assert!(
-            config.contains("[plugins.echo]") && !config.contains("s3cret"),
+            config.contains("[integrations.echo]") && !config.contains("s3cret"),
             "{config}"
         );
         let mode = std::fs::metadata(paths.secrets())
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn malformed_secrets_file_error_does_not_leak_secret() {
         let (_dir, paths) = temp_paths();
-        std::fs::write(paths.secrets(), "[plugins.echo]\ntoken = \"s3cret").unwrap();
+        std::fs::write(paths.secrets(), "[integrations.echo]\ntoken = \"s3cret").unwrap();
         let err = resolved(&paths, "echo", &schema()).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Internal);
         assert!(!err.message.contains("s3cret"), "{}", err.message);

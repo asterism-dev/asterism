@@ -10,7 +10,7 @@ fn daemon() -> (tempfile::TempDir, std::sync::Arc<Daemon>) {
         Paths {
             home: home.path().to_path_buf(),
         },
-        common::daemon_options(),
+        Default::default(),
     )
     .unwrap();
     (home, daemon)

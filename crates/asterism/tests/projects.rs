@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use asterism_core::daemon::{Daemon, DaemonOptions};
 use asterism_core::git;
+use asterism_core::integrations::github::GitHub;
+use asterism_core::integrations::Integrations;
 use asterism_core::paths::Paths;
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::*;
@@ -51,8 +53,8 @@ fn setup(create_fails: bool) -> Env {
         },
         DaemonOptions {
             git_env: git_env(),
-            plugin_env: vec![("ASTERISM_GH".into(), gh.display().to_string())],
-            ..common::daemon_options()
+            integrations: Some(Integrations::with(vec![Arc::new(GitHub::with_gh(gh))])),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -394,7 +396,7 @@ async fn local_projects_without_remote_use_local_owner() {
 }
 
 #[tokio::test]
-async fn forge_status_comes_from_the_github_plugin() {
+async fn forge_status_comes_from_the_github_integration() {
     let env = setup(false);
     assert_eq!(
         env.daemon
@@ -894,7 +896,7 @@ async fn startup_removes_the_obsolete_claude_settings_file() {
         Paths {
             home: home.path().to_path_buf(),
         },
-        common::daemon_options(),
+        Default::default(),
     )
     .unwrap();
     assert!(!stale.exists());

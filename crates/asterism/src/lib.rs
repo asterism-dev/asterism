@@ -11,12 +11,12 @@ pub mod error;
 pub mod files;
 pub mod git;
 pub mod hibernate;
+pub mod integration_settings;
 pub mod integrations;
 pub mod login_path;
 pub mod machines;
 pub mod node_settings;
 pub mod paths;
-pub mod plugins;
 pub mod pr_status;
 pub mod proc_stats;
 pub mod remote;
@@ -73,7 +73,6 @@ pub async fn run_with_options(paths: Paths, options: DaemonOptions) -> io::Resul
         }
     });
     if role == Role::Node {
-        tokio::spawn(daemon.clone().store_refresh_loop());
         tokio::spawn(daemon.clone().pr_poll_loop());
         tokio::spawn(daemon.clone().hibernate_loop());
         tokio::spawn(daemon.clone().archive_cleanup_loop());

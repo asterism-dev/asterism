@@ -20,7 +20,21 @@ use super::{
     blocking, unknown_method, CallFuture, ForgeDecl, Integration, IntegrationSpec, TaskSourceDecl,
 };
 
-pub struct GitHub;
+pub struct GitHub {
+    gh: PathBuf,
+}
+
+impl GitHub {
+    pub fn with_gh(gh: PathBuf) -> Self {
+        Self { gh }
+    }
+}
+
+impl Default for GitHub {
+    fn default() -> Self {
+        Self::with_gh(PathBuf::from("gh"))
+    }
+}
 
 fn spec() -> &'static IntegrationSpec {
     static SPEC: std::sync::OnceLock<IntegrationSpec> = std::sync::OnceLock::new();
@@ -44,12 +58,6 @@ fn spec() -> &'static IntegrationSpec {
     })
 }
 
-fn gh_bin() -> PathBuf {
-    std::env::var_os("ASTERISM_GH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("gh"))
-}
-
 impl Integration for GitHub {
     fn spec(&self) -> &IntegrationSpec {
         spec()
@@ -61,26 +69,21 @@ impl Integration for GitHub {
         raw: Value,
         _settings: Map<String, Value>,
     ) -> CallFuture<'a> {
-        let method_name = method_name.to_string();
-        Box::pin(blocking(move || handle(&method_name, raw)))
+        let (method_name, gh) = (method_name.to_string(), self.gh.clone());
+        Box::pin(blocking(move || handle(&gh, &method_name, raw)))
     }
 }
 
-fn handle(method_name: &str, raw: Value) -> Result<Value, RpcError> {
-    let gh = gh_bin();
+fn handle(gh: &Path, method_name: &str, raw: Value) -> Result<Value, RpcError> {
     match method_name {
         method::FORGE_REVIEW_GET => {
             let p: ReviewGetForgeParams = params(raw)?;
-            to_value(review::get(
-                &gh,
-                Path::new(&p.pr.project_path),
-                p.pr.number,
-            )?)
+            to_value(review::get(gh, Path::new(&p.pr.project_path), p.pr.number)?)
         }
         method::FORGE_REVIEW_COMMENT => {
             let p: ReviewCommentForgeParams = params(raw)?;
             review::comment(
-                &gh,
+                gh,
                 Path::new(&p.pr.project_path),
                 p.pr.number,
                 &p.path,
@@ -93,18 +96,18 @@ fn handle(method_name: &str, raw: Value) -> Result<Value, RpcError> {
         }
         method::FORGE_REVIEW_REPLY => {
             let p: ReviewReplyForgeParams = params(raw)?;
-            review::reply(&gh, Path::new(&p.pr.project_path), &p.thread_id, &p.body)?;
+            review::reply(gh, Path::new(&p.pr.project_path), &p.thread_id, &p.body)?;
             Ok(Value::Null)
         }
         method::FORGE_REVIEW_RESOLVE => {
             let p: ReviewResolveForgeParams = params(raw)?;
-            review::resolve(&gh, Path::new(&p.pr.project_path), &p.thread_id, p.resolved)?;
+            review::resolve(gh, Path::new(&p.pr.project_path), &p.thread_id, p.resolved)?;
             Ok(Value::Null)
         }
         method::FORGE_REVIEW_SET_VIEWED => {
             let p: ReviewViewedForgeParams = params(raw)?;
             review::set_viewed(
-                &gh,
+                gh,
                 Path::new(&p.pr.project_path),
                 p.pr.number,
                 &p.path,
@@ -115,7 +118,7 @@ fn handle(method_name: &str, raw: Value) -> Result<Value, RpcError> {
         method::FORGE_REVIEW_SUBMIT => {
             let p: ReviewSubmitForgeParams = params(raw)?;
             review::submit(
-                &gh,
+                gh,
                 Path::new(&p.pr.project_path),
                 p.pr.number,
                 p.event,
@@ -125,41 +128,37 @@ fn handle(method_name: &str, raw: Value) -> Result<Value, RpcError> {
         }
         method::FORGE_REVIEW_ADD_COMMENT => {
             let p: ReviewAddCommentForgeParams = params(raw)?;
-            review::add_comment(&gh, Path::new(&p.pr.project_path), p.pr.number, &p.body)?;
+            review::add_comment(gh, Path::new(&p.pr.project_path), p.pr.number, &p.body)?;
             Ok(Value::Null)
         }
         method::FORGE_CHECKS_LOG => {
             let p: CheckForgeParams = params(raw)?;
-            to_value(checks::log(
-                &gh,
-                Path::new(&p.pr.project_path),
-                &p.check_id,
-            )?)
+            to_value(checks::log(gh, Path::new(&p.pr.project_path), &p.check_id)?)
         }
         method::FORGE_CHECKS_RERUN => {
             let p: CheckForgeParams = params(raw)?;
-            checks::rerun(&gh, Path::new(&p.pr.project_path), &p.check_id)?;
+            checks::rerun(gh, Path::new(&p.pr.project_path), &p.check_id)?;
             Ok(Value::Null)
         }
-        method::FORGE_STATUS => to_value(gh::status(&gh)),
+        method::FORGE_STATUS => to_value(gh::status(gh)),
         method::FORGE_LIST_REPOS => {
-            to_value(gh::repos(&gh, &params::<ListReposParams>(raw)?.owner)?)
+            to_value(gh::repos(gh, &params::<ListReposParams>(raw)?.owner)?)
         }
         method::FORGE_RESOLVE_OWNER => {
             let p: ResolveOwnerParams = params(raw)?;
             to_value(ResolveOwnerResult {
-                owner: gh::resolve_owner(&gh::status(&gh), &p.owner, p.visibility)?,
+                owner: gh::resolve_owner(&gh::status(gh), &p.owner, p.visibility)?,
             })
         }
         method::FORGE_CLONE => {
             let p: CloneParams = params(raw)?;
-            gh::clone(&gh, &p.owner, &p.repo, Path::new(&p.target), &p.git_env)?;
+            gh::clone(gh, &p.owner, &p.repo, Path::new(&p.target), &p.git_env)?;
             Ok(Value::Null)
         }
         method::FORGE_CREATE_REMOTE => {
             let p: CreateRemoteParams = params(raw)?;
             gh::create(
-                &gh,
+                gh,
                 &p.owner,
                 &p.name,
                 p.visibility,
@@ -171,7 +170,7 @@ fn handle(method_name: &str, raw: Value) -> Result<Value, RpcError> {
         method::FORGE_PULL_REQUESTS => {
             let p: PullRequestsParams = params(raw)?;
             to_value(gh::pull_requests(
-                &gh,
+                gh,
                 Path::new(&p.project_path),
                 &p.branches,
             )?)
@@ -179,7 +178,7 @@ fn handle(method_name: &str, raw: Value) -> Result<Value, RpcError> {
         method::FORGE_SEARCH_PULL_REQUESTS => {
             let p: SearchPullRequestsParams = params(raw)?;
             to_value(gh::search_pull_requests(
-                &gh,
+                gh,
                 Path::new(&p.project_path),
                 &p.query,
                 p.state,
@@ -201,7 +200,7 @@ fn handle(method_name: &str, raw: Value) -> Result<Value, RpcError> {
         method::TASK_SOURCE_SEARCH => {
             let p: SearchIssuesParams = params(raw)?;
             to_value(gh::search_issues(
-                &gh,
+                gh,
                 Path::new(&p.project_path),
                 &p.query,
                 p.assigned_to_me,
@@ -209,7 +208,7 @@ fn handle(method_name: &str, raw: Value) -> Result<Value, RpcError> {
         }
         method::TASK_SOURCE_GET => {
             let p: GetIssueParams = params(raw)?;
-            to_value(gh::get_issue(&gh, Path::new(&p.project_path), &p.key)?)
+            to_value(gh::get_issue(gh, Path::new(&p.project_path), &p.key)?)
         }
         other => Err(unknown_method(other)),
     }

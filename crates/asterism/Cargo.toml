@@ -16,23 +16,10 @@ path = "src/bin/asterismd.rs"
 name = "asterism"
 path = "src/bin/asterism/main.rs"
 
-[[bin]]
-name = "asterism-plugin-github"
-path = "src/bin/asterism-plugin-github/main.rs"
-
-[[bin]]
-name = "asterism-plugin-claude"
-path = "src/bin/asterism-plugin-claude/main.rs"
-
-[[bin]]
-name = "asterism-plugin-linear"
-path = "src/bin/asterism-plugin-linear/main.rs"
-
 [features]
 test-fixtures = []
 
 [dependencies]
-asterism-plugin = { path = "../asterism-plugin" }
 asterism-proto = { path = "../asterism-proto" }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

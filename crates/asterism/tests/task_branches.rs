@@ -46,7 +46,7 @@ fn setup() -> Env {
         repo.path(),
         &["update-ref", "-d", "refs/remotes/origin/feature/pr"],
     );
-    let daemon = Daemon::with_options(paths, common::daemon_options()).unwrap();
+    let daemon = Daemon::with_options(paths, Default::default()).unwrap();
     let project_id = daemon
         .add_project(&repo.path().display().to_string())
         .unwrap()

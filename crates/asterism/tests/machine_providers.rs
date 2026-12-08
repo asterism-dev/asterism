@@ -1,12 +1,17 @@
+#![cfg(feature = "test-fixtures")]
+
 mod common;
 
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use asterism_core::daemon::{Daemon, DaemonOptions};
+use asterism_core::integrations::fixtures::VmFake;
+use asterism_core::integrations::observatory::Observatory;
+use asterism_core::integrations::{Integration, Integrations};
 use asterism_core::paths::Paths;
 use asterism_core::store::StoredProvider;
 use asterism_proto::client::Client;
@@ -18,49 +23,32 @@ use serde_json::{json, Value};
 use tokio::net::UnixStream;
 use tokio_tungstenite::tungstenite::Message;
 
-fn vmfake_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins/vmfake")
+fn integrations(list: Vec<Arc<dyn Integration>>) -> Option<Integrations> {
+    Some(Integrations::with(list))
 }
 
-fn options(vms: &Path, fail: &str) -> DaemonOptions {
-    DaemonOptions {
-        plugin_env: vec![
-            ("FIXTURE_VMS".into(), vms.display().to_string()),
-            ("FIXTURE_FAIL".into(), fail.into()),
-        ],
-        ..common::daemon_options()
-    }
-}
-
-fn link_vmfake(paths: &Paths) {
-    std::fs::create_dir_all(paths.plugins_dir()).unwrap();
-    std::fs::write(
-        paths.plugin_links(),
-        format!(
-            "[links]\nvmfake = {:?}\n",
-            vmfake_dir().display().to_string()
-        ),
-    )
-    .unwrap();
-}
-
-fn daemon(home: &Path, fail: &str) -> Arc<Daemon> {
+fn daemon_with(home: &Path, fail: &str, extra: Vec<Arc<dyn Integration>>) -> Arc<Daemon> {
     let paths = Paths {
         home: home.join("h"),
     };
     paths.ensure_dirs().unwrap();
-    link_vmfake(&paths);
     let vms = home.join("vms.json");
-    std::fs::write(
-        &vms,
-        json!({"vms": {
-            "a": {"name": "one", "state": "running", "destination": "u@one"},
-            "b": {"name": "two", "state": "hibernated", "destination": "u@two"},
-        }, "calls": []})
-        .to_string(),
-    )
-    .unwrap();
-    Daemon::with_options(paths, options(&vms, fail)).unwrap()
+    std::fs::write(&vms, fixture_vms().to_string()).unwrap();
+    let mut list: Vec<Arc<dyn Integration>> = vec![Arc::new(VmFake {
+        vms,
+        fail: fail.into(),
+        ..VmFake::default()
+    })];
+    list.extend(extra);
+    let options = DaemonOptions {
+        integrations: integrations(list),
+        ..Default::default()
+    };
+    Daemon::with_options(paths, options).unwrap()
+}
+
+fn daemon(home: &Path, fail: &str) -> Arc<Daemon> {
+    daemon_with(home, fail, Vec::new())
 }
 
 #[tokio::test]
@@ -90,6 +78,21 @@ async fn machine_provider_list_reports_plugin_errors_per_provider() {
 }
 
 #[tokio::test]
+async fn machine_providers_reports_failing_provider() {
+    let home = tempfile::tempdir().unwrap();
+    let observatory = Observatory::with_bin(PathBuf::from("/nonexistent"), Duration::ZERO);
+    let d = daemon_with(home.path(), "", vec![Arc::new(observatory)]);
+    let all = d.machine_providers().await.unwrap();
+    assert_eq!(all.len(), 2);
+    let find = |id: &str| all.iter().find(|p| p.provider == id).unwrap();
+    assert_eq!(
+        find("observatory").error.as_deref(),
+        Some("observatory CLI not found on PATH")
+    );
+    assert_eq!(find("vmfake").vms.len(), 2);
+}
+
+#[tokio::test]
 async fn machine_provider_list_denied_to_remote_devices() {
     let home = tempfile::tempdir().unwrap();
     let paths = Paths {
@@ -100,7 +103,7 @@ async fn machine_provider_list_denied_to_remote_devices() {
         paths,
         DaemonOptions {
             remote_retry: Duration::from_millis(100),
-            ..common::daemon_options()
+            ..Default::default()
         },
     ));
     for _ in 0..100 {
@@ -252,7 +255,7 @@ async fn hibernated_machine_survives_restart_without_connecting() {
         paths,
         DaemonOptions {
             ssh_bin: fake.bin(),
-            ..common::daemon_options()
+            ..Default::default()
         },
     )
     .unwrap();
@@ -349,6 +352,15 @@ fn fixture_vms() -> Value {
     }, "calls": []})
 }
 
+fn provisioning_vmfake(home: &Path) -> VmFake {
+    VmFake {
+        vms: home.join("vms.json"),
+        destination: "u@created".into(),
+        resume_destination: "u@resumed".into(),
+        ..VmFake::default()
+    }
+}
+
 fn provisioning_options(home: &Path, fake: &common::FakeSsh) -> DaemonOptions {
     let keygen = home.join("keygen");
     std::fs::write(
@@ -362,38 +374,38 @@ fn provisioning_options(home: &Path, fake: &common::FakeSsh) -> DaemonOptions {
     std::fs::set_permissions(&keygen, std::fs::Permissions::from_mode(0o755)).unwrap();
     DaemonOptions {
         keygen_bin: keygen,
-        plugin_env: vec![
-            (
-                "FIXTURE_VMS".into(),
-                home.join("vms.json").display().to_string(),
-            ),
-            ("FIXTURE_DESTINATION".into(), "u@created".into()),
-            ("FIXTURE_RESUME_DESTINATION".into(), "u@resumed".into()),
-        ],
+        integrations: integrations(vec![Arc::new(provisioning_vmfake(home))]),
         ssh_bin: fake.bin(),
         machine_bins_dir: Some(fake.bins_dir()),
         machine_health_interval: Duration::from_millis(200),
         machine_health_timeout: Duration::from_secs(2),
         machine_backoff_max: Duration::from_millis(300),
-        ..common::daemon_options()
+        ..Default::default()
     }
 }
 
 async fn provisioning() -> Provisioning {
-    provisioning_with(|_| {}).await
+    provisioning_with(|_, _| {}).await
 }
 
-async fn provisioning_with(configure: impl FnOnce(&mut DaemonOptions)) -> Provisioning {
+async fn provisioning_with(
+    configure: impl FnOnce(&mut DaemonOptions, &mut VmFake),
+) -> Provisioning {
     let home = tempfile::tempdir().unwrap();
     let fake = common::FakeSsh::new();
     let paths = Paths {
         home: home.path().join("h"),
     };
     paths.ensure_dirs().unwrap();
-    link_vmfake(&paths);
     std::fs::write(home.path().join("vms.json"), fixture_vms().to_string()).unwrap();
     let mut options = provisioning_options(home.path(), &fake);
-    configure(&mut options);
+    let mut vmfake = provisioning_vmfake(home.path());
+    configure(&mut options, &mut vmfake);
+    // Claude too, for tasks that start an agent on the VM.
+    let builtin = Integrations::builtin(asterism_core::daemon::default_cli(), &paths);
+    let mut list = builtin.agents_only().all().to_vec();
+    list.push(Arc::new(vmfake));
+    options.integrations = integrations(list);
     let d = Daemon::with_options(paths, options).unwrap();
 
     let work = home.path().join("work");
@@ -564,7 +576,6 @@ async fn pending_vm_is_cleaned_up_at_startup() {
         home: home.path().join("h"),
     };
     paths.ensure_dirs().unwrap();
-    link_vmfake(&paths);
     let mut vms = fixture_vms();
     vms["vms"]["x"] = json!({"name": "vm-x", "state": "running", "destination": "u@x"});
     std::fs::write(home.path().join("vms.json"), vms.to_string()).unwrap();
@@ -626,7 +637,7 @@ async fn new_vm_named_like_a_provider_vm_creates_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_required_create_option_is_rejected() {
-    let p = provisioning_with(|o| o.plugin_env.push(("FIXTURE_REQUIRED".into(), "1".into()))).await;
+    let p = provisioning_with(|_, f| f.require_region = true).await;
 
     let err = p.create(new_vm(json!({}))).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidParams);
@@ -657,7 +668,7 @@ async fn machine_id_excludes_provider_machine() {
 async fn failed_connect_deletes_new_vm() {
     let empty_bins = tempfile::tempdir().unwrap();
     let bins = empty_bins.path().to_path_buf();
-    let p = provisioning_with(|o| o.machine_bins_dir = Some(bins)).await;
+    let p = provisioning_with(|o, _| o.machine_bins_dir = Some(bins)).await;
 
     let err = p.create(new_vm(json!({}))).await.unwrap_err();
 
@@ -672,11 +683,7 @@ async fn failed_connect_deletes_new_vm() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_create_keeps_pending_vm_for_the_sweep() {
-    let p = provisioning_with(|o| {
-        o.plugin_env
-            .push(("FIXTURE_FAIL".into(), "machine_provider.create".into()))
-    })
-    .await;
+    let p = provisioning_with(|_, f| f.fail = "machine_provider.create".into()).await;
 
     p.create(new_vm(json!({}))).await.unwrap_err();
 
@@ -782,11 +789,7 @@ async fn resume_with_new_destination_updates_machine() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn resume_with_same_destination_keeps_host_key_strict() {
-    let p = provisioning_with(|o| {
-        o.plugin_env
-            .push(("FIXTURE_RESUME_DESTINATION".into(), String::new()))
-    })
-    .await;
+    let p = provisioning_with(|_, f| f.resume_destination = String::new()).await;
     let task = p.create(new_vm(json!({}))).await.unwrap().task;
     p.d.archive_task(task.id).await.unwrap();
     let ssh_before = std::fs::read_to_string(p.fake.bin().with_file_name("calls")).unwrap();
@@ -860,11 +863,7 @@ async fn deleting_one_of_two_archived_tasks_wakes_and_rehibernates() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn vm_delete_failure_is_a_warning() {
-    let p = provisioning_with(|o| {
-        o.plugin_env
-            .push(("FIXTURE_FAIL".into(), "machine_provider.delete".into()))
-    })
-    .await;
+    let p = provisioning_with(|_, f| f.fail = "machine_provider.delete".into()).await;
     let task = p.create(new_vm(json!({}))).await.unwrap().task;
 
     let result = p.d.delete_task(task.id, false).await.unwrap();
@@ -1017,11 +1016,7 @@ async fn read_only_views_do_not_wake_hibernated_vm() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn destination_read_as_an_ssh_option_is_rejected() {
-    let p = provisioning_with(|o| {
-        o.plugin_env
-            .push(("FIXTURE_DESTINATION".into(), "-oProxyCommand=x".into()))
-    })
-    .await;
+    let p = provisioning_with(|_, f| f.destination = "-oProxyCommand=x".into()).await;
 
     let err = p.create(new_vm(json!({}))).await.unwrap_err();
 

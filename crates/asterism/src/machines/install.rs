@@ -20,7 +20,7 @@ const SSH_OPTIONS: &[&str] = &[
     "-o",
     "ServerAliveCountMax=2",
 ];
-const BINARIES: [&str; 3] = ["asterismd", "asterism", "asterism-plugin-claude"];
+const BINARIES: [&str; 2] = ["asterismd", "asterism"];
 const INSTALL_DIR: &str = r#"d="$HOME/.asterism-machine/bin/$1""#;
 
 pub fn default_ssh_bin() -> PathBuf {

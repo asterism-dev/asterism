@@ -67,11 +67,10 @@ pub struct Integrations {
 type Found<'a, D> = Option<(&'a Arc<dyn Integration>, &'a D)>;
 
 impl Integrations {
-    pub fn builtin(cli: PathBuf) -> Self {
-        let claude_data = Paths::from_env().integration_data("claude");
+    pub fn builtin(cli: PathBuf, paths: &Paths) -> Self {
         Self::with(vec![
-            Arc::new(claude::Claude::new(cli, claude_data)),
-            Arc::new(github::GitHub),
+            Arc::new(claude::Claude::new(cli, paths.integration_data("claude"))),
+            Arc::new(github::GitHub::default()),
             Arc::new(linear::Linear),
             Arc::new(observatory::Observatory::new()),
         ])
@@ -149,7 +148,10 @@ mod tests {
     use serde_json::json;
 
     fn builtin() -> Integrations {
-        Integrations::builtin(PathBuf::from("/x/asterism"))
+        let paths = Paths {
+            home: PathBuf::from("/x/home"),
+        };
+        Integrations::builtin(PathBuf::from("/x/asterism"), &paths)
     }
 
     #[tokio::test]

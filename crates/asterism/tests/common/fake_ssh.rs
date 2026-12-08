@@ -59,11 +59,6 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
         std::fs::create_dir_all(&bins).unwrap();
         symlink(env!("CARGO_BIN_EXE_asterismd"), bins.join("asterismd")).unwrap();
         symlink(env!("CARGO_BIN_EXE_asterism"), bins.join("asterism")).unwrap();
-        symlink(
-            env!("CARGO_BIN_EXE_asterism-plugin-claude"),
-            bins.join("asterism-plugin-claude"),
-        )
-        .unwrap();
         Self { root, home }
     }
 

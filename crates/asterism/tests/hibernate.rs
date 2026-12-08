@@ -1,3 +1,5 @@
+#![cfg(feature = "test-fixtures")]
+
 mod common;
 
 use std::sync::Arc;
@@ -15,21 +17,19 @@ struct Fixture {
     session: i64,
 }
 
-fn options() -> DaemonOptions {
-    DaemonOptions {
-        hibernate_minute: Duration::from_millis(10),
-        ..common::daemon_options()
-    }
-}
-
 fn open(home: &std::path::Path) -> Arc<Daemon> {
     let paths = Paths {
         home: home.join("h"),
     };
-    Daemon::with_options(paths, options()).unwrap()
+    let options = DaemonOptions {
+        hibernate_minute: Duration::from_millis(10),
+        integrations: common::with_echo(&paths, Default::default()),
+        ..Default::default()
+    };
+    Daemon::with_options(paths, options).unwrap()
 }
 
-/// A daemon with the echo plugin, hibernating echo-agent after one (shortened) minute.
+/// A daemon with the echo fixture, hibernating echo-agent after one (shortened) minute.
 fn setup() -> (tempfile::TempDir, tempfile::TempDir, Arc<Daemon>, Project) {
     let home = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
@@ -38,8 +38,7 @@ fn setup() -> (tempfile::TempDir, tempfile::TempDir, Arc<Daemon>, Project) {
         home: home.path().join("h"),
     };
     paths.ensure_dirs().unwrap();
-    common::link_fixture(&paths);
-    common::set_fixture_token(&paths);
+    common::set_echo_token(&paths);
     let daemon = open(home.path());
     // The home path in the agent's argv lets tests signal exactly this test's process.
     let config = AgentConfig {

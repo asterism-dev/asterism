@@ -98,7 +98,7 @@ pub enum ErrorKind {
     PluginError,
     /// The plugin asks for permissions the caller did not accept.
     PermissionsChanged,
-    /// The plugin is missing required settings.
+    /// The integration is missing required settings.
     NeedsSetup,
     /// The method is not available to this kind of client, e.g. a remote device.
     Forbidden,

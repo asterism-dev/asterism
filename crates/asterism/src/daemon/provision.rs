@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use asterism_plugin::protocol::{
+use crate::integrations::protocol::{
     method as plugin_method, ProviderCreateParams, ProviderCreateResult, ProviderListResult,
     ProviderParams, ProviderResumeResult, ProviderVmParams,
 };
@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use super::{activity, Daemon};
 use crate::error::{Error, Result};
+use crate::integration_settings as settings;
 use crate::machines::{check_destination, install, PROVISION_READY_TIMEOUT};
-use crate::plugins::settings;
 use crate::store::StoredProvider;
 
 /// What a failed provisioning has to undo.
@@ -266,11 +266,7 @@ impl Daemon {
             // A missing provider is NotFound too, and must not count as a deleted VM.
             Err(e)
                 if e.kind == ErrorKind::NotFound
-                    && self
-                        .plugin_set()
-                        .registry
-                        .machine_provider(provider)
-                        .is_some() =>
+                    && self.integrations.machine_provider(provider).is_some() =>
             {
                 Ok(())
             }

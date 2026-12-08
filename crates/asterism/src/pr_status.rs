@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
-use asterism_plugin::protocol::BranchPr;
+use crate::integrations::protocol::BranchPr;
 use asterism_proto::types::{PrState, PullRequest};
 
 use crate::lock;

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use asterism_plugin::protocol::{method as plugin_method, ProviderResumeResult, ProviderVmParams};
+use crate::integrations::protocol::{
+    method as plugin_method, ProviderResumeResult, ProviderVmParams,
+};
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::Event;
 use serde_json::Value;

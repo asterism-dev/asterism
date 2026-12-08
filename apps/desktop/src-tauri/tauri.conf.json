@@ -13,14 +13,14 @@
       { "label": "main", "title": "asterism", "width": 1280, "height": 820, "minWidth": 800, "minHeight": 500, "dragDropEnabled": false }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; frame-src asterism-plugin: http://asterism-plugin.localhost"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {
     "active": true,
     "targets": ["app", "dmg"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
-    "externalBin": ["binaries/asterismd", "binaries/asterism", "binaries/asterism-plugin-claude", "binaries/asterism-plugin-github", "binaries/asterism-plugin-linear"],
+    "externalBin": ["binaries/asterismd", "binaries/asterism"],
     "resources": { "../dist-mobile/": "mobile/", "machine/": "machine/" },
     "macOS": { "signingIdentity": "-" }
   },

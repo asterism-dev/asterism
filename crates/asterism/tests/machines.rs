@@ -57,7 +57,7 @@ fn options(fake: &FakeSsh, role: Role, open_deadline: Duration) -> DaemonOptions
         machine_backoff_max: Duration::from_millis(300),
         machine_open_deadline: open_deadline,
         role,
-        ..common::daemon_options()
+        ..Default::default()
     }
 }
 
@@ -349,7 +349,7 @@ async fn added_machine_becomes_ready() {
 }
 
 #[tokio::test]
-async fn machine_install_includes_agent_backend() {
+async fn machine_install_includes_the_cli() {
     let (d, fake) = start_with_fake_ssh().await;
     let m = add_machine(&d, "vm").await;
     assert!(eventually_state(&d, m.id, MachineState::Ready).await);
@@ -359,7 +359,7 @@ async fn machine_install_includes_agent_backend() {
         .unwrap()
         .unwrap()
         .path();
-    let mode = std::fs::metadata(key.join("asterism-plugin-claude"))
+    let mode = std::fs::metadata(key.join("asterism"))
         .unwrap()
         .permissions()
         .mode();
@@ -2430,27 +2430,29 @@ async fn machine_status_lists_machine_agents() {
 }
 
 #[tokio::test]
-async fn cleared_plugin_setting_is_reset_on_machine() {
+async fn cleared_integration_setting_is_reset_on_machine() {
     let (daemon, d, fake) = hub(DEADLINE).await;
     let m = add_machine(&d, "vm").await;
     assert!(eventually_state(&d, m.id, MachineState::Ready).await);
 
-    let set = |value: Value| PluginSetSettingsParams {
+    let set = |value: Value| IntegrationSetSettingsParams {
         name: "claude".into(),
         values: [("trust_workspaces".to_string(), value)].into(),
     };
     let () = d
-        .call(method::PLUGIN_SET_SETTINGS, set(Value::Bool(true)))
+        .call(method::INTEGRATION_SET_SETTINGS, set(Value::Bool(true)))
         .await;
     daemon.push_agent_settings(m.id, "claude").await.unwrap();
-    let () = d.call(method::PLUGIN_SET_SETTINGS, set(Value::Null)).await;
+    let () = d
+        .call(method::INTEGRATION_SET_SETTINGS, set(Value::Null))
+        .await;
     daemon.push_agent_settings(m.id, "claude").await.unwrap();
 
     let client = machine_client(&fake).await;
-    let settings: PluginSettings = client
+    let settings: IntegrationSettings = client
         .call(
-            method::PLUGIN_SETTINGS,
-            PluginNameParams {
+            method::INTEGRATION_SETTINGS,
+            IntegrationNameParams {
                 name: "claude".into(),
             },
         )
@@ -2543,8 +2545,8 @@ async fn agent_settings_are_pushed_to_machine() {
         .await;
     let () = d
         .call(
-            method::PLUGIN_SET_SETTINGS,
-            PluginSetSettingsParams {
+            method::INTEGRATION_SET_SETTINGS,
+            IntegrationSetSettingsParams {
                 name: "claude".into(),
                 values: [("trust_workspaces".to_string(), Value::Bool(true))].into(),
             },
@@ -2570,10 +2572,10 @@ async fn agent_settings_are_pushed_to_machine() {
             ..config
         }
     );
-    let settings: PluginSettings = client
+    let settings: IntegrationSettings = client
         .call(
-            method::PLUGIN_SETTINGS,
-            PluginNameParams {
+            method::INTEGRATION_SETTINGS,
+            IntegrationNameParams {
                 name: "claude".into(),
             },
         )
@@ -2682,7 +2684,7 @@ async fn agent_session_on_machine_uses_pushed_settings() {
     let argv = &launches(&log)[0];
     let settings = fake
         .machine_home()
-        .join("plugins/data/claude/claude-settings.json");
+        .join("integrations/claude/claude-settings.json");
     assert!(argv.contains("--foo"), "{argv}");
     assert!(
         argv.contains(&format!("--settings {}", settings.display())),
@@ -2859,7 +2861,7 @@ async fn machine_peer_denies_forbidden_methods() {
     let peer = machine_peer(&daemon, 1);
     for name in [
         method::SHUTDOWN,
-        method::PLUGIN_SET_SETTINGS,
+        method::INTEGRATION_SET_SETTINGS,
         method::PROJECT_ADD,
         method::PROJECT_SET_DEFAULT_MACHINE,
         method::SESSION_HOOK,
@@ -3135,7 +3137,6 @@ async fn cli_on_machine(fake: &FakeSsh, task_id: i64, args: &[&str]) -> std::pro
             fake.machine_home().join("asterismd.sock"),
         )
         .env("ASTERISM_TASK", task_id.to_string())
-        .env("ASTERISM_OFFICIAL_STORE", "")
         .env_remove("ASTERISM_SESSION")
         .current_dir("/")
         .kill_on_drop(true)
@@ -3409,18 +3410,13 @@ async fn uplink_register_forbidden_on_node() {
 
 /// Makes the hub's bundled build differ from the one the machine runs, as an app update does.
 fn new_build(fake: &FakeSsh) {
-    let plugin = fake
-        .bins_dir()
-        .join(host_platform())
-        .join("asterism-plugin-claude");
-    std::fs::remove_file(&plugin).unwrap();
-    write_script(
-        &plugin,
-        &format!(
-            "exec '{}' \"$@\"\n",
-            env!("CARGO_BIN_EXE_asterism-plugin-claude")
-        ),
-    );
+    // A copy with a trailing byte: it hashes differently but still runs from where it is installed.
+    let cli = fake.bins_dir().join(host_platform()).join("asterism");
+    std::fs::remove_file(&cli).unwrap();
+    let mut bytes = std::fs::read(env!("CARGO_BIN_EXE_asterism")).unwrap();
+    bytes.push(0);
+    std::fs::write(&cli, bytes).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 fn installed_keys(fake: &FakeSsh) -> Vec<String> {

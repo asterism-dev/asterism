@@ -1,23 +1,27 @@
+#![cfg(feature = "test-fixtures")]
+
 mod common;
 
 use asterism_core::daemon::{issue_name, issue_prompt, Daemon};
 use asterism_core::paths::Paths;
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::*;
-use serde_json::json;
 
 fn daemon(home: &std::path::Path, token: bool, mode: &str) -> std::sync::Arc<Daemon> {
     let paths = Paths {
         home: home.join("h"),
     };
     paths.ensure_dirs().unwrap();
-    common::link_fixture(&paths);
     if token {
-        common::set_fixture_token(&paths);
+        common::set_echo_token(&paths);
     }
+    let echo = asterism_core::integrations::fixtures::Echo {
+        mode: mode.into(),
+        ..Default::default()
+    };
     let options = asterism_core::daemon::DaemonOptions {
-        plugin_env: vec![("FIXTURE_MODE".into(), mode.into())],
-        ..common::daemon_options()
+        integrations: common::with_echo(&paths, echo),
+        ..Default::default()
     };
     Daemon::with_options(paths, options).unwrap()
 }
@@ -99,7 +103,7 @@ async fn needs_setup_is_its_own_kind_and_counts_as_available() {
 }
 
 #[tokio::test]
-async fn search_and_get_reach_the_plugin() {
+async fn search_and_get_reach_the_integration() {
     let home = tempfile::tempdir().unwrap();
     let d = daemon(home.path(), true, "");
     let (_repo, project_id) = project(&d);
@@ -215,26 +219,6 @@ fn prompts_cut_long_descriptions_on_a_char_boundary() {
         "cut before the multibyte char"
     );
     assert_eq!(prompt.len(), "# T\n\nu\n\n".len() + 32 * 1024 - 1);
-}
-
-#[tokio::test]
-async fn plugins_cannot_call_task_sources() {
-    let home = tempfile::tempdir().unwrap();
-    let d = daemon(home.path(), true, "");
-    let err = d
-        .plugin_call(
-            "echo",
-            "echo.host",
-            json!({"method": "task_source.list"}),
-            Some(d.call_timeout()),
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        err.message.contains("not available to plugins"),
-        "{}",
-        err.message
-    );
 }
 
 fn issue(key: &str, title: &str, branch: Option<&str>) -> TaskIssue {

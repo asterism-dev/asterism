@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use asterism_plugin::protocol::{
+use crate::integrations::protocol::{
     self, CheckForgeParams, ForgeCommentMode, PrRef, ReviewAddCommentForgeParams,
     ReviewCommentForgeParams, ReviewGetForgeParams, ReviewReplyForgeParams,
     ReviewResolveForgeParams, ReviewSubmitForgeParams, ReviewViewedForgeParams,
@@ -69,8 +69,7 @@ impl Daemon {
             return Ok(None);
         };
         let reviews = self
-            .plugin_set()
-            .registry
+            .integrations
             .forge(&forge)
             .is_some_and(|(_, decl)| decl.reviews);
         let pr = PrRef {

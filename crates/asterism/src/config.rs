@@ -20,9 +20,9 @@ pub struct Config {
     pub agents: BTreeMap<String, AgentConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_agents: BTreeMap<String, CustomAgent>,
-    /// Non-secret plugin setting values, by plugin name; secrets live in `secrets.toml`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub plugins: BTreeMap<String, BTreeMap<String, toml::Value>>,
+    /// Non-secret integration setting values, by integration name; secrets live in `secrets.toml`.
+    #[serde(default, alias = "plugins", skip_serializing_if = "BTreeMap::is_empty")]
+    pub integrations: BTreeMap<String, BTreeMap<String, toml::Value>>,
     /// Forge for `owner/repo` shorthand; the first installed forge when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_forge: Option<String>,
@@ -226,6 +226,17 @@ mod tests {
             }),
             "command"
         );
+    }
+
+    #[test]
+    fn config_reads_legacy_plugins_section() {
+        let config: Config = toml::from_str("[plugins.linear]\nfoo = 1\n").unwrap();
+        assert_eq!(
+            config.integrations["linear"]["foo"],
+            toml::Value::Integer(1)
+        );
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("[integrations.linear]"), "{text}");
     }
 
     #[test]

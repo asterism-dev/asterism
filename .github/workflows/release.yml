@@ -89,9 +89,9 @@ jobs:
       - name: Build static Linux machine binaries
         run: |
           for arch in x86_64 aarch64; do
-            cargo zigbuild -p asterism --release --target "$arch-unknown-linux-musl" --bin asterismd --bin asterism --bin asterism-plugin-claude
+            cargo zigbuild -p asterism --release --target "$arch-unknown-linux-musl" --bin asterismd --bin asterism
             mkdir -p "machine/linux-$arch"
-            for bin in asterismd asterism asterism-plugin-claude; do cp "target/$arch-unknown-linux-musl/release/$bin" "machine/linux-$arch/"; done
+            for bin in asterismd asterism; do cp "target/$arch-unknown-linux-musl/release/$bin" "machine/linux-$arch/"; done
           done
       # Artifacts drop the executable bit; the daemon chmods each binary when it installs it on a machine.
       - uses: actions/upload-artifact@v4
@@ -133,9 +133,9 @@ jobs:
       - name: Build macOS machine binaries
         run: |
           for arch in aarch64 x86_64; do
-            cargo build -p asterism --release --target "$arch-apple-darwin" --bin asterismd --bin asterism --bin asterism-plugin-claude
+            cargo build -p asterism --release --target "$arch-apple-darwin" --bin asterismd --bin asterism
             mkdir -p "apps/desktop/src-tauri/machine/darwin-$arch"
-            for bin in asterismd asterism asterism-plugin-claude; do cp "target/$arch-apple-darwin/release/$bin" "apps/desktop/src-tauri/machine/darwin-$arch/"; done
+            for bin in asterismd asterism; do cp "target/$arch-apple-darwin/release/$bin" "apps/desktop/src-tauri/machine/darwin-$arch/"; done
           done
       - uses: tauri-apps/tauri-action@v0
         env:

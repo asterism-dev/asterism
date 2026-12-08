@@ -4,16 +4,16 @@ use std::sync::Arc;
 
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{
-    method, ActivityKind, AgentConfigSetParams, Event, IssueRef, PluginNameParams,
-    PluginSetSettingsParams, PluginSettings, Project, ProjectEnsureParams, Session, SessionKind,
-    SessionListParams, SessionStartParams, SessionStatus, SessionWaitParams, SessionWaitResult,
-    Task, TaskCreateParams, TaskCreateResult, TaskDeleteParams,
+    method, ActivityKind, AgentConfigSetParams, Event, IntegrationNameParams,
+    IntegrationSetSettingsParams, IntegrationSettings, IssueRef, Project, ProjectEnsureParams,
+    Session, SessionKind, SessionListParams, SessionStartParams, SessionStatus, SessionWaitParams,
+    SessionWaitResult, Task, TaskCreateParams, TaskCreateResult, TaskDeleteParams,
 };
 
 use super::{activity, issue_name, not_found, slugify, Daemon};
 use crate::error::{Error, Result};
 use crate::git;
-use crate::plugins::settings;
+use crate::integration_settings as settings;
 use serde_json::Value;
 
 fn trimmed(value: &Option<String>) -> Option<String> {
@@ -25,9 +25,9 @@ fn trimmed(value: &Option<String>) -> Option<String> {
 }
 
 impl Daemon {
-    /// Copies the hub's settings for `agent` to the machine, with its machine environment (or the local one, if machines use it) as the environment; secret plugin settings stay behind.
+    /// Copies the hub's settings for `agent` to the machine, with its machine environment (or the local one, if machines use it) as the environment; secret integration settings stay behind.
     pub async fn push_agent_settings(self: &Arc<Self>, machine_id: i64, agent: &str) -> Result<()> {
-        let plugin = self
+        let integration = self
             .agent_infos()
             .into_iter()
             .find(|a| a.name == agent)
@@ -38,22 +38,31 @@ impl Daemon {
                 )
             })?
             .plugin;
-        let hub_schema = self.plugin_schema(&plugin)?;
-        let hub_values = settings::non_secret_values(self.paths(), &plugin, &hub_schema)?;
-        let machine: PluginSettings = self
-            .machines()
-            .call(
-                machine_id,
-                method::PLUGIN_SETTINGS,
-                PluginNameParams {
-                    name: plugin.clone(),
-                },
-            )
-            .await?;
-        let values: BTreeMap<String, Value> =
-            settings::settings_update(&hub_values, &hub_schema, &machine.schema)
-                .into_iter()
-                .collect();
+        // Custom agents belong to no integration, so only their agent config travels.
+        let update = if integration.is_empty() {
+            None
+        } else {
+            let hub_schema = self.integration_schema(&integration)?;
+            let hub_values = settings::non_secret_values(self.paths(), &integration, &hub_schema)?;
+            let machine: IntegrationSettings = self
+                .machines()
+                .call(
+                    machine_id,
+                    method::INTEGRATION_SETTINGS,
+                    IntegrationNameParams {
+                        name: integration.clone(),
+                    },
+                )
+                .await?;
+            let values: BTreeMap<String, Value> =
+                settings::settings_update(&hub_values, &hub_schema, &machine.schema)
+                    .into_iter()
+                    .collect();
+            Some(IntegrationSetSettingsParams {
+                name: integration,
+                values,
+            })
+        };
         let mut config = self.agent_config(agent)?;
         let machine_env = std::mem::take(&mut config.machine_env);
         if !std::mem::take(&mut config.machine_env_from_local) {
@@ -67,13 +76,14 @@ impl Daemon {
             .machines()
             .call(machine_id, method::AGENT_CONFIG_SET, params)
             .await?;
-        let params = PluginSetSettingsParams {
-            name: plugin,
-            values,
-        };
-        self.machines()
-            .call(machine_id, method::PLUGIN_SET_SETTINGS, params)
-            .await
+        match update {
+            Some(params) => {
+                self.machines()
+                    .call(machine_id, method::INTEGRATION_SET_SETTINGS, params)
+                    .await
+            }
+            None => Ok(()),
+        }
     }
 
     /// The machine a task lives on and the task's id there; `None` for a local task.

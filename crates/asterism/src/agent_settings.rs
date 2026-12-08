@@ -4,7 +4,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use asterism_plugin::protocol::LaunchSettings;
 use asterism_proto::paths::Paths;
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{
@@ -15,8 +14,8 @@ use serde_json::Value;
 use crate::agents::{custom_decl, validate_custom};
 use crate::config::{Config, EnvPolicy};
 use crate::error::{Error, Result};
-use crate::plugins::manifest::AgentDecl;
-use crate::plugins::registry::Registry;
+use crate::integrations::protocol::LaunchSettings;
+use crate::integrations::{AgentDecl, Integrations};
 
 /// Serialises settings writers: config.toml is read-modify-write and the temp names must not collide.
 pub(crate) static SAVE_LOCK: Mutex<()> = Mutex::new(());
@@ -31,25 +30,25 @@ fn invalid(message: impl Into<String>) -> Error {
 
 /// Only known agent keys may name settings files, which also rules out path traversal.
 pub fn check_agent(
-    registry: &Registry,
+    integrations: &Integrations,
     custom: &BTreeMap<String, CustomAgent>,
     agent: &str,
 ) -> Result<()> {
-    if BASE_AGENTS.contains(&agent) || find_decl(registry, custom, agent).is_some() {
+    if BASE_AGENTS.contains(&agent) || find_decl(integrations, custom, agent).is_some() {
         Ok(())
     } else {
         Err(invalid(format!("unknown agent {agent:?}")))
     }
 }
 
-/// Registry agents win; the integration name is `None` for custom agents.
+/// Built-in agents win; the integration name is `None` for custom agents.
 pub fn find_decl(
-    registry: &Registry,
+    integrations: &Integrations,
     custom: &BTreeMap<String, CustomAgent>,
     agent: &str,
 ) -> Option<(Option<String>, AgentDecl)> {
-    if let Some((plugin, decl)) = registry.agent(agent) {
-        return Some((Some(plugin.name.clone()), decl.clone()));
+    if let Some((integration, decl)) = integrations.agent(agent) {
+        return Some((Some(integration.spec().name.clone()), decl.clone()));
     }
     custom.get(agent).map(|c| (None, custom_decl(agent, c)))
 }
@@ -71,9 +70,9 @@ fn read_json(path: &Path) -> Result<Option<Value>> {
     }
 }
 
-pub fn load(paths: &Paths, registry: &Registry, agent: &str) -> Result<AgentConfig> {
+pub fn load(paths: &Paths, integrations: &Integrations, agent: &str) -> Result<AgentConfig> {
     let mut file = Config::load(&paths.config())?;
-    check_agent(registry, &file.custom_agents, agent)?;
+    check_agent(integrations, &file.custom_agents, agent)?;
     let entry = file.agents.remove(agent).unwrap_or_default();
     Ok(AgentConfig {
         args: entry.args,
@@ -92,9 +91,9 @@ pub fn load(paths: &Paths, registry: &Registry, agent: &str) -> Result<AgentConf
     })
 }
 
-pub fn load_raw(paths: &Paths, registry: &Registry, agent: &str) -> Result<AgentConfigRaw> {
+pub fn load_raw(paths: &Paths, integrations: &Integrations, agent: &str) -> Result<AgentConfigRaw> {
     let mut file = Config::load(&paths.config())?;
-    check_agent(registry, &file.custom_agents, agent)?;
+    check_agent(integrations, &file.custom_agents, agent)?;
     let entry = file.agents.remove(agent).unwrap_or_default();
     Ok(AgentConfigRaw {
         args: entry.args,
@@ -114,12 +113,12 @@ pub fn load_raw(paths: &Paths, registry: &Registry, agent: &str) -> Result<Agent
 }
 
 pub fn validate(
-    registry: &Registry,
+    integrations: &Integrations,
     custom: &BTreeMap<String, CustomAgent>,
     agent: &str,
     config: &AgentConfig,
 ) -> Result<()> {
-    check_agent(registry, custom, agent)?;
+    check_agent(integrations, custom, agent)?;
     if BASE_AGENTS.contains(&agent)
         && (!config.args.is_empty()
             || config.mcp.is_some()
@@ -136,7 +135,7 @@ pub fn validate(
     if config.args.iter().any(|arg| arg.trim().is_empty()) {
         return Err(invalid("parameters must not be blank"));
     }
-    let decl = find_decl(registry, custom, agent).map(|(_, decl)| decl);
+    let decl = find_decl(integrations, custom, agent).map(|(_, decl)| decl);
     if let Some(decl) = decl {
         for (used, kind, what) in [
             (
@@ -226,10 +225,15 @@ fn validate_hooks(hooks: &Value) -> Result<()> {
     Ok(())
 }
 
-pub fn save(paths: &Paths, registry: &Registry, agent: &str, config: &AgentConfig) -> Result<()> {
+pub fn save(
+    paths: &Paths,
+    integrations: &Integrations,
+    agent: &str,
+    config: &AgentConfig,
+) -> Result<()> {
     let _guard = crate::lock(&SAVE_LOCK);
     let mut file = Config::load(&paths.config())?;
-    validate(registry, &file.custom_agents, agent, config)?;
+    validate(integrations, &file.custom_agents, agent, config)?;
     let entry = file.agents.entry(agent.to_string()).or_default();
     entry.args = config.args.clone();
     entry.env = EnvPolicy {
@@ -254,8 +258,13 @@ fn write_config(paths: &Paths, file: &Config) -> Result<()> {
     write_atomic(&paths.config(), &text)
 }
 
-pub fn set_custom(paths: &Paths, registry: &Registry, id: &str, agent: &CustomAgent) -> Result<()> {
-    let builtin = BASE_AGENTS.contains(&id) || registry.agent(id).is_some();
+pub fn set_custom(
+    paths: &Paths,
+    integrations: &Integrations,
+    id: &str,
+    agent: &CustomAgent,
+) -> Result<()> {
+    let builtin = BASE_AGENTS.contains(&id) || integrations.agent(id).is_some();
     validate_custom(id, agent, builtin)?;
     let _guard = crate::lock(&SAVE_LOCK);
     let mut file = Config::load(&paths.config())?;
@@ -340,10 +349,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    use crate::plugins::registry::Sources;
-
-    fn registry() -> Registry {
-        Registry::discover(&Sources::default())
+    fn integrations() -> Integrations {
+        let paths = Paths {
+            home: "/x/home".into(),
+        };
+        Integrations::builtin("/x/asterism".into(), &paths)
     }
 
     fn temp_paths() -> (tempfile::TempDir, Paths) {
@@ -378,29 +388,29 @@ mod tests {
     #[test]
     fn save_and_load_roundtrip() {
         let (_dir, paths) = temp_paths();
-        save(&paths, &registry(), "claude", &claude_config()).unwrap();
+        save(&paths, &integrations(), "claude", &claude_config()).unwrap();
         assert_eq!(
-            load(&paths, &registry(), "claude").unwrap(),
+            load(&paths, &integrations(), "claude").unwrap(),
             claude_config()
         );
         assert!(paths.agent_mcp("claude").exists());
 
         let mut cleared = claude_config();
         cleared.mcp = None;
-        save(&paths, &registry(), "claude", &cleared).unwrap();
+        save(&paths, &integrations(), "claude", &cleared).unwrap();
         assert!(!paths.agent_mcp("claude").exists());
-        assert_eq!(load(&paths, &registry(), "claude").unwrap().mcp, None);
+        assert_eq!(load(&paths, &integrations(), "claude").unwrap().mcp, None);
     }
 
     #[test]
     fn missing_files_load_as_defaults() {
         let (_dir, paths) = temp_paths();
         assert_eq!(
-            load(&paths, &registry(), "claude").unwrap(),
+            load(&paths, &integrations(), "claude").unwrap(),
             AgentConfig::default()
         );
         assert_eq!(
-            load(&paths, &registry(), "shell").unwrap(),
+            load(&paths, &integrations(), "shell").unwrap(),
             AgentConfig::default()
         );
     }
@@ -410,11 +420,11 @@ mod tests {
         let (_dir, paths) = temp_paths();
         for agent in ["../../x", "nope", ""] {
             assert_eq!(
-                load(&paths, &registry(), agent).unwrap_err().kind,
+                load(&paths, &integrations(), agent).unwrap_err().kind,
                 ErrorKind::InvalidParams
             );
             assert_eq!(
-                save(&paths, &registry(), agent, &AgentConfig::default())
+                save(&paths, &integrations(), agent, &AgentConfig::default())
                     .unwrap_err()
                     .kind,
                 ErrorKind::InvalidParams
@@ -425,7 +435,7 @@ mod tests {
     #[test]
     fn invalid_settings_change_nothing() {
         let (_dir, paths) = temp_paths();
-        save(&paths, &registry(), "claude", &claude_config()).unwrap();
+        save(&paths, &integrations(), "claude", &claude_config()).unwrap();
         let config_before = std::fs::read_to_string(paths.config()).unwrap();
         let mcp_before = std::fs::read_to_string(paths.agent_mcp("claude")).unwrap();
         let hooks_before = std::fs::read_to_string(paths.agent_hooks("claude")).unwrap();
@@ -503,7 +513,7 @@ mod tests {
             .collect();
         for config in invalid {
             assert_eq!(
-                save(&paths, &registry(), "claude", &config)
+                save(&paths, &integrations(), "claude", &config)
                     .unwrap_err()
                     .kind,
                 ErrorKind::InvalidParams,
@@ -550,7 +560,7 @@ mod tests {
                             },
                             ..Default::default()
                         };
-                        save(&paths, &registry(), agent, &config).unwrap();
+                        save(&paths, &integrations(), agent, &config).unwrap();
                     }
                 })
             })
@@ -558,8 +568,10 @@ mod tests {
         for t in threads {
             t.join().unwrap();
         }
-        assert!(load(&paths, &registry(), "claude").unwrap().env.set["claude"].starts_with('c'));
-        assert!(load(&paths, &registry(), "shell").unwrap().env.set["shell"].starts_with('s'));
+        assert!(
+            load(&paths, &integrations(), "claude").unwrap().env.set["claude"].starts_with('c')
+        );
+        assert!(load(&paths, &integrations(), "shell").unwrap().env.set["shell"].starts_with('s'));
         let temps = std::fs::read_dir(&paths.home)
             .unwrap()
             .filter(|e| {
@@ -583,8 +595,8 @@ mod tests {
             },
             ..Default::default()
         };
-        save(&paths, &registry(), "shell", &env_only).unwrap();
-        assert_eq!(load(&paths, &registry(), "shell").unwrap(), env_only);
+        save(&paths, &integrations(), "shell", &env_only).unwrap();
+        assert_eq!(load(&paths, &integrations(), "shell").unwrap(), env_only);
         for config in [
             AgentConfig {
                 args: vec!["-l".into()],
@@ -600,7 +612,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                save(&paths, &registry(), "command", &config)
+                save(&paths, &integrations(), "command", &config)
                     .unwrap_err()
                     .kind,
                 ErrorKind::InvalidParams
@@ -611,10 +623,10 @@ mod tests {
     #[test]
     fn saving_keeps_other_agents_settings() {
         let (_dir, paths) = temp_paths();
-        save(&paths, &registry(), "claude", &claude_config()).unwrap();
+        save(&paths, &integrations(), "claude", &claude_config()).unwrap();
         save(
             &paths,
-            &registry(),
+            &integrations(),
             "shell",
             &AgentConfig {
                 env: EnvSettings {
@@ -626,7 +638,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            load(&paths, &registry(), "claude").unwrap().args,
+            load(&paths, &integrations(), "claude").unwrap().args,
             ["--model", "opus"]
         );
     }
@@ -636,11 +648,11 @@ mod tests {
         let (_dir, paths) = temp_paths();
         std::fs::create_dir_all(paths.agent_dir("claude")).unwrap();
         std::fs::write(paths.agent_hooks("claude"), "{ not json").unwrap();
-        let err = load(&paths, &registry(), "claude").unwrap_err();
+        let err = load(&paths, &integrations(), "claude").unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidParams);
         assert!(err.message.contains("hooks.json"), "{}", err.message);
         assert_eq!(
-            load_raw(&paths, &registry(), "claude")
+            load_raw(&paths, &integrations(), "claude")
                 .unwrap()
                 .hooks_text
                 .as_deref(),
@@ -651,9 +663,9 @@ mod tests {
     #[test]
     fn raw_load_keeps_args_and_env_next_to_broken_files() {
         let (_dir, paths) = temp_paths();
-        save(&paths, &registry(), "claude", &claude_config()).unwrap();
+        save(&paths, &integrations(), "claude", &claude_config()).unwrap();
         std::fs::write(paths.agent_hooks("claude"), "{ not json").unwrap();
-        let raw = load_raw(&paths, &registry(), "claude").unwrap();
+        let raw = load_raw(&paths, &integrations(), "claude").unwrap();
         assert_eq!(raw.args, claude_config().args);
         assert_eq!(raw.env, claude_config().env);
         assert_eq!(raw.machine_env, claude_config().machine_env);
@@ -687,7 +699,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(
-                validate(&registry(), &BTreeMap::new(), "claude", &config).is_err(),
+                validate(&integrations(), &BTreeMap::new(), "claude", &config).is_err(),
                 "{arg}"
             );
         }
@@ -695,7 +707,7 @@ mod tests {
             args: vec!["--model".into(), "opus".into()],
             ..Default::default()
         };
-        assert!(validate(&registry(), &BTreeMap::new(), "claude", &fine).is_ok());
+        assert!(validate(&integrations(), &BTreeMap::new(), "claude", &fine).is_ok());
     }
 
     #[test]

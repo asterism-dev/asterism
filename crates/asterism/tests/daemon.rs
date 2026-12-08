@@ -24,7 +24,7 @@ fn setup() -> Env {
         Paths {
             home: home.path().to_path_buf(),
         },
-        common::daemon_options(),
+        Default::default(),
     )
     .unwrap();
     Env { home, repo, daemon }
@@ -564,7 +564,7 @@ async fn restart_marks_non_resumable_sessions_exited() {
         Paths {
             home: env.home.path().to_path_buf(),
         },
-        common::daemon_options(),
+        Default::default(),
     )
     .unwrap();
     let mut events = restarted.subscribe();
@@ -1078,7 +1078,7 @@ fn hello_reports_the_configured_node_name() {
         },
         asterism_core::daemon::DaemonOptions {
             node_name: Some("test-node".into()),
-            ..common::daemon_options()
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1112,7 +1112,7 @@ fn hello_with(options: asterism_core::daemon::DaemonOptions) -> HelloResult {
 fn hello_reports_role_and_executable() {
     let hello = hello_with(asterism_core::daemon::DaemonOptions {
         role: Role::Machine,
-        ..common::daemon_options()
+        ..Default::default()
     });
     assert_eq!(hello.role, Role::Machine);
     assert_eq!(
@@ -1121,126 +1121,60 @@ fn hello_reports_role_and_executable() {
     );
 }
 
+#[cfg(feature = "test-fixtures")]
 #[test]
-fn machine_role_loads_only_builtin_agent_plugins() {
+fn machine_role_keeps_only_agent_integrations() {
     let home = tempfile::tempdir().unwrap();
     let paths = Paths {
         home: home.path().to_path_buf(),
     };
-    common::link_fixture(&paths);
+    let integrations = asterism_core::integrations::Integrations::with(vec![
+        Arc::new(asterism_core::integrations::fixtures::VmFake::default()),
+        Arc::new(asterism_core::integrations::fixtures::Echo::default()),
+    ]);
     let daemon = Daemon::with_options(
         paths,
         asterism_core::daemon::DaemonOptions {
             role: Role::Machine,
-            ..common::daemon_options()
+            integrations: Some(integrations),
+            ..Default::default()
         },
     )
     .unwrap();
     let names: Vec<String> = daemon
-        .plugin_list()
+        .integration_list()
         .unwrap()
         .into_iter()
-        .map(|p| p.name)
+        .map(|i| i.name)
+        .collect();
+    assert_eq!(names, ["echo"]);
+}
+
+#[test]
+fn machine_role_runs_only_claude_by_default() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::with_options(
+        Paths {
+            home: home.path().to_path_buf(),
+        },
+        asterism_core::daemon::DaemonOptions {
+            role: Role::Machine,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let names: Vec<String> = daemon
+        .integration_list()
+        .unwrap()
+        .into_iter()
+        .map(|i| i.name)
         .collect();
     assert_eq!(names, ["claude"]);
 }
 
 #[test]
 fn hello_defaults_to_node_role() {
-    assert_eq!(hello_with(common::daemon_options()).role, Role::Node);
-}
-
-fn ui_plugin(dir: &Path, with_entry: bool) {
-    std::fs::create_dir_all(dir.join("ui")).unwrap();
-    std::fs::write(
-        dir.join("plugin.toml"),
-        "name = \"uip\"\nversion = \"0.1.0\"\nprotocol = 1\n\n[[provides.panel]]\nid = \"uip\"\ntitle = \"Ui\"\nentry = \"ui/a.html\"\nslot = \"task\"\n",
-    )
-    .unwrap();
-    if with_entry {
-        std::fs::write(dir.join("ui/a.html"), "<p>hi").unwrap();
-    }
-}
-
-#[tokio::test]
-async fn serves_plugin_ui_files_and_flags_missing_entries() {
-    let env = setup();
-    let ok = env.home.path().join("ok");
-    ui_plugin(&ok, true);
-    let info = env
-        .daemon
-        .plugin_link(&ok.display().to_string())
-        .await
-        .unwrap();
-    assert_eq!(info.state, PluginState::Ok);
-    assert_eq!(info.panels[0].entry, "ui/a.html");
-    let file = |path: &str| {
-        env.daemon.plugin_ui_file(PluginUiFileParams {
-            plugin: "uip".into(),
-            path: path.into(),
-        })
-    };
-    let served = file("ui/a.html").unwrap();
-    assert_eq!(served.mime, "text/html; charset=utf-8");
-    assert_eq!(served.data, "PHA+aGk=");
-    assert_eq!(
-        file("../plugin.toml").unwrap_err().kind,
-        ErrorKind::NotFound
-    );
-    env.daemon.plugin_set_enabled("uip", false).await.unwrap();
-    assert_eq!(file("ui/a.html").unwrap_err().kind, ErrorKind::NotFound);
-
-    let env = setup();
-    let bad = env.home.path().join("bad");
-    ui_plugin(&bad, false);
-    let info = env
-        .daemon
-        .plugin_link(&bad.display().to_string())
-        .await
-        .unwrap();
-    assert!(matches!(info.state, PluginState::Broken { reason } if reason.contains("cannot read")));
-}
-
-#[tokio::test]
-async fn the_agents_panel_is_built_in_and_served() {
-    let env = setup();
-    let info = env
-        .daemon
-        .plugin_list()
-        .unwrap()
-        .into_iter()
-        .find(|p| p.name == "agents")
-        .unwrap();
-    assert_eq!(info.state, PluginState::Ok);
-    assert_eq!(info.panels[0].entry, "ui/agents.html");
-    // Every file the panel references must be embedded.
-    for path in [
-        "ui/agents.html",
-        "ui/agents.css",
-        "ui/agents.mjs",
-        "ui/tree.mjs",
-    ] {
-        let served = env.daemon.plugin_ui_file(PluginUiFileParams {
-            plugin: "agents".into(),
-            path: path.into(),
-        });
-        assert!(served.is_ok(), "{path} is not served");
-    }
-    let file = env
-        .daemon
-        .plugin_ui_file(PluginUiFileParams {
-            plugin: "agents".into(),
-            path: "ui/tree.mjs".into(),
-        })
-        .unwrap();
-    assert_eq!(file.mime, "text/javascript; charset=utf-8");
-    assert!(env
-        .daemon
-        .plugin_ui_file(PluginUiFileParams {
-            plugin: "agents".into(),
-            path: "plugin.toml".into()
-        })
-        .is_err());
+    assert_eq!(hello_with(Default::default()).role, Role::Node);
 }
 
 fn hook(env: &Env, session: &Session, event: HookEvent) {
@@ -1344,7 +1278,7 @@ async fn reopening_the_daemon_resolves_waiting_entries_before_recover() {
         Paths {
             home: env.home.path().to_path_buf(),
         },
-        common::daemon_options(),
+        Default::default(),
     )
     .unwrap();
     assert!(reopened.notifications().unwrap()[0].resolved_at.is_some());
@@ -1492,4 +1426,100 @@ async fn sweep_counts_hours() {
     assert!(env.daemon.task(task.id).unwrap().archived);
     env.daemon.sweep_archived(later(2)).await.unwrap();
     assert!(gone(&env, &task));
+}
+
+#[cfg(feature = "test-fixtures")]
+fn echo_daemon(home: &Path, call_timeout: std::time::Duration) -> Arc<Daemon> {
+    use asterism_core::integrations::{fixtures::Echo, Integrations};
+    Daemon::with_options(
+        Paths {
+            home: home.to_path_buf(),
+        },
+        asterism_core::daemon::DaemonOptions {
+            integrations: Some(Integrations::with(vec![Arc::new(Echo::default())])),
+            integration_call_timeout: call_timeout,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[cfg(feature = "test-fixtures")]
+#[tokio::test]
+async fn integration_call_needs_setup_without_token() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = echo_daemon(home.path(), std::time::Duration::from_secs(20));
+    let err = daemon
+        .integration_call("echo", "forge.status", serde_json::json!({}), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NeedsSetup);
+    assert!(
+        err.message
+            .contains("Token is not set, see Settings → Integrations"),
+        "{}",
+        err.message
+    );
+    let err = daemon
+        .integration_call("nope", "forge.status", serde_json::json!({}), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::PluginError);
+    assert_eq!(err.message, "integration nope is not available");
+}
+
+#[cfg(feature = "test-fixtures")]
+#[tokio::test]
+async fn integration_call_times_out() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = echo_daemon(home.path(), std::time::Duration::from_millis(200));
+    daemon
+        .set_integration_settings("echo", &[("token".into(), serde_json::json!("t"))].into())
+        .unwrap();
+    let started = std::time::Instant::now();
+    let timeout = Some(daemon.call_timeout());
+    let (slow, status) = tokio::join!(
+        daemon.integration_call(
+            "echo",
+            "echo.sleep",
+            serde_json::json!({"seconds": 5}),
+            timeout
+        ),
+        daemon.integration_call("echo", "forge.status", serde_json::json!({}), timeout),
+    );
+    let err = slow.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Timeout);
+    assert_eq!(err.message, "integration echo did not answer within 0.2 s");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(status.unwrap()["authenticated"], true);
+}
+
+#[cfg(feature = "test-fixtures")]
+#[tokio::test]
+async fn integration_list_reports_needs_setup() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = echo_daemon(home.path(), std::time::Duration::from_secs(20));
+    let list = daemon.integration_list().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "echo");
+    assert_eq!(list[0].needs_setup, ["Token"]);
+    assert!(list[0]
+        .capabilities
+        .contains(&"forge:echo-forge".to_string()));
+    daemon
+        .set_integration_settings("echo", &[("token".into(), serde_json::json!("t"))].into())
+        .unwrap();
+    assert!(daemon.integration_list().unwrap()[0].needs_setup.is_empty());
+}
+
+#[tokio::test]
+async fn removed_plugin_methods_are_unknown() {
+    let env = setup();
+    for removed in ["plugin.install", "plugin.list", "store.add"] {
+        let err =
+            asterism_core::rpc::dispatch_method(&env.daemon, removed, serde_json::Value::Null)
+                .await
+                .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::MethodNotFound, "{removed}");
+    }
 }

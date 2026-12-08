@@ -37,13 +37,7 @@ const { target_directory: target } = JSON.parse(
 mkdirSync(binaries, { recursive: true });
 // Tauri checks bundle resources at compile time; release CI fills this with the machine binaries.
 mkdirSync(join(root, 'apps', 'desktop', 'src-tauri', 'machine'), { recursive: true });
-for (const bin of [
-  'asterismd',
-  'asterism',
-  'asterism-plugin-claude',
-  'asterism-plugin-github',
-  'asterism-plugin-linear',
-]) {
+for (const bin of ['asterismd', 'asterism']) {
   copyFileSync(
     join(target, ...(cross ? [triple] : []), release ? 'release' : 'debug', bin),
     join(binaries, `${bin}-${triple}`),

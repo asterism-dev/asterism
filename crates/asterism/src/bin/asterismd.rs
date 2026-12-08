@@ -21,13 +21,20 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let result = runtime.block_on(asterism_core::run_with_options(
-        Paths::from_env(),
-        DaemonOptions {
-            role,
-            ..Default::default()
-        },
-    ));
+    let paths = Paths::from_env();
+    let options = DaemonOptions {
+        role,
+        #[cfg(feature = "test-fixtures")]
+        integrations: Some(
+            asterism_core::integrations::Integrations::builtin(
+                asterism_core::daemon::default_cli(),
+                &paths,
+            )
+            .from_test_env(),
+        ),
+        ..Default::default()
+    };
+    let result = runtime.block_on(asterism_core::run_with_options(paths, options));
     if let Err(e) = result {
         eprintln!("asterismd: {e}");
         std::process::exit(1);

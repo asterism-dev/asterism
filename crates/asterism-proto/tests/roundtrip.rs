@@ -181,39 +181,24 @@ fn project_and_path_types_roundtrip() {
 }
 
 #[test]
-fn plugin_types_roundtrip() {
+fn integration_types_roundtrip() {
     use asterism_proto::rpc::{ErrorKind, RpcError};
     use asterism_proto::types::*;
     use serde_json::json;
 
-    let info = PluginInfo {
+    let info = IntegrationInfo {
         name: "github".into(),
-        version: Some("0.2.0".into()),
         description: "GitHub".into(),
-        origin: PluginOrigin::Builtin,
-        path: "/bin".into(),
-        capabilities: vec![Capability {
-            kind: CapabilityKind::Forge,
-            id: "github".into(),
-            description: String::new(),
-        }],
-        permissions: vec!["network".into()],
-        state: PluginState::NeedsSetup {
-            missing: vec!["Token".into()],
-        },
-        backend: Some(vec!["/bin/asterism-plugin-github".into()]),
-        store: None,
-        update_available: false,
-        previous_version: None,
-        panels: Vec::new(),
+        capabilities: vec!["forge:github".into()],
+        needs_setup: vec!["Token".into()],
     };
     let value = serde_json::to_value(&info).unwrap();
+    assert_eq!(value["needs_setup"], json!(["Token"]));
     assert_eq!(
-        value["state"],
-        json!({"state": "needs_setup", "missing": ["Token"]})
+        serde_json::from_value::<IntegrationInfo>(value).unwrap(),
+        info
     );
-    assert_eq!(value["capabilities"][0]["kind"], "forge");
-    assert_eq!(serde_json::from_value::<PluginInfo>(value).unwrap(), info);
+    assert_eq!(method::INTEGRATION_SET_SETTINGS, "integration.set_settings");
 
     let spec: SettingSpec = serde_json::from_value(
         json!({"key": "api_key", "title": "API key", "type": "secret", "required": true}),
@@ -222,68 +207,10 @@ fn plugin_types_roundtrip() {
     assert_eq!(spec.kind, SettingType::Secret);
     assert!(spec.options.is_empty() && spec.default.is_none());
 
-    let event = Event::PluginsChanged {};
-    assert_eq!(event.to_notification().method, "plugins.changed");
-    assert_eq!(
-        Event::from_notification(&event.to_notification()),
-        Some(event)
-    );
-
-    // Plain JSON-RPC errors from third-party plugins carry no `data`.
     let bare: RpcError =
         serde_json::from_value(json!({"code": -32000, "message": "boom"})).unwrap();
     assert_eq!(bare.kind(), ErrorKind::Unknown);
     assert_eq!(ErrorKind::PluginError.code(), -32009);
-}
-
-#[test]
-fn store_types_roundtrip() {
-    use asterism_proto::rpc::ErrorKind;
-    use asterism_proto::types::*;
-    use serde_json::json;
-
-    let list = StoreList {
-        auto_update: true,
-        stores: vec![StoreInfo {
-            name: "asterism-dev".into(),
-            source: "https://example.com/s.git".into(),
-            official: true,
-            last_refreshed: Some(1_700_000_000),
-            last_error: None,
-            plugin_count: 2,
-        }],
-        error: None,
-    };
-    assert_eq!(
-        serde_json::from_value::<StoreList>(serde_json::to_value(&list).unwrap()).unwrap(),
-        list
-    );
-
-    let search: PluginSearchParams =
-        serde_json::from_value(json!({"capability": "task_source"})).unwrap();
-    assert_eq!(
-        (search.query, search.capability, search.store),
-        (None, Some(CapabilityKind::TaskSource), None)
-    );
-    let update: PluginUpdateParams = serde_json::from_value(json!({"name": "gitlab"})).unwrap();
-    assert_eq!(update.accept_permissions, None);
-    let remove: StoreRemoveParams = serde_json::from_value(json!({"name": "acme"})).unwrap();
-    assert!(!remove.uninstall_plugins);
-
-    // Older daemons' PluginInfo has no store fields.
-    let info: PluginInfo = serde_json::from_value(json!({
-        "name": "github", "version": "0.2.0", "description": "", "origin": "installed", "path": "/p",
-        "capabilities": [], "permissions": [], "state": {"state": "disabled"}, "backend": null
-    }))
-    .unwrap();
-    assert_eq!(
-        (info.origin, info.state, info.store, info.update_available),
-        (PluginOrigin::Installed, PluginState::Disabled, None, false)
-    );
-
-    let event = Event::StoresChanged {};
-    assert_eq!(event.to_notification().method, "stores.changed");
-    assert_eq!(ErrorKind::PermissionsChanged.code(), -32010);
 }
 
 #[test]
@@ -452,18 +379,6 @@ fn hook_params_carry_an_optional_subagent() {
     let aliased: SubagentHook = serde_json::from_value(json!({"id": "t1", "alias": "a1"})).unwrap();
     assert_eq!(aliased.alias.as_deref(), Some("a1"));
     assert_eq!(serde_json::to_value(&aliased).unwrap()["alias"], "a1");
-}
-
-#[test]
-fn plugin_info_defaults_to_no_panels_and_panels_are_a_capability() {
-    let info: PluginInfo = serde_json::from_value(json!({
-        "name": "x", "version": "1.0.0", "description": "", "origin": "builtin", "path": "/p",
-        "capabilities": [{"kind": "panel", "id": "agents"}], "permissions": [],
-        "state": {"state": "ok"}, "backend": null
-    }))
-    .unwrap();
-    assert!(info.panels.is_empty());
-    assert_eq!(info.capabilities[0].kind, CapabilityKind::Panel);
 }
 
 #[test]

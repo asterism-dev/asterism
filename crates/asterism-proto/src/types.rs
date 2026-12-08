@@ -79,24 +79,9 @@ pub mod method {
     pub const FORGE_STATUS: &str = "forge.status";
     pub const FORGE_REPOS: &str = "forge.repos";
     pub const AGENT_LIST: &str = "agent.list";
-    pub const PLUGIN_LIST: &str = "plugin.list";
-    pub const PLUGIN_LINK: &str = "plugin.link";
-    pub const PLUGIN_UNLINK: &str = "plugin.unlink";
-    pub const PLUGIN_RELOAD: &str = "plugin.reload";
-    pub const PLUGIN_SETTINGS: &str = "plugin.settings";
-    pub const PLUGIN_SET_SETTINGS: &str = "plugin.set_settings";
-    pub const STORE_LIST: &str = "store.list";
-    pub const STORE_ADD: &str = "store.add";
-    pub const STORE_REMOVE: &str = "store.remove";
-    pub const STORE_REFRESH: &str = "store.refresh";
-    pub const STORE_SET_AUTO_UPDATE: &str = "store.set_auto_update";
-    pub const PLUGIN_SEARCH: &str = "plugin.search";
-    pub const PLUGIN_DETAILS: &str = "plugin.details";
-    pub const PLUGIN_INSTALL: &str = "plugin.install";
-    pub const PLUGIN_UPDATE: &str = "plugin.update";
-    pub const PLUGIN_ROLLBACK: &str = "plugin.rollback";
-    pub const PLUGIN_UNINSTALL: &str = "plugin.uninstall";
-    pub const PLUGIN_SET_ENABLED: &str = "plugin.set_enabled";
+    pub const INTEGRATION_LIST: &str = "integration.list";
+    pub const INTEGRATION_SETTINGS: &str = "integration.settings";
+    pub const INTEGRATION_SET_SETTINGS: &str = "integration.set_settings";
     pub const TASK_SOURCE_LIST: &str = "task_source.list";
     pub const MACHINE_PROVIDER_LIST: &str = "machine_provider.list";
     pub const REMOTE_STATUS: &str = "remote.status";
@@ -115,7 +100,6 @@ pub mod method {
     pub const PROJECT_SET_DEFAULT_MACHINE: &str = "project.set_default_machine";
     pub const PR_SEARCH: &str = "pr.search";
     pub const SESSION_SUBAGENTS: &str = "session.subagents";
-    pub const PLUGIN_UI_FILE: &str = "plugin.ui_file";
     pub const MACHINE_LIST: &str = "machine.list";
     pub const MACHINE_ADD: &str = "machine.add";
     pub const MACHINE_REMOVE: &str = "machine.remove";
@@ -598,86 +582,12 @@ pub struct RemoteTarget {
     pub visibility: Visibility,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginOrigin {
-    Builtin,
-    Linked,
-    Installed,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum PluginState {
-    Ok,
-    NeedsSetup { missing: Vec<String> },
-    Broken { reason: String },
-    Failing { reason: String },
-    Disabled,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CapabilityKind {
-    Forge,
-    Agent,
-    Command,
-    TaskSource,
-    MachineProvider,
-    Panel,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Capability {
-    pub kind: CapabilityKind,
-    pub id: String,
-    #[serde(default)]
-    pub description: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginInfo {
+pub struct IntegrationInfo {
     pub name: String,
-    /// `None` when the manifest could not be read.
-    pub version: Option<String>,
     pub description: String,
-    pub origin: PluginOrigin,
-    pub path: String,
-    pub capabilities: Vec<Capability>,
-    pub permissions: Vec<String>,
-    pub state: PluginState,
-    /// The backend argv with its program resolved; the CLI runs plugin commands with it.
-    pub backend: Option<Vec<String>>,
-    /// Store an installed plugin came from.
-    #[serde(default)]
-    pub store: Option<String>,
-    #[serde(default)]
-    pub update_available: bool,
-    #[serde(default)]
-    pub previous_version: Option<String>,
-    #[serde(default)]
-    pub panels: Vec<PanelInfo>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PanelInfo {
-    pub id: String,
-    pub title: String,
-    pub entry: String,
-    pub slot: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginUiFileParams {
-    pub plugin: String,
-    pub path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginUiFile {
-    pub mime: String,
-    /// Base64-encoded file contents.
-    pub data: String,
+    pub capabilities: Vec<String>,
+    pub needs_setup: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -708,7 +618,7 @@ pub struct SettingSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PluginSettings {
+pub struct IntegrationSettings {
     pub schema: Vec<SettingSpec>,
     /// Non-secret values, defaults included.
     pub values: BTreeMap<String, Value>,
@@ -717,130 +627,15 @@ pub struct PluginSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginPathParams {
-    pub path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginNameParams {
+pub struct IntegrationNameParams {
     pub name: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginReloadParams {
-    #[serde(default)]
-    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PluginSetSettingsParams {
+pub struct IntegrationSetSettingsParams {
     pub name: String,
     /// A `null` value restores the default, or clears a secret.
     pub values: BTreeMap<String, Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreInfo {
-    pub name: String,
-    pub source: String,
-    pub official: bool,
-    /// Unix seconds of the last successful refresh in this daemon's lifetime.
-    pub last_refreshed: Option<i64>,
-    pub last_error: Option<String>,
-    pub plugin_count: usize,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreList {
-    pub auto_update: bool,
-    pub stores: Vec<StoreInfo>,
-    /// Set when stores.toml cannot be read.
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreAddParams {
-    pub source: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreRemoveParams {
-    pub name: String,
-    #[serde(default)]
-    pub uninstall_plugins: bool,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreRefreshParams {
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AutoUpdateParams {
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginSearchParams {
-    #[serde(default)]
-    pub query: Option<String>,
-    #[serde(default)]
-    pub capability: Option<CapabilityKind>,
-    #[serde(default)]
-    pub store: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SearchHit {
-    pub store: String,
-    pub name: String,
-    pub description: String,
-    pub tags: Vec<String>,
-    /// Set when this plugin is installed from this store.
-    pub installed_version: Option<String>,
-    pub update_available: bool,
-    /// A linked development copy overrides this plugin.
-    pub linked: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginRefParams {
-    pub store: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginDetails {
-    pub store: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub permissions: Vec<String>,
-    pub capabilities: Vec<Capability>,
-    pub readme: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginInstallParams {
-    pub store: String,
-    pub name: String,
-    #[serde(default)]
-    pub accept_permissions: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginUpdateParams {
-    pub name: String,
-    /// Without it, an update that adds permissions fails with PermissionsChanged.
-    #[serde(default)]
-    pub accept_permissions: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginEnableParams {
-    pub name: String,
-    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2006,10 +1801,6 @@ pub enum Event {
     WorkspaceChanged(Workspace),
     #[serde(rename = "workspace.removed")]
     WorkspaceRemoved { workspace_id: i64 },
-    #[serde(rename = "plugins.changed")]
-    PluginsChanged {},
-    #[serde(rename = "stores.changed")]
-    StoresChanged {},
     #[serde(rename = "pr.changed")]
     PrChanged {
         task_id: i64,

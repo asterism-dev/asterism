@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use asterism_proto::rpc::{ErrorKind, Request, Response, RpcError};
@@ -21,7 +21,6 @@ use crate::daemon::Daemon;
 use crate::error::{Error, Result};
 use crate::lock;
 use crate::machines;
-use crate::plugins::process::HostFn;
 use crate::remote;
 
 const MAX_OUTPUT_FRAME: usize = 64 * 1024;
@@ -479,7 +478,7 @@ async fn dispatch(daemon: &Arc<Daemon>, conn: &Conn, request: Request) -> Result
     }
 }
 
-/// Every method that does not need the client connection; plugins reach these through the host API.
+/// Every method that does not need the client connection.
 pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value) -> Result<Value> {
     match method_name {
         method::HELLO => to_value(daemon.hello(params(raw)?)?),
@@ -492,89 +491,13 @@ pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value
             daemon.remove_project(params::<ProjectIdParams>(raw)?.project_id)?;
             Ok(Value::Null)
         }
-        method::STORE_LIST => to_value(daemon.store_list()),
-        method::STORE_ADD => to_value(
-            daemon
-                .store_add(&params::<StoreAddParams>(raw)?.source)
-                .await?,
-        ),
-        method::STORE_REMOVE => {
-            let p: StoreRemoveParams = params(raw)?;
-            daemon.store_remove(&p.name, p.uninstall_plugins).await?;
-            Ok(Value::Null)
+        method::INTEGRATION_LIST => to_value(daemon.integration_list()?),
+        method::INTEGRATION_SETTINGS => {
+            to_value(daemon.integration_settings(&params::<IntegrationNameParams>(raw)?.name)?)
         }
-        method::STORE_REFRESH => {
-            daemon
-                .refresh_stores(params::<StoreRefreshParams>(raw)?.name.as_deref())
-                .await?;
-            Ok(Value::Null)
-        }
-        method::STORE_SET_AUTO_UPDATE => {
-            daemon
-                .set_auto_update(params::<AutoUpdateParams>(raw)?.enabled)
-                .await?;
-            Ok(Value::Null)
-        }
-        method::PLUGIN_SEARCH => {
-            to_value(daemon.plugin_search(&params::<PluginSearchParams>(raw)?)?)
-        }
-        method::PLUGIN_DETAILS => {
-            let p: PluginRefParams = params(raw)?;
-            to_value(daemon.plugin_details(&p.store, &p.name).await?)
-        }
-        method::PLUGIN_INSTALL => {
-            let p: PluginInstallParams = params(raw)?;
-            to_value(
-                daemon
-                    .plugin_install(&p.store, &p.name, p.accept_permissions)
-                    .await?,
-            )
-        }
-        method::PLUGIN_UPDATE => {
-            let p: PluginUpdateParams = params(raw)?;
-            to_value(daemon.plugin_update(&p.name, p.accept_permissions).await?)
-        }
-        method::PLUGIN_ROLLBACK => to_value(
-            daemon
-                .plugin_rollback(&params::<PluginNameParams>(raw)?.name)
-                .await?,
-        ),
-        method::PLUGIN_UNINSTALL => {
-            daemon
-                .plugin_uninstall(&params::<PluginNameParams>(raw)?.name)
-                .await?;
-            Ok(Value::Null)
-        }
-        method::PLUGIN_SET_ENABLED => {
-            let p: PluginEnableParams = params(raw)?;
-            daemon.plugin_set_enabled(&p.name, p.enabled).await?;
-            Ok(Value::Null)
-        }
-        method::PLUGIN_UI_FILE => to_value(daemon.plugin_ui_file(params(raw)?)?),
-        method::PLUGIN_LIST => to_value(daemon.plugin_list()?),
-        method::PLUGIN_LINK => to_value(
-            daemon
-                .plugin_link(&params::<PluginPathParams>(raw)?.path)
-                .await?,
-        ),
-        method::PLUGIN_UNLINK => {
-            daemon
-                .plugin_unlink(&params::<PluginNameParams>(raw)?.name)
-                .await?;
-            Ok(Value::Null)
-        }
-        method::PLUGIN_RELOAD => {
-            daemon
-                .reload_plugins(params::<PluginReloadParams>(raw)?.name.as_deref())
-                .await?;
-            Ok(Value::Null)
-        }
-        method::PLUGIN_SETTINGS => {
-            to_value(daemon.plugin_settings(&params::<PluginNameParams>(raw)?.name)?)
-        }
-        method::PLUGIN_SET_SETTINGS => {
-            let p: PluginSetSettingsParams = params(raw)?;
-            daemon.set_plugin_settings(&p.name, &p.values).await?;
+        method::INTEGRATION_SET_SETTINGS => {
+            let p: IntegrationSetSettingsParams = params(raw)?;
+            daemon.set_integration_settings(&p.name, &p.values)?;
             Ok(Value::Null)
         }
         method::NODE_CONFIG_GET => {
@@ -855,41 +778,6 @@ pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value
             format!("unknown method {other}"),
         )),
     }
-}
-
-const HOST_DENIED: &[&str] = &[
-    method::SHUTDOWN,
-    method::SUBSCRIBE,
-    method::SESSION_ATTACH,
-    method::SESSION_DETACH,
-];
-
-pub fn host_fn(daemon: Weak<Daemon>) -> HostFn {
-    Arc::new(move |_plugin: String, method_name: String, params: Value| {
-        let daemon = daemon.clone();
-        Box::pin(async move {
-            if method_name.starts_with("plugin.")
-                || method_name.starts_with("store.")
-                || method_name.starts_with("task_source.")
-                || method_name.starts_with("pr.")
-                || HOST_DENIED.contains(&method_name.as_str())
-            {
-                return Err(RpcError::new(
-                    ErrorKind::MethodNotFound,
-                    format!("{method_name} is not available to plugins"),
-                ));
-            }
-            let Some(daemon) = daemon.upgrade() else {
-                return Err(RpcError::new(
-                    ErrorKind::Internal,
-                    "the daemon is shutting down",
-                ));
-            };
-            dispatch_method(&daemon, &method_name, params)
-                .await
-                .map_err(Into::into)
-        })
-    })
 }
 
 async fn forward_events(mut rx: broadcast::Receiver<Event>, out: mpsc::Sender<String>) {

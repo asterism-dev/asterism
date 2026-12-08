@@ -34,7 +34,7 @@ async fn start_with_tailscale(
         mobile_dir,
         remote_retry: Duration::from_millis(100),
         tailscale_bin,
-        ..common::daemon_options()
+        ..Default::default()
     };
     tokio::spawn(asterism_core::run_with_options(paths, options));
     for _ in 0..100 {

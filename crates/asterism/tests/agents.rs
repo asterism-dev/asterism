@@ -1,8 +1,8 @@
 mod common;
 
 use asterism_core::daemon::{Daemon, DaemonOptions};
+use asterism_core::integrations::protocol::LaunchMode;
 use asterism_core::paths::Paths;
-use asterism_plugin::protocol::LaunchMode;
 use asterism_proto::types::*;
 use common::init_repo;
 
@@ -11,7 +11,7 @@ fn daemon(home: &std::path::Path) -> std::sync::Arc<Daemon> {
         home: home.join("h"),
     };
     paths.ensure_dirs().unwrap();
-    Daemon::with_options(paths, common::daemon_options()).unwrap()
+    Daemon::with_options(paths, Default::default()).unwrap()
 }
 
 fn echo_agent() -> CustomAgent {
@@ -43,7 +43,7 @@ fn echo_agent() -> CustomAgent {
 }
 
 #[tokio::test]
-async fn claude_argv_comes_from_the_claude_plugin() {
+async fn claude_argv_comes_from_the_claude_integration() {
     let home = tempfile::tempdir().unwrap();
     let daemon = daemon(home.path());
     let (argv, _env) = daemon
@@ -60,7 +60,7 @@ async fn claude_argv_comes_from_the_claude_plugin() {
         .unwrap();
     let settings = home
         .path()
-        .join("h/plugins/data/claude/claude-settings.json");
+        .join("h/integrations/claude/claude-settings.json");
     assert_eq!(
         argv[..3],
         [
@@ -71,10 +71,7 @@ async fn claude_argv_comes_from_the_claude_plugin() {
     );
     assert_eq!(argv[argv.len() - 2..], ["--".to_string(), "fix it".into()]);
     let written = std::fs::read_to_string(&settings).unwrap();
-    assert!(
-        written.contains("asterism-plugin-claude") && written.contains("hook stop"),
-        "{written}"
-    );
+    assert!(written.contains("claude-hook stop"), "{written}");
     assert_eq!(
         daemon
             .agent_argv("claude", LaunchMode::Resume, None, None, home.path(), None)
@@ -85,7 +82,7 @@ async fn claude_argv_comes_from_the_claude_plugin() {
 }
 
 #[tokio::test]
-async fn agents_are_listed_from_plugins() {
+async fn agents_are_listed_from_integrations() {
     let home = tempfile::tempdir().unwrap();
     let daemon = daemon(home.path());
     daemon
@@ -198,8 +195,9 @@ async fn claude_resume_argv_ends_with_the_agent_ref() {
     );
 }
 
+#[cfg(feature = "test-fixtures")]
 #[tokio::test]
-async fn sessions_of_a_removed_agent_plugin_are_marked_exited_on_recover() {
+async fn sessions_of_a_removed_agent_are_marked_exited_on_recover() {
     let home = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
     init_repo(repo.path());
@@ -207,9 +205,11 @@ async fn sessions_of_a_removed_agent_plugin_are_marked_exited_on_recover() {
         home: home.path().join("h"),
     };
     paths.ensure_dirs().unwrap();
-    common::link_fixture(&paths);
-    common::set_fixture_token(&paths);
-    let first = Daemon::with_options(paths, common::daemon_options()).unwrap();
+    let options = DaemonOptions {
+        integrations: common::with_echo(&paths, Default::default()),
+        ..Default::default()
+    };
+    let first = Daemon::with_options(paths, options).unwrap();
     let project = first
         .add_project(&repo.path().display().to_string())
         .unwrap();
@@ -227,8 +227,7 @@ async fn sessions_of_a_removed_agent_plugin_are_marked_exited_on_recover() {
     let paths = Paths {
         home: home.path().join("h"),
     };
-    std::fs::remove_file(paths.plugin_links()).unwrap();
-    let second = Daemon::with_options(paths, common::daemon_options()).unwrap();
+    let second = Daemon::with_options(paths, Default::default()).unwrap();
     second.recover().await.unwrap();
     assert_eq!(
         second.session(session.id).unwrap().status,
@@ -319,7 +318,7 @@ async fn custom_agent_resumes_with_agent_ref() {
     init_repo(repo.path());
     let options = || DaemonOptions {
         hibernate_minute: std::time::Duration::from_millis(10),
-        ..common::daemon_options()
+        ..Default::default()
     };
     let paths = Paths {
         home: home.path().join("h"),

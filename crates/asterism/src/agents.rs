@@ -1,9 +1,9 @@
-use asterism_plugin::protocol::LaunchMode;
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{AgentSettingKind, CustomAgent};
 
 use crate::error::{Error, Result};
-use crate::plugins::manifest::{is_slug, AgentDecl, LaunchKind};
+use crate::integrations::decl::{AgentDecl, LaunchKind};
+use crate::integrations::protocol::LaunchMode;
 
 const PLACEHOLDERS: &[&str] = &["{binary}", "{args...}", "{prompt}", "{agent_ref}"];
 
@@ -52,6 +52,13 @@ pub fn validate_custom(id: &str, agent: &CustomAgent, builtin: bool) -> Result<(
     Ok(())
 }
 
+fn is_slug(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 pub fn on_path(binary: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(binary).is_file()))
@@ -97,7 +104,6 @@ pub fn static_argv(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::manifest::LaunchKind;
 
     fn aider() -> AgentDecl {
         AgentDecl {
