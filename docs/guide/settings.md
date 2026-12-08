@@ -71,8 +71,8 @@ definition** and **Delete**. The tab shows the agent's settings:
 - **MCP servers** — JSON in the agent's own MCP format, added to your existing agent configuration.
 - **Hooks** — JSON in the agent's own hooks format. Asterism's status hooks stay active as well.
 
-Which of these an agent supports differs: a custom agent has **Parameters** and **Environment**, and
-**Hibernation** only if its definition has a `resume` template. Agent settings apply to newly started sessions.
+Which of these an agent supports differs: a custom agent has **Parameters** and **Environment** (including
+**Environment on machines**), but no **MCP servers** or **Hooks**, and **Hibernation** only if its definition has a `resume` template. Agent settings apply to newly started sessions.
 
 ## Integrations
 

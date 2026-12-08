@@ -35,7 +35,9 @@ A custom agent runs any command-line coding agent in a session. Define one in **
 - **From preset** fills in a ready-made definition. **OpenCode** is the one preset today.
 - **Blank** starts empty.
 
-An existing agent has **Edit definition** and **Delete**. Custom agents appear next to the built-in ones wherever you pick an agent, and have **Parameters** and **Environment** settings like any agent.
+An existing agent has **Edit definition** and **Delete**. Custom agents appear next to the built-in ones wherever you pick an agent, and have **Parameters**, **Environment** and, with a `resume` template, **Hibernation** settings. They have no MCP or hooks settings.
+
+Custom agents are not offered for tasks on [machines](machines.md#what-does-not-work-yet).
 
 ### Definition
 
