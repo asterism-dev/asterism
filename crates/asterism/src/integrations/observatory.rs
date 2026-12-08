@@ -175,7 +175,7 @@ impl Observatory {
             let message = stderr
                 .lines()
                 .filter_map(|l| l.strip_prefix("observatory: "))
-                .last()
+                .next_back()
                 .map(String::from)
                 .unwrap_or_else(|| {
                     let trimmed = stderr.trim();
@@ -526,6 +526,7 @@ esac
             .call(method::MACHINE_PROVIDER_LIST, Value::Null, Map::new())
             .await
             .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PluginError);
         assert_eq!(err.message, "observatory CLI not found on PATH");
     }
 
