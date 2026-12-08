@@ -1,14 +1,14 @@
 use std::path::Path;
 
-use asterism_plugin::protocol::ForgeCommentMode;
-use asterism_plugin::{ErrorKind, RpcError};
+use crate::integrations::protocol::ForgeCommentMode;
+use asterism_proto::rpc::{ErrorKind, RpcError};
 use asterism_proto::types::{
     CheckRun, CheckStatus, ConversationItem, ConversationKind, DiffSide, ForgeReview,
     PendingReview, ReviewComment, ReviewEvent, ReviewThread,
 };
 use serde_json::Value;
 
-use crate::gh::{origin_repo, parse, run_with_timeout, ISSUE_TIMEOUT};
+use super::gh::{origin_repo, parse, run_with_timeout, ISSUE_TIMEOUT};
 
 // ponytail: first 100 files/threads/comments/commits/checks only; paginate with pageInfo if PRs grow beyond that.
 const REVIEW_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){

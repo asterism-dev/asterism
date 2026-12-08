@@ -1,15 +1,15 @@
-mod detect;
-mod hook;
-mod launch;
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use asterism_plugin::protocol::{
-    method, DetectParams, InitializeParams, InitializeResult, PrepareParams, SettingsChangedParams,
+use asterism_core::integrations::claude::{detect, hook, launch};
+use asterism_core::integrations::protocol::{
+    method, params, to_value, DetectParams, PrepareParams,
 };
-use asterism_plugin::{params, serve, to_value, ErrorKind, Host, RpcError};
+use asterism_plugin::protocol::{
+    method as lifecycle, InitializeParams, InitializeResult, SettingsChangedParams,
+};
+use asterism_plugin::{serve, ErrorKind, Host, RpcError};
 use serde_json::{Map, Value};
 
 #[derive(Default)]
@@ -51,7 +51,7 @@ fn claude_config() -> Option<PathBuf> {
 
 fn handle(state: &State, method_name: &str, raw: Value) -> Result<Value, RpcError> {
     match method_name {
-        method::INITIALIZE => {
+        lifecycle::INITIALIZE => {
             let p: InitializeParams = params(raw)?;
             let _ = state.data_dir.set(PathBuf::from(p.data_dir));
             state.apply(&p.settings);
@@ -59,7 +59,7 @@ fn handle(state: &State, method_name: &str, raw: Value) -> Result<Value, RpcErro
                 capabilities: vec!["agent".into()],
             })
         }
-        method::SETTINGS_CHANGED => {
+        lifecycle::SETTINGS_CHANGED => {
             state.apply(&params::<SettingsChangedParams>(raw)?.settings);
             Ok(Value::Null)
         }
@@ -104,7 +104,10 @@ fn handle(state: &State, method_name: &str, raw: Value) -> Result<Value, RpcErro
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("hook") {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("hook" | "claude-hook")
+    ) {
         hook::run(args.get(1).map(String::as_str).unwrap_or_default());
     }
     let state = Arc::new(State::default());

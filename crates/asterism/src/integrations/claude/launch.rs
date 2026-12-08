@@ -1,8 +1,8 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use asterism_plugin::protocol::{LaunchMode, PrepareParams, PrepareResult};
-use asterism_plugin::{ErrorKind, RpcError};
+use crate::integrations::protocol::{LaunchMode, PrepareParams, PrepareResult};
+use asterism_proto::rpc::{ErrorKind, RpcError};
 use serde_json::{json, Map, Value};
 
 const SUBAGENT_TOOLS: &str = "Agent|Task";
@@ -25,10 +25,10 @@ const TRUST_FLAGS: [&str; 2] = ["hasTrustDialogAccepted", "hasCompletedProjectOn
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Claude settings passed via `--settings`, so the user's own config is never modified.
-pub fn status_settings(exe: &Path) -> Value {
+pub fn status_settings(cli: &Path) -> Value {
     let mut hooks = Map::new();
     for (event, arg, matcher) in STATUS_HOOKS {
-        let command = format!("\"{}\" hook {arg}", exe.display());
+        let command = format!("\"{}\" claude-hook {arg}", cli.display());
         let mut entry = json!({ "hooks": [{ "type": "command", "command": command }] });
         if let Some(matcher) = matcher {
             entry["matcher"] = json!(matcher);
@@ -42,8 +42,8 @@ pub fn status_settings(exe: &Path) -> Value {
 }
 
 /// asterism's status hooks followed by the user's hooks, per event.
-pub fn merged_settings(exe: &Path, user_hooks: Option<&Value>) -> Value {
-    let mut settings = status_settings(exe);
+pub fn merged_settings(cli: &Path, user_hooks: Option<&Value>) -> Value {
+    let mut settings = status_settings(cli);
     let extra = user_hooks
         .and_then(|h| h.get("hooks"))
         .and_then(Value::as_object);
@@ -130,11 +130,11 @@ pub fn trust_workspace(config: &Path, cwd: &str) -> Result<(), RpcError> {
     )
 }
 
-pub fn prepare(data_dir: &Path, exe: &Path, p: &PrepareParams) -> Result<PrepareResult, RpcError> {
+pub fn prepare(data_dir: &Path, cli: &Path, p: &PrepareParams) -> Result<PrepareResult, RpcError> {
     let settings = data_dir.join("claude-settings.json");
     write_atomic(
         &settings,
-        &merged_settings(exe, p.settings.hooks.as_ref()).to_string(),
+        &merged_settings(cli, p.settings.hooks.as_ref()).to_string(),
     )?;
     let mut argv = vec![
         "claude".to_string(),
@@ -170,11 +170,11 @@ pub fn prepare(data_dir: &Path, exe: &Path, p: &PrepareParams) -> Result<Prepare
 #[cfg(test)]
 mod tests {
     use super::*;
-    use asterism_plugin::protocol::LaunchSettings;
+    use crate::integrations::protocol::LaunchSettings;
     use serde_json::json;
     use std::path::Path;
 
-    const EXE: &str = "/opt/asterism/asterism-plugin-claude";
+    const EXE: &str = "/x/asterism";
 
     fn params(
         mode: LaunchMode,
@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn status_hooks_call_this_binary() {
+    fn status_hooks_call_cli() {
         let settings = status_settings(Path::new(EXE));
         for (event, index, arg, matcher) in [
             ("UserPromptSubmit", 0, "prompt-submit", None),
@@ -214,7 +214,7 @@ mod tests {
             let entry = &settings["hooks"][event][index];
             assert_eq!(
                 entry["hooks"][0]["command"].as_str().unwrap(),
-                format!("\"{EXE}\" hook {arg}")
+                format!("\"{EXE}\" claude-hook {arg}")
             );
             assert_eq!(entry["matcher"].as_str(), matcher, "{event} {arg}");
         }

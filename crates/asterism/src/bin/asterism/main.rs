@@ -96,6 +96,8 @@ enum Cmd {
         #[arg(long)]
         alias: Option<String>,
     },
+    /// Claude Code hook entry point; never fails.
+    ClaudeHook { event: String },
     #[command(subcommand)]
     Pr(PrCmd),
     #[command(subcommand)]
@@ -432,9 +434,19 @@ impl From<HookArg> for HookEvent {
 async fn main() {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(_) if std::env::args().nth(1).as_deref() == Some("hook") => std::process::exit(0),
+        Err(_)
+            if matches!(
+                std::env::args().nth(1).as_deref(),
+                Some("hook" | "claude-hook")
+            ) =>
+        {
+            std::process::exit(0)
+        }
         Err(err) => err.exit(),
     };
+    if let Cmd::ClaudeHook { event } = &cli.command {
+        asterism_core::integrations::claude::hook::run(event);
+    }
     if let Cmd::Hook {
         event,
         agent_ref,
@@ -1159,7 +1171,7 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
             print_ok(json);
         }
         Cmd::External(args) => return run_external(&client, args).await,
-        Cmd::Attach | Cmd::Hook { .. } | Cmd::Daemon(DaemonCmd::Stop) => {}
+        Cmd::Attach | Cmd::Hook { .. } | Cmd::ClaudeHook { .. } | Cmd::Daemon(DaemonCmd::Stop) => {}
     }
     Ok(())
 }

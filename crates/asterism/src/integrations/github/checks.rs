@@ -1,10 +1,10 @@
 use std::path::Path;
 use std::time::Instant;
 
-use asterism_plugin::{ErrorKind, RpcError};
+use asterism_proto::rpc::{ErrorKind, RpcError};
 use asterism_proto::types::CheckLog;
 
-use crate::gh::{origin_repo, run_with_timeout, ISSUE_TIMEOUT};
+use super::gh::{origin_repo, run_with_timeout, ISSUE_TIMEOUT};
 
 const LOG_LIMIT: usize = 1_000_000;
 

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use asterism_plugin::{ErrorKind, RpcError};
+use asterism_proto::rpc::{ErrorKind, RpcError};
 use asterism_proto::types::{Issue, IssueHit};
 use serde_json::{json, Value};
 

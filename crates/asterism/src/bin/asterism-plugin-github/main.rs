@@ -1,18 +1,16 @@
-mod checks;
-mod gh;
-mod review;
-
 use std::path::{Path, PathBuf};
 
-use asterism_plugin::protocol::{
-    method, CheckForgeParams, CloneParams, CreateRemoteParams, GetIssueParams, InitializeResult,
+use asterism_core::integrations::github::{checks, gh, review};
+use asterism_core::integrations::protocol::{
+    method, params, to_value, CheckForgeParams, CloneParams, CreateRemoteParams, GetIssueParams,
     ListReposParams, PullRequestsParams, ResolveOwnerParams, ResolveOwnerResult,
     ReviewAddCommentForgeParams, ReviewCommentForgeParams, ReviewGetForgeParams,
     ReviewReplyForgeParams, ReviewResolveForgeParams, ReviewSubmitForgeParams,
     ReviewViewedForgeParams, SearchIssuesParams, SearchPullRequestsParams, TaskSourceCheck,
     TaskSourceCheckParams,
 };
-use asterism_plugin::{params, serve, to_value, ErrorKind, Host, RpcError};
+use asterism_plugin::protocol::{method as lifecycle, InitializeResult};
+use asterism_plugin::{serve, ErrorKind, Host, RpcError};
 use serde_json::Value;
 
 fn gh_bin() -> PathBuf {
@@ -24,7 +22,7 @@ fn gh_bin() -> PathBuf {
 fn handle(method_name: &str, raw: Value) -> Result<Value, RpcError> {
     let gh = gh_bin();
     match method_name {
-        method::INITIALIZE => to_value(InitializeResult {
+        lifecycle::INITIALIZE => to_value(InitializeResult {
             capabilities: vec![
                 "forge".into(),
                 "task_source".into(),

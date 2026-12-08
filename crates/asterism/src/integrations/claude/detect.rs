@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use asterism_plugin::protocol::Detected;
+use crate::integrations::protocol::Detected;
 use serde_json::Value;
 
 /// Claude writes `<sessions_dir>/<pid>.json` for every running interactive process.

@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use asterism_plugin::protocol::BranchPr;
-use asterism_plugin::{ErrorKind, RpcError};
+use crate::integrations::protocol::BranchPr;
+use asterism_proto::rpc::{ErrorKind, RpcError};
 use asterism_proto::types::{
     ChecksState, ForgeRepo, ForgeStatus, Issue, IssueHit, PrChecks, PrHit, PrListState, PrState,
     PullRequest, ReviewState, Visibility,

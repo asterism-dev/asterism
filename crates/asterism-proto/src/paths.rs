@@ -64,6 +64,10 @@ impl Paths {
         self.agent_dir(agent).join("hooks.json")
     }
 
+    pub fn integration_data(&self, name: &str) -> PathBuf {
+        self.home.join("integrations").join(name)
+    }
+
     pub fn plugins_dir(&self) -> PathBuf {
         self.home.join("plugins")
     }

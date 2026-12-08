@@ -1,12 +1,13 @@
-mod linear;
-
 use std::sync::{Arc, Mutex};
 
-use asterism_plugin::protocol::{
-    method, GetIssueParams, InitializeParams, InitializeResult, SearchIssuesParams,
-    SettingsChangedParams, TaskSourceCheck,
+use asterism_core::integrations::linear::api as linear;
+use asterism_core::integrations::protocol::{
+    method, params, to_value, GetIssueParams, SearchIssuesParams, TaskSourceCheck,
 };
-use asterism_plugin::{params, serve, to_value, ErrorKind, Host, RpcError};
+use asterism_plugin::protocol::{
+    method as lifecycle, InitializeParams, InitializeResult, SettingsChangedParams,
+};
+use asterism_plugin::{serve, ErrorKind, Host, RpcError};
 use serde_json::{Map, Value};
 
 type ApiKey = Arc<Mutex<Option<String>>>;
@@ -30,13 +31,13 @@ fn api_key(key: &ApiKey) -> Result<String, RpcError> {
 
 fn handle(key: &ApiKey, method_name: &str, raw: Value) -> Result<Value, RpcError> {
     match method_name {
-        method::INITIALIZE => {
+        lifecycle::INITIALIZE => {
             store_key(key, &params::<InitializeParams>(raw)?.settings);
             to_value(InitializeResult {
                 capabilities: vec!["task_source".into()],
             })
         }
-        method::SETTINGS_CHANGED => {
+        lifecycle::SETTINGS_CHANGED => {
             store_key(key, &params::<SettingsChangedParams>(raw)?.settings);
             Ok(Value::Null)
         }
