@@ -62,8 +62,7 @@ Both disconnect the device immediately.
 Not in this version:
 
 - Adding projects through a folder picker (cloning by URL works).
-- Managing plugins and stores, and node settings.
-- Plugin panes.
+- Managing integrations, custom agents and node settings.
 - Reviewing changes; use the desktop app for that.
 - The desktop dock layout on tablets; tablets get a two-column list and detail view.
 - Push notifications.

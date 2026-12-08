@@ -21,9 +21,9 @@ Click **+** (**Add project**) next to the computer name at the top of the sideba
     below the field shows where it will be cloned: `<repositories folder>/<owner>/<repo>`. While it runs, the dialog shows live progress steps; you can close it and
     follow the clone in the top bar's **Activity** popover.
 
-    If a forge plugin such as GitHub is set up and logged in, **Browse** lists the repositories of your
+    If a forge integration such as GitHub is set up and logged in, **Browse** lists the repositories of your
     account and organizations; **Filter repositories** narrows the list and clicking one fills in the field.
-    With more than one forge installed, pick it under **Forge**. Without a working forge you can still clone
+    With more than one forge available, pick it under **Forge**. Without a working forge you can still clone
     by URL.
 
 === "New repository"
@@ -181,8 +181,8 @@ In **Based on**, choose **Issue** or **Pull Request** and click the placeholder 
   Picking one switches to **Checkout branch** with the pull request's branch. Pull requests from forks are not
   supported yet.
 
-If a provider is not set up, the panel says so and offers **Open settings** to configure its plugin. Issue
-providers and forges come from [plugins](plugins.md).
+If a provider is not set up, the panel says so and offers **Open settings** to configure its integration. Issue
+providers and forges come from [integrations](integrations.md).
 
 CLI: `asterism issue search <SOURCE> [QUERY]` lists your open issues from a source (`--all` includes issues
 not assigned to you).

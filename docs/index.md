@@ -9,4 +9,4 @@ and pull request status flows back into the sidebar.
 
 - **[Install Asterism](guide/install.md)** and add your first project.
 - **[Projects and tasks](guide/projects-and-tasks.md)** explains the core workflow.
-- **[Writing plugins](developer/writing-plugins.md)** shows how to extend Asterism.
+- **[Integrations and custom agents](guide/integrations.md)** covers GitHub, Linear, Observatory and agents beyond Claude Code.

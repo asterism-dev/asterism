@@ -4,7 +4,7 @@
 
 - A Mac. Releases are built for Apple silicon (`aarch64`) and Intel (`x86_64`).
 - `git`, which Asterism uses for every worktree and branch operation.
-- The tools behind the agents and plugins you want to use, for example:
+- The tools behind the agents and integrations you want to use, for example:
     - the [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI (`claude`) for Claude Code sessions,
     - the [GitHub CLI](https://cli.github.com) (`gh`), logged in with `gh auth login`, for cloning, creating
       repositories, pull request status and GitHub Issues.
@@ -83,11 +83,11 @@ Everything Asterism stores lives in `~/.asterism` (or in `$ASTERISM_HOME` if you
 | Path | Contents |
 |---|---|
 | `state.db` | Projects, tasks and sessions |
-| `config.toml` | Paths, agent and plugin settings |
-| `secrets.toml` | Secret plugin settings such as API keys |
+| `config.toml` | Paths, agent and integration settings, custom agents |
+| `secrets.toml` | Secret integration settings such as API keys |
 | `worktrees/` | Task worktrees (default location) |
 | `repos/` | Cloned and newly created repositories (default location) |
-| `plugins/` | Installed plugins, stores and plugin data |
+| `integrations/` | Data kept by integrations |
 | `asterismd.log` | Daemon log |
 
 To uninstall:

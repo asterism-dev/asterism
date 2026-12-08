@@ -32,9 +32,9 @@ All targets run from the repository root.
 
 ### Sidecars
 
-The app bundles the daemon, the CLI and the built-in plugin backends as Tauri sidecars. `npm run sidecars` (`apps/desktop/scripts/prepare-sidecars.mjs`) runs `cargo build -p asterism --bins` and copies the binaries to `apps/desktop/src-tauri/binaries/`, suffixed with the target triple. `make dev` and `make lint` run it first, because `tauri dev` and clippy on the Tauri crate need the binaries to exist. `tauri build` runs it with `--release` on its own.
+The app bundles the daemon and the CLI as Tauri sidecars. `npm run sidecars` (`apps/desktop/scripts/prepare-sidecars.mjs`) runs `cargo build -p asterism --bins` and copies the binaries to `apps/desktop/src-tauri/binaries/`, suffixed with the target triple. `make dev` and `make lint` run it first, because `tauri dev` and clippy on the Tauri crate need the binaries to exist. `tauri build` runs it with `--release` on its own.
 
-Because of this, the Tauri crate (`apps/desktop/src-tauri`) is a workspace member but not a default member: plain `cargo build` and `cargo test` cover only the four library and binary crates.
+Because of this, the Tauri crate (`apps/desktop/src-tauri`) is a workspace member but not a default member: plain `cargo build` and `cargo test` cover only the three library and binary crates.
 
 ### Mobile app
 
@@ -44,7 +44,7 @@ To iterate on the mobile UI, run `npm run dev:mobile`. It serves the mobile entr
 
 ### Development instance
 
-`make dev` sets `ASTERISM_HOME` to `DEV_HOME` (default `~/.asterism-dev`), so the development app starts its own daemon with its own database, worktrees and plugins next to an installed app. The frontend dev server listens on `DEV_PORT` (default `1420`).
+`make dev` sets `ASTERISM_HOME` to `DEV_HOME` (default `~/.asterism-dev`), so the development app starts its own daemon with its own database, worktrees and integration data next to an installed app. The frontend dev server listens on `DEV_PORT` (default `1420`).
 
 To run a second development instance at the same time, give it its own port and home:
 
@@ -54,7 +54,7 @@ make dev DEV_PORT=1430 DEV_HOME=~/.asterism-dev2
 
 Set `DEV_NAME` to show a name other than the hostname at the top of the sidebar, e.g. `make dev DEV_NAME=demo`. It is passed to the daemon as `ASTERISM_NODE_NAME`.
 
-Quitting the app can leave the daemon running, as in a release build. `make dev-stop` sends `shutdown` to the daemon at `$(DEV_HOME)/asterismd.sock`; pass the same `DEV_HOME` to stop a second instance. The app only replaces a running daemon by itself when its version or build id (`git describe --always --dirty`) differs and no session is running, so stop the daemon after changing daemon or plugin code to be sure the next `make dev` runs the new build.
+Quitting the app can leave the daemon running, as in a release build. `make dev-stop` sends `shutdown` to the daemon at `$(DEV_HOME)/asterismd.sock`; pass the same `DEV_HOME` to stop a second instance. The app only replaces a running daemon by itself when its version or build id (`git describe --always --dirty`) differs and no session is running, so stop the daemon after changing daemon or integration code to be sure the next `make dev` runs the new build.
 
 ### Machine binaries
 
@@ -86,7 +86,7 @@ Releases are automated with [Commitizen](https://commitizen-tools.github.io/comm
 `.github/workflows/release.yml` runs on every push to `main`:
 
 1. **bump**: `cz bump --get-next` decides whether the commits since the last tag warrant a release. If not, the workflow stops. Otherwise `cz bump` updates the version and changelog, commits, tags, pushes both atomically, and creates a draft GitHub release with the new changelog section as notes.
-2. **machine-bins**: builds `asterismd`, `asterism` and `asterism-plugin-claude` as static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries with `cargo-zigbuild` on Ubuntu and uploads them as an artifact.
+2. **machine-bins**: builds `asterismd` and `asterism` as static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries with `cargo-zigbuild` on Ubuntu and uploads them as an artifact.
 3. **build**: downloads that artifact into `apps/desktop/src-tauri/machine/linux-*/`, builds both macOS machine sets into `machine/darwin-aarch64/` and `machine/darwin-x86_64/`, then builds the app for `aarch64-apple-darwin` and `x86_64-apple-darwin` with `tauri-action`, signs the updater artifacts and uploads them to the draft release, including the updater's `latest.json`.
 4. **publish**: checks that `latest.json` lists both platforms, then publishes the release as latest.
 5. **docs**: calls `.github/workflows/docs.yml` for the new tag, which builds this site with `zensical build --clean` and deploys it to GitHub Pages.

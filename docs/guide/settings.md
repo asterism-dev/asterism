@@ -51,14 +51,14 @@ Configures sessions that are not agents: **Shell** (terminals) and **Command** (
 `CLAUDE*` and `ANTHROPIC_*` variables are never inherited from the environment Asterism runs in; set them here
 if a session needs them. Click **Save**; changes apply to newly started sessions.
 
-## Agent and plugin settings
+## Agent settings
 
 ![Claude Code agent settings](../assets/screenshots/settings-agents-light.png#only-light)
 ![Claude Code agent settings](../assets/screenshots/settings-agents-dark.png#only-dark)
 
-Every enabled plugin that has settings or provides an agent gets its own section, named after its agent (for
-example **Claude Code**) or the plugin (for example **Linear**). It shows the plugin's own settings with a
-**Save** button, followed by the agent's settings:
+Every agent, built in or [custom](integrations.md#custom-agents), has its own tab next to **Shell** and **Command**.
+**Add agent** creates a custom agent from a preset or a blank definition; a custom agent also has **Edit
+definition** and **Delete**. The tab shows the agent's settings:
 
 - **Parameters** — extra command-line arguments for every session of this agent (**+ Parameter**). The line
   below shows the resulting command.
@@ -71,13 +71,13 @@ example **Claude Code**) or the plugin (for example **Linear**). It shows the pl
 - **MCP servers** — JSON in the agent's own MCP format, added to your existing agent configuration.
 - **Hooks** — JSON in the agent's own hooks format. Asterism's status hooks stay active as well.
 
-Which of these an agent supports depends on its plugin. Agent settings apply to newly started sessions.
+Which of these an agent supports differs: a custom agent has **Parameters** and **Environment**, and
+**Hibernation** only if its definition has a `resume` template. Agent settings apply to newly started sessions.
 
-See [Plugins](plugins.md#bundled-plugins) for the settings of the bundled plugins.
+## Integrations
 
-## Plugins
-
-Installs, updates and configures plugins. See [Plugins](plugins.md).
+One card per [integration](integrations.md) with its settings, and a **needs setup** badge while a required
+setting is missing.
 
 ## About
 

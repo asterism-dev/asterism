@@ -21,7 +21,7 @@ Asterism installs its daemon on the first connection. The binaries for every sup
 
 In **New task**, pick the machine under **Machine** (default: Local). The dialog remembers the last machine you used. You can start the task with a shell or with an agent the machine has installed.
 
-- The project needs an `origin` remote, and the machine needs access to it with its own git credentials. Asterism never sends your git credentials, `secrets.toml` or secret plugin settings to a machine; see [Agents on a machine](#agents-on-a-machine) for what it does send.
+- The project needs an `origin` remote, and the machine needs access to it with its own git credentials. Asterism never sends your git credentials, `secrets.toml` or secret integration settings to a machine; see [Agents on a machine](#agents-on-a-machine) for what it does send.
 - The machine clones `origin` into `~/.asterism-machine/repos/<owner>/<repo>` on first use, creates the branch and worktree there and always pushes the branch to `origin`, so pull request status and review work on the Mac. **Checkout branch** works for a branch that is already on `origin`.
 - If the machine cannot clone or create the branch, the dialog shows the machine's error and no task is left behind. If only the push fails, Asterism shows the error as a warning and keeps the task.
 
@@ -38,7 +38,7 @@ Tasks on a machine show a machine badge in the sidebar and the task header.
 
 ### What does not work yet
 
-- Third-party agent plugins (installed from a store or linked) on a machine. Only the agents built into Asterism are offered for machine tasks.
+- Custom agents and integrations other than Claude Code on a machine. Only the agents built into Asterism are offered for machine tasks.
 - "Open in" (editor, Finder, terminal) for machine tasks; the actions are hidden.
 - Hibernation does not apply to sessions on a machine.
 - Moving a task between machines, or between a machine and your Mac.
@@ -55,7 +55,7 @@ The agent runs on the machine, with the machine's files, login and network. Its 
 
 - **Install the agent on the machine** and log in there (for Claude Code: run `claude` once on the machine). Asterism does not copy logins or API keys from your Mac.
 - **The agent CLI is found on your login-shell `PATH`.** The machine daemon takes the `PATH` of its user's login shell at startup, so CLIs in `~/.local/bin`, nvm, Homebrew and similar work. The dialog offers only agents the machine reported as available when it connected. An agent installed later shows up after the next reconnect; if it went into a directory that was not on `PATH` when the machine daemon started, stop the machine daemon so it restarts with the new `PATH`.
-- **What is sent to the machine.** Whenever an agent session starts on the machine, Asterism first sends that agent's settings: arguments, **Environment on machines**, MCP config, hooks and non-secret plugin settings such as **Trust task worktrees**. The agent's **Environment** for this computer is sent only when **Same as local** is on; see [Agent and plugin settings](settings.md#agent-and-plugin-settings). **Environment on machines** and the MCP config go to the machine as they are, so keep tokens out of them if you do not want them there. Secret plugin settings and `secrets.toml` stay on your Mac.
+- **What is sent to the machine.** Whenever an agent session starts on the machine, Asterism first sends that agent's settings: arguments, **Environment on machines**, MCP config, hooks and non-secret integration settings such as **Trust task worktrees**. The agent's **Environment** for this computer is sent only when **Same as local** is on; see [Agent settings](settings.md#agent-settings). **Environment on machines** and the MCP config go to the machine as they are, so keep tokens out of them if you do not want them there. Secret integration settings and `secrets.toml` stay on your Mac.
 - The machine keeps the settings it last received, so it can resume the agent after a restart without your Mac. Changes reach the machine with the next agent session started there.
 
 ## The CLI on a machine
@@ -66,7 +66,7 @@ The CLI there is limited to the machine it runs on:
 
 - It sees only the tasks on that machine. Other tasks, and tasks on other machines, are not found.
 - A new task always runs on that machine, and only in a project that already has a task on that machine.
-- Settings, plugins, machines, projects and pairing cannot be changed from a machine.
+- Settings, integrations, machines, projects and pairing cannot be changed from a machine.
 
 Any process on the machine running as the machine's user can take over this connection to your Mac. That user already controls the machine daemon and its tasks, so only add machines whose user you trust with this access.
 
@@ -74,11 +74,11 @@ A machine can be removed only when all its tasks are archived. To remove a machi
 
 ## VMs from a provider
 
-A machine provider is a plugin that manages virtual machines (see [Plugins](plugins.md)). With one installed, you can run a task on a VM without adding it as a machine first. Asterism connects to the VM over SSH like any other machine; see [Requirements](#requirements) for what the VM needs.
+A machine provider is a built-in [integration](integrations.md) that manages virtual machines; today that is Observatory. Once it is set up, you can run a task on a VM without adding it as a machine first. Asterism connects to the VM over SSH like any other machine; see [Requirements](#requirements) for what the VM needs.
 
 ### Pick or create a VM
 
-In **New task**, **Machine** also lists, prefixed with each provider plugin's name (for example "Observatory · api-test" and "Observatory · + New VM…"):
+In **New task**, **Machine** also lists, prefixed with each provider's name (for example "Observatory · api-test" and "Observatory · + New VM…"):
 
 - the provider's existing VMs that are not machines yet (hibernated ones are labelled), and
 - **+ New VM…**.
@@ -90,7 +90,7 @@ Picking a VM adds it as a machine and creates the task in one step. The dialog s
 | Field | Meaning |
 | --- | --- |
 | **VM name** | Suggested from the task title. It must not clash with any machine or any VM of the provider. |
-| Plugin fields | Defined by the plugin, for example image, CPUs, RAM and disk. They are prefilled with the plugin's defaults. |
+| Provider fields | Defined by the provider, for example image, CPUs, RAM and disk. They are prefilled with the integration's default settings. |
 | **Delete VM with its last task** | Delete the VM when its last task is deleted. Remembered between dialogs; on at first. |
 
 Only the agents built into Asterism are offered for a provider VM that is not a machine yet or is hibernated, and the agent must be installed in the VM's image.
