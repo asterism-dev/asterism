@@ -18,6 +18,8 @@ impl Integrations {
             list.push(Arc::new(Echo {
                 log: std::env::var_os("FIXTURE_LOG").map(PathBuf::from),
                 mode: std::env::var("FIXTURE_MODE").unwrap_or_default(),
+                prs: std::env::var_os("FIXTURE_PRS").map(PathBuf::from),
+                review: std::env::var_os("FIXTURE_REVIEW").map(PathBuf::from),
             }));
         }
         if wanted.contains(&"vmfake") {
@@ -26,6 +28,9 @@ impl Integrations {
                     .map(PathBuf::from)
                     .unwrap_or_default(),
                 fail: std::env::var("FIXTURE_FAIL").unwrap_or_default(),
+                destination: std::env::var("FIXTURE_DESTINATION").unwrap_or_default(),
+                resume_destination: std::env::var("FIXTURE_RESUME_DESTINATION").unwrap_or_default(),
+                require_region: std::env::var("FIXTURE_REQUIRED").is_ok_and(|v| !v.is_empty()),
             }));
         }
         Self::with(list)
@@ -42,10 +47,7 @@ mod tests {
 
     #[tokio::test]
     async fn echo_searches_issues() {
-        let echo = Echo {
-            log: None,
-            mode: String::new(),
-        };
+        let echo = Echo::default();
         let hits = echo
             .call(
                 method::TASK_SOURCE_SEARCH,
@@ -63,7 +65,7 @@ mod tests {
         let log = dir.path().join("log");
         let echo = Echo {
             log: Some(log.clone()),
-            mode: String::new(),
+            ..Echo::default()
         };
         let err = echo
             .call(method::TASK_SOURCE_GET, json!({"key": "NOPE"}), Map::new())
@@ -91,7 +93,7 @@ mod tests {
         .unwrap();
         let fake = VmFake {
             vms,
-            fail: String::new(),
+            ..VmFake::default()
         };
         let list = fake
             .call(
@@ -111,6 +113,7 @@ mod tests {
         let fake = VmFake {
             vms: vms.clone(),
             fail: method::MACHINE_PROVIDER_DELETE.into(),
+            ..VmFake::default()
         };
         let created = fake
             .call(
@@ -146,12 +149,50 @@ mod tests {
     fn specs_are_registered() {
         let all = Integrations::default().from_test_env();
         assert!(all.all().is_empty());
-        let echo = Echo {
-            log: None,
-            mode: String::new(),
-        };
+        let echo = Echo::default();
         let all = Integrations::with(vec![Arc::new(echo)]);
         assert!(all.forge("echo-forge").is_some());
         assert!(all.task_source("echo-issues").is_some());
+    }
+
+    #[tokio::test]
+    async fn fixtures_use_their_own_config_not_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let prs = dir.path().join("prs.json");
+        std::fs::write(&prs, r#"{"feat":{"number":1}}"#).unwrap();
+        let echo = Echo {
+            prs: Some(prs),
+            ..Echo::default()
+        };
+        let found = echo
+            .call(
+                method::FORGE_PULL_REQUESTS,
+                json!({"branches": ["feat", "other"]}),
+                Map::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(found, json!([{"branch": "feat", "pr": {"number": 1}}]));
+
+        let fake = VmFake {
+            vms: dir.path().join("vms.json"),
+            destination: "u@created".into(),
+            require_region: true,
+            ..VmFake::default()
+        };
+        let created = fake
+            .call(
+                method::MACHINE_PROVIDER_CREATE,
+                json!({"provider": "vmfake", "name": "n"}),
+                Map::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created["destination"], "u@created");
+        let list = fake
+            .call(method::MACHINE_PROVIDER_LIST, json!({}), Map::new())
+            .await
+            .unwrap();
+        assert_eq!(list["create_options"][3]["key"], "region");
     }
 }

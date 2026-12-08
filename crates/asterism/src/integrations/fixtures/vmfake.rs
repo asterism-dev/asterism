@@ -10,9 +10,13 @@ use super::super::{
     blocking, unknown_method, CallFuture, Integration, IntegrationSpec, MachineProviderDecl,
 };
 
+#[derive(Clone, Default)]
 pub struct VmFake {
     pub vms: PathBuf,
     pub fail: String,
+    pub destination: String,
+    pub resume_destination: String,
+    pub require_region: bool,
 }
 
 fn spec() -> &'static IntegrationSpec {
@@ -31,7 +35,7 @@ fn spec() -> &'static IntegrationSpec {
     })
 }
 
-fn create_options() -> Vec<SettingSpec> {
+fn create_options(require_region: bool) -> Vec<SettingSpec> {
     let option =
         |key: &str, title: &str, kind, default: Option<Value>, options: &[&str]| SettingSpec {
             key: key.into(),
@@ -53,7 +57,7 @@ fn create_options() -> Vec<SettingSpec> {
         ),
         option("token", "Token", SettingType::Secret, None, &[]),
     ];
-    if std::env::var("FIXTURE_REQUIRED").is_ok_and(|v| !v.is_empty()) {
+    if require_region {
         let mut region = option("region", "Region", SettingType::String, None, &[]);
         region.required = true;
         list.push(region);
@@ -63,10 +67,6 @@ fn create_options() -> Vec<SettingSpec> {
 
 fn plugin_error(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::PluginError, message)
-}
-
-fn env_nonempty(var: &str) -> Option<String> {
-    std::env::var(var).ok().filter(|v| !v.is_empty())
 }
 
 impl VmFake {
@@ -116,11 +116,11 @@ impl VmFake {
                                "destination": v["destination"]})
                     })
                     .collect();
-                Ok(json!({"vms": view, "create_options": create_options()}))
+                Ok(json!({"vms": view, "create_options": create_options(self.require_region)}))
             }
             method::MACHINE_PROVIDER_CREATE => {
                 let vm_ref = format!("vm-{}", vms.len() + 1);
-                let destination = std::env::var("FIXTURE_DESTINATION").unwrap_or_default();
+                let destination = &self.destination;
                 vms.insert(
                     vm_ref.clone(),
                     json!({"name": params["name"], "state": "running", "destination": destination}),
@@ -136,8 +136,8 @@ impl VmFake {
                 match method_name {
                     method::MACHINE_PROVIDER_RESUME => {
                         vm["state"] = json!("running");
-                        if let Some(d) = env_nonempty("FIXTURE_RESUME_DESTINATION") {
-                            vm["destination"] = json!(d);
+                        if !self.resume_destination.is_empty() {
+                            vm["destination"] = json!(self.resume_destination);
                         }
                         Ok(json!({"destination": vm["destination"]}))
                     }
@@ -168,10 +168,7 @@ impl Integration for VmFake {
         _settings: Map<String, Value>,
     ) -> CallFuture<'a> {
         Box::pin(async move {
-            let me = VmFake {
-                vms: self.vms.clone(),
-                fail: self.fail.clone(),
-            };
+            let me = self.clone();
             let method_name = method_name.to_string();
             blocking(move || me.handle(&method_name, params)).await
         })

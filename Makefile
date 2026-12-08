@@ -36,7 +36,7 @@ test:
 lint:
 	cd $(DESKTOP) && npm run sidecars && npm run build:mobile && npm run typecheck && npm run lint && npm run format:check
 	cargo fmt --all --check
-	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy --workspace --all-targets --features test-fixtures -- -D warnings
 
 docs:
 	uvx zensical==0.0.68 serve

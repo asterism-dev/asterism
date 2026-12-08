@@ -13,9 +13,12 @@ use super::super::{
     TaskSourceDecl,
 };
 
+#[derive(Clone, Default)]
 pub struct Echo {
     pub log: Option<PathBuf>,
     pub mode: String,
+    pub prs: Option<PathBuf>,
+    pub review: Option<PathBuf>,
 }
 
 fn spec() -> &'static IntegrationSpec {
@@ -138,15 +141,23 @@ fn str_of<'a>(params: &'a Value, key: &str) -> &'a str {
     params.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn read_json(var: &str) -> Option<Value> {
-    let path = std::env::var_os(var)?;
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+fn read_json(path: &Option<PathBuf>) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path.as_ref()?).ok()?).ok()
 }
 
-fn write_json(var: &str, data: &Value) {
-    if let Some(path) = std::env::var_os(var) {
+fn write_json(path: &Option<PathBuf>, data: &Value) {
+    if let Some(path) = path {
         let _ = std::fs::write(path, data.to_string());
     }
+}
+
+fn items<'a>(data: &'a mut Value, key: &str) -> Result<&'a mut Vec<Value>, RpcError> {
+    data[key].as_array_mut().ok_or_else(|| {
+        err(
+            ErrorKind::PluginError,
+            format!("review fixture has no {key}"),
+        )
+    })
 }
 
 impl Echo {
@@ -220,7 +231,7 @@ impl Echo {
                     .map(|b| b.iter().filter_map(Value::as_str).collect())
                     .unwrap_or_default();
                 self.record(&format!("prs {}", branches.join(",")));
-                let data = read_json("FIXTURE_PRS").unwrap_or_else(|| json!({}));
+                let data = read_json(&self.prs).unwrap_or_else(|| json!({}));
                 if let Some(e) = data.get("error") {
                     return Err(err(ErrorKind::Git, e.as_str().unwrap_or_default()));
                 }
@@ -264,7 +275,7 @@ impl Echo {
 
     fn review(&self, kind: &str, params: &Value) -> Result<Value, RpcError> {
         self.record(&format!("review {kind} {}", params));
-        let mut data = match read_json("FIXTURE_REVIEW") {
+        let mut data = match read_json(&self.review) {
             Some(d) if d.get("error").is_none() => d,
             other => {
                 let message = other
@@ -278,16 +289,14 @@ impl Echo {
         match kind {
             "comment" => {
                 let review = str_of(params, "mode") == "review";
-                data["threads"].as_array_mut().unwrap().push(json!({
+                items(&mut data, "threads")?.push(json!({
                     "id": format!("F{}", threads.len() + 1), "path": params["path"],
                     "line": params["line"], "side": params["side"], "outdated": false,
                     "resolved": false, "pending": review,
                     "comments": [{"id": "c", "author": "me", "body": params["body"], "created_at": ""}],
                 }));
                 if review {
-                    let pending = data["threads"]
-                        .as_array()
-                        .unwrap()
+                    let pending = items(&mut data, "threads")?
                         .iter()
                         .filter(|t| t["pending"] == true)
                         .count();
@@ -295,7 +304,7 @@ impl Echo {
                 }
             }
             "resolve" => {
-                for t in data["threads"].as_array_mut().unwrap() {
+                for t in items(&mut data, "threads")? {
                     if t["id"] == params["thread_id"] {
                         t["resolved"] = params["resolved"].clone();
                     }
@@ -320,14 +329,14 @@ impl Echo {
             }
             "add_comment" => {
                 let n = data["conversation"].as_array().map_or(0, Vec::len) + 1;
-                data["conversation"].as_array_mut().unwrap().push(json!({
+                items(&mut data, "conversation")?.push(json!({
                     "id": format!("I{n}"), "kind": "comment", "author": "me",
                     "body": params["body"], "created_at": "", "state": null,
                 }));
             }
             "submit" => {
                 data["pending_review"] = Value::Null;
-                for t in data["threads"].as_array_mut().unwrap() {
+                for t in items(&mut data, "threads")? {
                     t["pending"] = json!(false);
                 }
             }
@@ -336,13 +345,13 @@ impl Echo {
         if kind == "get" {
             return Ok(data);
         }
-        write_json("FIXTURE_REVIEW", &data);
+        write_json(&self.review, &data);
         Ok(Value::Null)
     }
 
     fn checks(&self, kind: &str, params: &Value) -> Result<Value, RpcError> {
         self.record(&format!("checks {kind} {}", params));
-        let mut data = read_json("FIXTURE_REVIEW").unwrap_or_else(|| json!({}));
+        let mut data = read_json(&self.review).unwrap_or_else(|| json!({}));
         let id = str_of(params, "check_id").to_string();
         let no_log = || err(ErrorKind::PluginError, format!("no log for {id}"));
         let check = data["checks"]
@@ -356,7 +365,7 @@ impl Echo {
         }
         check["status"] = json!("queued");
         check["conclusion"] = Value::Null;
-        write_json("FIXTURE_REVIEW", &data);
+        write_json(&self.review, &data);
         Ok(Value::Null)
     }
 }
@@ -397,10 +406,7 @@ async fn blocking_handle(
     method_name: &str,
     params: &Value,
 ) -> Result<Value, RpcError> {
-    let me = Echo {
-        log: echo.log.clone(),
-        mode: echo.mode.clone(),
-    };
+    let me = echo.clone();
     let (m, p) = (method_name.to_string(), params.clone());
     blocking(move || me.handle(&m, &p)).await
 }
