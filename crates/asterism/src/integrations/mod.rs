@@ -4,6 +4,7 @@ pub mod decl;
 pub mod fixtures;
 pub mod github;
 pub mod linear;
+pub mod observatory;
 pub mod protocol;
 
 use std::future::Future;
@@ -71,6 +72,7 @@ impl Integrations {
             Arc::new(claude::Claude::new(cli, claude_data)),
             Arc::new(github::GitHub),
             Arc::new(linear::Linear),
+            Arc::new(observatory::Observatory::new()),
         ])
     }
 
@@ -153,7 +155,7 @@ mod tests {
     async fn builtin_lists_claude_github_linear() {
         let all = builtin();
         let names: Vec<_> = all.all().iter().map(|i| i.spec().name.clone()).collect();
-        assert_eq!(names, ["claude", "github", "linear"]);
+        assert_eq!(names, ["claude", "github", "linear", "observatory"]);
         assert!(all.agent("claude").is_some());
         assert!(all.forge("github").is_some());
         assert!(all.task_source("github-issues").is_some());
