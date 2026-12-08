@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6,11 +7,15 @@ use std::sync::Mutex;
 use asterism_plugin::protocol::LaunchSettings;
 use asterism_proto::paths::Paths;
 use asterism_proto::rpc::ErrorKind;
-use asterism_proto::types::{AgentConfig, AgentConfigRaw, AgentSettingKind, EnvSettings};
+use asterism_proto::types::{
+    AgentConfig, AgentConfigRaw, AgentSettingKind, CustomAgent, EnvSettings,
+};
 use serde_json::Value;
 
+use crate::agents::{custom_decl, validate_custom};
 use crate::config::{Config, EnvPolicy};
 use crate::error::{Error, Result};
+use crate::plugins::manifest::AgentDecl;
 use crate::plugins::registry::Registry;
 
 /// Serialises settings writers: config.toml is read-modify-write and the temp names must not collide.
@@ -25,12 +30,28 @@ fn invalid(message: impl Into<String>) -> Error {
 }
 
 /// Only known agent keys may name settings files, which also rules out path traversal.
-pub fn check_agent(registry: &Registry, agent: &str) -> Result<()> {
-    if BASE_AGENTS.contains(&agent) || registry.agent(agent).is_some() {
+pub fn check_agent(
+    registry: &Registry,
+    custom: &BTreeMap<String, CustomAgent>,
+    agent: &str,
+) -> Result<()> {
+    if BASE_AGENTS.contains(&agent) || find_decl(registry, custom, agent).is_some() {
         Ok(())
     } else {
         Err(invalid(format!("unknown agent {agent:?}")))
     }
+}
+
+/// Registry agents win; the integration name is `None` for custom agents.
+pub fn find_decl(
+    registry: &Registry,
+    custom: &BTreeMap<String, CustomAgent>,
+    agent: &str,
+) -> Option<(Option<String>, AgentDecl)> {
+    if let Some((plugin, decl)) = registry.agent(agent) {
+        return Some((Some(plugin.name.clone()), decl.clone()));
+    }
+    custom.get(agent).map(|c| (None, custom_decl(agent, c)))
 }
 
 fn read_text(path: &Path) -> Result<Option<String>> {
@@ -51,11 +72,9 @@ fn read_json(path: &Path) -> Result<Option<Value>> {
 }
 
 pub fn load(paths: &Paths, registry: &Registry, agent: &str) -> Result<AgentConfig> {
-    check_agent(registry, agent)?;
-    let entry = Config::load(&paths.config())?
-        .agents
-        .remove(agent)
-        .unwrap_or_default();
+    let mut file = Config::load(&paths.config())?;
+    check_agent(registry, &file.custom_agents, agent)?;
+    let entry = file.agents.remove(agent).unwrap_or_default();
     Ok(AgentConfig {
         args: entry.args,
         env: EnvSettings {
@@ -74,11 +93,9 @@ pub fn load(paths: &Paths, registry: &Registry, agent: &str) -> Result<AgentConf
 }
 
 pub fn load_raw(paths: &Paths, registry: &Registry, agent: &str) -> Result<AgentConfigRaw> {
-    check_agent(registry, agent)?;
-    let entry = Config::load(&paths.config())?
-        .agents
-        .remove(agent)
-        .unwrap_or_default();
+    let mut file = Config::load(&paths.config())?;
+    check_agent(registry, &file.custom_agents, agent)?;
+    let entry = file.agents.remove(agent).unwrap_or_default();
     Ok(AgentConfigRaw {
         args: entry.args,
         env: EnvSettings {
@@ -96,8 +113,13 @@ pub fn load_raw(paths: &Paths, registry: &Registry, agent: &str) -> Result<Agent
     })
 }
 
-pub fn validate(registry: &Registry, agent: &str, config: &AgentConfig) -> Result<()> {
-    check_agent(registry, agent)?;
+pub fn validate(
+    registry: &Registry,
+    custom: &BTreeMap<String, CustomAgent>,
+    agent: &str,
+    config: &AgentConfig,
+) -> Result<()> {
+    check_agent(registry, custom, agent)?;
     if BASE_AGENTS.contains(&agent)
         && (!config.args.is_empty()
             || config.mcp.is_some()
@@ -114,7 +136,7 @@ pub fn validate(registry: &Registry, agent: &str, config: &AgentConfig) -> Resul
     if config.args.iter().any(|arg| arg.trim().is_empty()) {
         return Err(invalid("parameters must not be blank"));
     }
-    let decl = registry.agent(agent).map(|(_, decl)| decl);
+    let decl = find_decl(registry, custom, agent).map(|(_, decl)| decl);
     if let Some(decl) = decl {
         for (used, kind, what) in [
             (
@@ -205,9 +227,9 @@ fn validate_hooks(hooks: &Value) -> Result<()> {
 }
 
 pub fn save(paths: &Paths, registry: &Registry, agent: &str, config: &AgentConfig) -> Result<()> {
-    validate(registry, agent, config)?;
     let _guard = crate::lock(&SAVE_LOCK);
     let mut file = Config::load(&paths.config())?;
+    validate(registry, &file.custom_agents, agent, config)?;
     let entry = file.agents.entry(agent.to_string()).or_default();
     entry.args = config.args.clone();
     entry.env = EnvPolicy {
@@ -220,13 +242,35 @@ pub fn save(paths: &Paths, registry: &Registry, agent: &str, config: &AgentConfi
     };
     entry.machine_env_from_local = config.machine_env_from_local;
     entry.hibernate_after_min = config.hibernate_after_min;
-    // ponytail: rewriting config.toml drops hand-written comments; switch to toml_edit if people hand-edit it.
-    let text =
-        toml::to_string(&file).map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
-    write_atomic(&paths.config(), &text)?;
+    write_config(paths, &file)?;
     write_or_remove(&paths.agent_mcp(agent), config.mcp.as_ref())?;
     write_or_remove(&paths.agent_hooks(agent), config.hooks.as_ref())?;
     Ok(())
+}
+
+fn write_config(paths: &Paths, file: &Config) -> Result<()> {
+    // ponytail: rewriting config.toml drops hand-written comments; switch to toml_edit if people hand-edit it.
+    let text = toml::to_string(file).map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
+    write_atomic(&paths.config(), &text)
+}
+
+pub fn set_custom(paths: &Paths, registry: &Registry, id: &str, agent: &CustomAgent) -> Result<()> {
+    let builtin = BASE_AGENTS.contains(&id) || registry.agent(id).is_some();
+    validate_custom(id, agent, builtin)?;
+    let _guard = crate::lock(&SAVE_LOCK);
+    let mut file = Config::load(&paths.config())?;
+    file.custom_agents.insert(id.to_string(), agent.clone());
+    write_config(paths, &file)
+}
+
+pub fn remove_custom(paths: &Paths, id: &str) -> Result<()> {
+    let _guard = crate::lock(&SAVE_LOCK);
+    let mut file = Config::load(&paths.config())?;
+    if file.custom_agents.remove(id).is_none() {
+        return Err(invalid(format!("unknown custom agent {id:?}")));
+    }
+    file.agents.remove(id);
+    write_config(paths, &file)
 }
 
 fn write_or_remove(path: &Path, value: Option<&Value>) -> Result<()> {
@@ -642,13 +686,16 @@ mod tests {
                 args: vec![arg.into()],
                 ..Default::default()
             };
-            assert!(validate(&registry(), "claude", &config).is_err(), "{arg}");
+            assert!(
+                validate(&registry(), &BTreeMap::new(), "claude", &config).is_err(),
+                "{arg}"
+            );
         }
         let fine = AgentConfig {
             args: vec!["--model".into(), "opus".into()],
             ..Default::default()
         };
-        assert!(validate(&registry(), "claude", &fine).is_ok());
+        assert!(validate(&registry(), &BTreeMap::new(), "claude", &fine).is_ok());
     }
 
     #[test]

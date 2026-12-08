@@ -60,6 +60,9 @@ pub mod method {
     pub const AGENT_CONFIG_GET: &str = "agent_config.get";
     pub const AGENT_CONFIG_GET_RAW: &str = "agent_config.get_raw";
     pub const AGENT_CONFIG_SET: &str = "agent_config.set";
+    pub const AGENT_PRESETS: &str = "agent.presets";
+    pub const CUSTOM_AGENT_SET: &str = "custom_agent.set";
+    pub const CUSTOM_AGENT_REMOVE: &str = "custom_agent.remove";
     pub const SESSION_REMOVE: &str = "session.remove";
     pub const NODE_CONFIG_GET: &str = "node_config.get";
     pub const NODE_CONFIG_SET: &str = "node_config.set";
@@ -159,6 +162,9 @@ pub struct AgentInfo {
     pub settings: Vec<AgentSettingKind>,
     #[serde(default)]
     pub plugin: String,
+    /// Defined by the user in `config.toml` rather than shipped with the daemon.
+    #[serde(default)]
+    pub custom: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1801,6 +1807,39 @@ pub struct AgentConfigRaw {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentParams {
     pub agent: String,
+}
+
+/// A user-defined agent that launches from command templates.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CustomAgent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub binary: String,
+    #[serde(default)]
+    pub start: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resume: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_patterns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_marker: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reserved_args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomAgentSetParams {
+    pub id: String,
+    pub agent: CustomAgent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomAgentRemoveParams {
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

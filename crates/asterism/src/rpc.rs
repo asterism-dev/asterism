@@ -710,6 +710,24 @@ pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value
             })
             .await
         }
+        method::AGENT_PRESETS => to_value(crate::integrations::presets::agent_presets()),
+        method::CUSTOM_AGENT_SET => {
+            let daemon = daemon.clone();
+            blocking(move || {
+                let p: CustomAgentSetParams = params(raw)?;
+                daemon.set_custom_agent(&p.id, &p.agent)?;
+                Ok(Value::Null)
+            })
+            .await
+        }
+        method::CUSTOM_AGENT_REMOVE => {
+            let daemon = daemon.clone();
+            blocking(move || {
+                daemon.remove_custom_agent(&params::<CustomAgentRemoveParams>(raw)?.id)?;
+                Ok(Value::Null)
+            })
+            .await
+        }
         method::SESSION_REMOVE => {
             daemon
                 .remove_session(params::<SessionIdParams>(raw)?.session_id)

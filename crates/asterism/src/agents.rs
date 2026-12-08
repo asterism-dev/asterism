@@ -1,6 +1,52 @@
 use asterism_plugin::protocol::LaunchMode;
+use asterism_proto::rpc::ErrorKind;
+use asterism_proto::types::{AgentSettingKind, CustomAgent};
 
-use crate::plugins::manifest::AgentDecl;
+use crate::error::{Error, Result};
+use crate::plugins::manifest::{is_slug, AgentDecl, LaunchKind};
+
+const PLACEHOLDERS: &[&str] = &["{binary}", "{args...}", "{prompt}", "{agent_ref}"];
+
+pub fn custom_decl(id: &str, agent: &CustomAgent) -> AgentDecl {
+    AgentDecl {
+        id: id.to_string(),
+        display_name: agent.display_name.clone(),
+        binary: agent.binary.clone(),
+        launch: LaunchKind::Static,
+        waiting_patterns: agent.waiting_patterns.clone(),
+        background_marker: agent.background_marker.clone(),
+        settings: vec![AgentSettingKind::Args, AgentSettingKind::Hibernate],
+        reserved_args: agent.reserved_args.clone(),
+        start: agent.start.clone(),
+        prompt: agent.prompt.clone(),
+        resume: agent.resume.clone(),
+    }
+}
+
+/// `builtin` is whether `id` already names a shipped agent or session kind.
+pub fn validate_custom(id: &str, agent: &CustomAgent, builtin: bool) -> Result<()> {
+    let invalid = |message: String| Error::new(ErrorKind::InvalidParams, message);
+    if !is_slug(id) || builtin {
+        return Err(invalid(format!("invalid agent id {id:?}")));
+    }
+    if agent.binary.trim().is_empty() {
+        return Err(invalid("binary must not be empty".into()));
+    }
+    if agent.start.is_empty() {
+        return Err(invalid("start template must not be empty".into()));
+    }
+    let tokens = agent.start.iter().chain(&agent.prompt).chain(&agent.resume);
+    for token in tokens {
+        if token.starts_with('{') && token.ends_with('}') && !PLACEHOLDERS.contains(&token.as_str())
+        {
+            return Err(invalid(format!("unknown placeholder {token}")));
+        }
+    }
+    if !agent.resume.is_empty() && !agent.resume.iter().any(|t| t == "{agent_ref}") {
+        return Err(invalid("resume template needs {agent_ref}".into()));
+    }
+    Ok(())
+}
 
 pub fn on_path(binary: &str) -> bool {
     std::env::var_os("PATH")

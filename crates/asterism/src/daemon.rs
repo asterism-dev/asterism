@@ -3104,23 +3104,48 @@ impl Daemon {
                 display_name: agent.display_name().to_string(),
                 settings: agent.settings.clone(),
                 plugin: plugin.name.clone(),
+                custom: false,
             })
+            .chain(self.custom_agents().iter().map(|(id, custom)| {
+                let agent = agents::custom_decl(id, custom);
+                AgentInfo {
+                    name: id.clone(),
+                    available: agents::on_path(&agent.binary),
+                    display_name: agent.display_name().to_string(),
+                    settings: agent.settings,
+                    plugin: String::new(),
+                    custom: true,
+                }
+            }))
             .collect()
     }
 
-    fn agent_decl(&self, name: &str) -> Result<(String, AgentDecl)> {
-        let set = self.plugin_set();
-        let (plugin, decl) = set.registry.agent(name).ok_or_else(|| {
+    fn custom_agents(&self) -> std::collections::BTreeMap<String, CustomAgent> {
+        match Config::load(&self.paths.config()) {
+            Ok(config) => config.custom_agents,
+            Err(e) => {
+                eprintln!("asterismd: ignoring custom agents: {}", e.message);
+                Default::default()
+            }
+        }
+    }
+
+    /// The integration name is `None` for custom agents.
+    pub fn agent_decl(&self, name: &str) -> Option<(Option<String>, AgentDecl)> {
+        agent_settings::find_decl(&self.plugin_set().registry, &self.custom_agents(), name)
+    }
+
+    fn require_agent_decl(&self, name: &str) -> Result<(Option<String>, AgentDecl)> {
+        self.agent_decl(name).ok_or_else(|| {
             Error::new(
                 ErrorKind::AgentUnavailable,
                 format!("agent {name} is not installed on this node"),
             )
-        })?;
-        Ok((plugin.name.clone(), decl.clone()))
+        })
     }
 
     fn ensure_agent_available(&self, name: &str) -> Result<()> {
-        let (_, decl) = self.agent_decl(name)?;
+        let (_, decl) = self.require_agent_decl(name)?;
         if agents::on_path(&decl.binary) {
             Ok(())
         } else {
@@ -3141,7 +3166,7 @@ impl Daemon {
         cwd: &Path,
         session_name: Option<String>,
     ) -> Result<Option<(Vec<String>, Vec<(String, String)>)>> {
-        let (plugin, decl) = self.agent_decl(name)?;
+        let (plugin, decl) = self.require_agent_decl(name)?;
         let settings =
             agent_settings::launch_settings(&self.paths, name, mode == LaunchMode::Resume)?;
         match decl.launch {
@@ -3152,6 +3177,7 @@ impl Daemon {
                 )
             }
             LaunchKind::Backend => {
+                let plugin = plugin.unwrap_or_default();
                 if mode == LaunchMode::Resume && agent_ref.is_none() {
                     return Ok(None);
                 }
@@ -3311,7 +3337,7 @@ impl Daemon {
         });
         lock(&self.live).insert(id, live.clone());
         let decl = match kind {
-            SessionKind::Agent { name } => self.agent_decl(name).ok().map(|(_, d)| d),
+            SessionKind::Agent { name } => self.agent_decl(name).map(|(_, d)| d),
             _ => None,
         };
         let waiting_patterns: Arc<[String]> = decl
@@ -3533,6 +3559,14 @@ impl Daemon {
 
     pub fn set_agent_config(&self, agent: &str, config: &AgentConfig) -> Result<()> {
         agent_settings::save(&self.paths, &self.plugin_set().registry, agent, config)
+    }
+
+    pub fn set_custom_agent(&self, id: &str, agent: &CustomAgent) -> Result<()> {
+        agent_settings::set_custom(&self.paths, &self.plugin_set().registry, id, agent)
+    }
+
+    pub fn remove_custom_agent(&self, id: &str) -> Result<()> {
+        agent_settings::remove_custom(&self.paths, id)
     }
 
     /// Stops the session if it still runs, then forgets it entirely.
@@ -3759,7 +3793,7 @@ impl Daemon {
         let SessionKind::Agent { name } = kind else {
             return None;
         };
-        let (_, decl) = self.agent_decl(name).ok()?;
+        let (_, decl) = self.agent_decl(name)?;
         if !decl.settings.contains(&AgentSettingKind::Hibernate) {
             return None;
         }

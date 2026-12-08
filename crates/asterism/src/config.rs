@@ -3,7 +3,7 @@ use std::io;
 use std::path::Path;
 
 use asterism_proto::rpc::ErrorKind;
-use asterism_proto::types::{ArchiveSettings, SessionKind};
+use asterism_proto::types::{ArchiveSettings, CustomAgent, SessionKind};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -18,6 +18,8 @@ pub struct Config {
     pub paths: PathsConfig,
     #[serde(default)]
     pub agents: BTreeMap<String, AgentConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_agents: BTreeMap<String, CustomAgent>,
     /// Non-secret plugin setting values, by plugin name; secrets live in `secrets.toml`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins: BTreeMap<String, BTreeMap<String, toml::Value>>,

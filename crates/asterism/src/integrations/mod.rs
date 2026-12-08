@@ -5,6 +5,7 @@ pub mod fixtures;
 pub mod github;
 pub mod linear;
 pub mod observatory;
+pub mod presets;
 pub mod protocol;
 
 use std::future::Future;
