@@ -29,7 +29,7 @@ open:
 	open $(APP)
 
 test:
-	cargo test
+	cargo test --features test-fixtures
 	node --test crates/asterism/plugins/agents/ui/tree.test.mjs
 	cd $(DESKTOP) && npm test
 

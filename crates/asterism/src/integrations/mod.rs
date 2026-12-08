@@ -1,5 +1,7 @@
 pub mod claude;
 pub mod decl;
+#[cfg(feature = "test-fixtures")]
+pub mod fixtures;
 pub mod github;
 pub mod linear;
 pub mod protocol;

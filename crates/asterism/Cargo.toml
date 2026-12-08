@@ -28,6 +28,9 @@ path = "src/bin/asterism-plugin-claude/main.rs"
 name = "asterism-plugin-linear"
 path = "src/bin/asterism-plugin-linear/main.rs"
 
+[features]
+test-fixtures = []
+
 [dependencies]
 asterism-plugin = { path = "../asterism-plugin" }
 asterism-proto = { path = "../asterism-proto" }
