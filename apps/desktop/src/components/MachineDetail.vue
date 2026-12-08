@@ -6,7 +6,7 @@ import { api, errorMessage } from '../api';
 import { canUpdateMachine, machineStatusLine, machineTaskList, providerLabel } from '../machines';
 import { leaveSettings } from '../settingsGuard';
 import { showMenu, state, taskStatus, toast } from '../store';
-import type { Machine, MachineProviderInfo, Task } from '../types';
+import type { IntegrationInfo, Machine, Task } from '../types';
 import MachineDot from './MachineDot.vue';
 
 const props = defineProps<{ machine: Machine; updating: boolean }>();
@@ -17,10 +17,10 @@ const status = computed(() => props.machine.status);
 const needsRetry = computed(
   () => status.value.state !== 'ready' && status.value.state !== 'connecting',
 );
-const providers = ref<MachineProviderInfo[]>([]);
+const integrations = ref<IntegrationInfo[]>([]);
 onMounted(() => {
-  api.machineProviders().then(
-    (l) => (providers.value = l),
+  api.integrations().then(
+    (l) => (integrations.value = l),
     () => {},
   );
 });
@@ -78,7 +78,7 @@ function menu(e: MouseEvent) {
       <p v-if="status.error" class="error">{{ status.error }}</p>
       <div v-if="machine.provider" class="line">
         <span class="grow muted"
-          >Provider: {{ providerLabel(providers, machine.provider.provider) }}</span
+          >Provider: {{ providerLabel(integrations, machine.provider.provider) }}</span
         >
         <template v-if="machine.provider.owned">
           <label for="delete-with-tasks">Delete VM with its last task</label>

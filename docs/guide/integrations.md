@@ -1,6 +1,6 @@
 # Integrations and custom agents
 
-Integrations connect Asterism to tools you already use. They are built in; there is nothing to install. Manage them in **Settings → Integrations**, which shows one card per integration with its settings and a **needs setup** badge when a required setting or tool is missing.
+Integrations connect Asterism to tools you already use. They are built in; there is nothing to install. Manage them in **Settings → Integrations**, which shows one card per integration with its settings and a **needs setup** badge while a required setting is missing. A missing tool, such as the `observatory` CLI, does not show this badge; see **Needs** below.
 
 For agents that Asterism does not ship, see [Custom agents](#custom-agents).
 
@@ -74,6 +74,8 @@ Templates can use these placeholders as whole tokens:
 | `{agent_ref}` | The agent's own session id, for `resume` |
 
 Asterism rejects a definition with an empty `binary` or `start`, an unknown placeholder, or a `resume` template without `{agent_ref}`.
+
+`{agent_ref}` is the id the agent reports by running `asterism hook <event> --agent-ref <id>` inside the session, for example from its own hooks: `asterism hook prompt-submit --agent-ref "$SESSION_ID"`. Without that report, its sessions are neither hibernated nor resumed.
 
 Hibernation (see [Settings](settings.md#agent-settings)) is only offered for an agent that has a `resume` template. A custom agent has no status hooks, so its status comes from output and `waiting_patterns`; see [Sessions](sessions.md).
 

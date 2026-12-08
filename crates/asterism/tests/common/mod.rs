@@ -146,7 +146,7 @@ impl Drop for Node {
     }
 }
 
-/// The built-in integrations plus `echo`, as the fixture-enabled daemon binary has them.
+/// Claude plus `echo`, as the fixture-enabled daemon binary has them.
 #[cfg(feature = "test-fixtures")]
 pub fn with_echo(
     paths: &asterism_core::paths::Paths,
@@ -154,6 +154,7 @@ pub fn with_echo(
 ) -> Option<asterism_core::integrations::Integrations> {
     use asterism_core::integrations::Integrations;
     let mut list = Integrations::builtin(asterism_core::daemon::default_cli(), paths)
+        .agents_only()
         .all()
         .to_vec();
     list.push(std::sync::Arc::new(echo));

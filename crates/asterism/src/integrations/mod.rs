@@ -30,11 +30,16 @@ pub trait Integration: Send + Sync {
         params: Value,
         settings: Map<String, Value>,
     ) -> CallFuture<'a>;
+    /// Why the integration's tool is missing, found without running it.
+    fn unavailable(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct IntegrationSpec {
     pub name: String,
+    pub display_name: String,
     pub description: String,
     pub settings: Vec<SettingSpec>,
     pub agents: Vec<AgentDecl>,

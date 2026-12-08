@@ -188,6 +188,7 @@ fn integration_types_roundtrip() {
 
     let info = IntegrationInfo {
         name: "github".into(),
+        display_name: "GitHub".into(),
         description: "GitHub".into(),
         capabilities: vec!["forge:github".into()],
         needs_setup: vec!["Token".into()],
@@ -199,6 +200,11 @@ fn integration_types_roundtrip() {
         info
     );
     assert_eq!(method::INTEGRATION_SET_SETTINGS, "integration.set_settings");
+    let provider: MachineProviderInfo = serde_json::from_value(
+        json!({"provider": "p", "display_name": "P", "vms": [], "create_options": []}),
+    )
+    .unwrap();
+    assert!(provider.available);
 
     let spec: SettingSpec = serde_json::from_value(
         json!({"key": "api_key", "title": "API key", "type": "secret", "required": true}),

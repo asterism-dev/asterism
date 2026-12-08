@@ -28,7 +28,7 @@ watch(
 async function save() {
   saving.value = true;
   try {
-    await api.setCustomAgent(agentId.value.trim(), customAgentFrom(form.value));
+    await api.setCustomAgent(agentId.value.trim(), customAgentFrom(form.value), props.existing);
     error.value = null;
     emit('saved', agentId.value.trim());
   } catch (e) {
@@ -58,7 +58,7 @@ async function save() {
     </Field>
     <Field
       label="Resume"
-      hint="Tokens that resume a session, one per line; empty if it cannot resume."
+      hint="Tokens that resume a session, one per line; empty if it cannot resume. {agent_ref} is the id the agent reports by running asterism hook <event> --agent-ref <id>; without it sessions are neither hibernated nor resumed."
     >
       <Textarea v-model="form.resume" class="json" :rows="3" spellcheck="false" />
     </Field>

@@ -638,7 +638,7 @@ pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value
             let daemon = daemon.clone();
             blocking(move || {
                 let p: CustomAgentSetParams = params(raw)?;
-                daemon.set_custom_agent(&p.id, &p.agent)?;
+                daemon.set_custom_agent(&p.id, &p.agent, p.replace)?;
                 Ok(Value::Null)
             })
             .await

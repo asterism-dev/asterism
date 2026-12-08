@@ -20,6 +20,7 @@ import {
 } from './machines';
 import type {
   AgentInfo,
+  IntegrationInfo,
   Machine,
   MachineProviderInfo,
   SettingSpec,
@@ -258,8 +259,16 @@ it('groups provider VMs with a new entry and carries the error', () => {
       ],
       create_options: [],
       error: null,
+      available: true,
     },
-    { provider: 'bad', display_name: 'Bad', vms: [], create_options: [], error: 'no token' },
+    {
+      provider: 'bad',
+      display_name: 'Bad',
+      vms: [],
+      create_options: [],
+      error: 'no token',
+      available: true,
+    },
   ];
   const [obs, bad] = providerGroups(infos);
   expect(obs.label).toBe('Observatory');
@@ -269,6 +278,28 @@ it('groups provider VMs with a new entry and carries the error', () => {
     { value: 'provider:obs:new', label: '+ New VM…' },
   ]);
   expect(bad.error).toBe('no token');
+});
+
+it('leaves unavailable providers out of the picker', () => {
+  const infos = [
+    {
+      provider: 'obs',
+      display_name: 'Observatory',
+      vms: [],
+      create_options: [],
+      error: 'observatory CLI not found on PATH',
+      available: false,
+    },
+    {
+      provider: 'fake',
+      display_name: 'Fake',
+      vms: [],
+      create_options: [],
+      error: null,
+      available: true,
+    },
+  ] as MachineProviderInfo[];
+  expect(providerGroups(infos).map((g) => g.provider)).toEqual(['fake']);
 });
 
 it('parses provider picker values', () => {
@@ -302,9 +333,11 @@ it('prefills VM options from defaults and drops empty ones from the payload', ()
 });
 
 it('labels providers by display name, falling back to the id', () => {
-  const providers = [{ provider: 'obs', display_name: 'Observatory' }] as MachineProviderInfo[];
-  expect(providerLabel(providers, 'obs')).toBe('Observatory');
-  expect(providerLabel(providers, 'zzz')).toBe('zzz');
+  const integrations = [
+    { name: 'observatory', display_name: 'Observatory', capabilities: ['machine_provider:obs'] },
+  ] as IntegrationInfo[];
+  expect(providerLabel(integrations, 'obs')).toBe('Observatory');
+  expect(providerLabel(integrations, 'zzz')).toBe('zzz');
 });
 
 it('vmAgentsUnknown is true for a provider choice or a hibernated machine', () => {

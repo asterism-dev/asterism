@@ -588,6 +588,8 @@ pub struct RemoteTarget {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IntegrationInfo {
     pub name: String,
+    #[serde(default)]
+    pub display_name: String,
     pub description: String,
     pub capabilities: Vec<String>,
     pub needs_setup: Vec<String>,
@@ -1633,6 +1635,8 @@ pub struct CustomAgent {
 pub struct CustomAgentSetParams {
     pub id: String,
     pub agent: CustomAgent,
+    #[serde(default)]
+    pub replace: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1871,6 +1875,13 @@ pub struct MachineProviderInfo {
     pub create_options: Vec<SettingSpec>,
     #[serde(default)]
     pub error: Option<String>,
+    /// False when the provider's tool is missing, so pickers can leave it out.
+    #[serde(default = "default_true")]
+    pub available: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[cfg(test)]

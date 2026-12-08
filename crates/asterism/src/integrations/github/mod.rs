@@ -40,6 +40,7 @@ fn spec() -> &'static IntegrationSpec {
     static SPEC: std::sync::OnceLock<IntegrationSpec> = std::sync::OnceLock::new();
     SPEC.get_or_init(|| IntegrationSpec {
         name: "github".into(),
+        display_name: "GitHub".into(),
         description: "GitHub repositories through the GitHub CLI (gh)".into(),
         settings: Vec::<SettingSpec>::new(),
         agents: Vec::new(),

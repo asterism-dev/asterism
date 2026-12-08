@@ -36,8 +36,8 @@ fn internal_host(name: &str) -> (String, u16) {
 fn spec() -> &'static IntegrationSpec {
     static SPEC: OnceLock<IntegrationSpec> = OnceLock::new();
     SPEC.get_or_init(|| {
-        let setting = |key: &str, title: &str, kind, description: Option<&str>, default| {
-            SettingSpec {
+        let setting =
+            |key: &str, title: &str, kind, description: Option<&str>, default| SettingSpec {
                 key: key.into(),
                 title: title.into(),
                 kind,
@@ -45,10 +45,10 @@ fn spec() -> &'static IntegrationSpec {
                 description: description.map(String::from),
                 default: Some(default),
                 options: Vec::new(),
-            }
-        };
+            };
         IntegrationSpec {
             name: "observatory".into(),
+            display_name: "Observatory".into(),
             description: "Observatory VMs as machines".into(),
             settings: vec![
                 setting(
@@ -103,7 +103,10 @@ fn vm_state(state: &str) -> ProviderVmState {
 }
 
 fn setting_or<'a>(settings: &'a Map<String, Value>, key: &str, default: &'a Value) -> &'a Value {
-    settings.get(key).filter(|v| !v.is_null()).unwrap_or(default)
+    settings
+        .get(key)
+        .filter(|v| !v.is_null())
+        .unwrap_or(default)
 }
 
 fn number_option(key: &str, title: &str, default: Value) -> SettingSpec {
@@ -124,7 +127,12 @@ fn whole_number(options: &Map<String, Value>, key: &str) -> Result<u64, RpcError
         .ok_or_else(|| RpcError::new(ErrorKind::InvalidParams, format!("missing {key}")))?;
     let whole = value
         .as_u64()
-        .or_else(|| value.as_f64().filter(|f| f.fract() == 0.0 && *f >= 1.0).map(|f| f as u64))
+        .or_else(|| {
+            value
+                .as_f64()
+                .filter(|f| f.fract() == 0.0 && *f >= 1.0)
+                .map(|f| f as u64)
+        })
         .filter(|n| *n >= 1);
     whole.ok_or_else(|| {
         RpcError::new(
@@ -254,14 +262,21 @@ impl Observatory {
                 kind: SettingType::Enum,
                 required: true,
                 description: None,
-                default: Some(json!(if configured.is_empty() { "default" } else { configured })),
+                default: Some(json!(if configured.is_empty() {
+                    "default"
+                } else {
+                    configured
+                })),
                 options: images,
             },
             number_option("cpus", "CPUs", number("cpus", 2)),
             number_option("memory_gb", "RAM (GB)", number("memory_gb", 4)),
             number_option("disk_gb", "Disk (GB)", number("disk_gb", 20)),
         ];
-        to_value(ProviderListResult { vms, create_options })
+        to_value(ProviderListResult {
+            vms,
+            create_options,
+        })
     }
 
     fn create(&self, p: ProviderCreateParams) -> Result<Value, RpcError> {
@@ -332,6 +347,11 @@ impl Integration for Observatory {
         spec()
     }
 
+    fn unavailable(&self) -> Option<String> {
+        (!crate::agents::on_path(&self.bin.to_string_lossy()))
+            .then(|| "observatory CLI not found on PATH".into())
+    }
+
     fn call<'a>(
         &'a self,
         method_name: &'a str,
@@ -395,7 +415,9 @@ esac
         std::fs::read_to_string(dir.join("argv.log")).unwrap()
     }
 
-    fn listening() -> (TcpListener, fn(&str) -> (String, u16)) {
+    type SshHost = fn(&str) -> (String, u16);
+
+    fn listening() -> (TcpListener, SshHost) {
         static PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         PORT.store(
@@ -414,9 +436,16 @@ esac
     async fn list_maps_states_and_destinations() {
         let dir = tempfile::tempdir().unwrap();
         let obs = fake_cli(dir.path(), "");
-        let settings = json!({"image": "custom", "cpus": 8}).as_object().unwrap().clone();
+        let settings = json!({"image": "custom", "cpus": 8})
+            .as_object()
+            .unwrap()
+            .clone();
         let out = obs
-            .call(method::MACHINE_PROVIDER_LIST, json!({"provider": "observatory"}), settings)
+            .call(
+                method::MACHINE_PROVIDER_LIST,
+                json!({"provider": "observatory"}),
+                settings,
+            )
             .await
             .unwrap();
         let list: ProviderListResult = serde_json::from_value(out).unwrap();
@@ -492,7 +521,10 @@ esac
     #[tokio::test]
     async fn delete_ignores_not_found() {
         let dir = tempfile::tempdir().unwrap();
-        let obs = fake_cli(dir.path(), "\"vm delete\") echo 'observatory: gone' >&2; exit 5 ;;");
+        let obs = fake_cli(
+            dir.path(),
+            "\"vm delete\") echo 'observatory: gone' >&2; exit 5 ;;",
+        );
         let out = obs
             .call(
                 method::MACHINE_PROVIDER_DELETE,

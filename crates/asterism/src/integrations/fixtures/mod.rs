@@ -10,10 +10,14 @@ use std::sync::Arc;
 use super::Integrations;
 
 impl Integrations {
+    /// With fixtures requested, only they and Claude (for hook tests) remain, so tests never reach real accounts.
     pub fn from_test_env(self) -> Self {
         let wanted = std::env::var("ASTERISM_TEST_FIXTURES").unwrap_or_default();
+        if wanted.trim().is_empty() {
+            return self;
+        }
         let wanted: Vec<&str> = wanted.split(',').map(str::trim).collect();
-        let mut list = self.all().to_vec();
+        let mut list = self.agents_only().all().to_vec();
         if wanted.contains(&"echo") {
             list.push(Arc::new(Echo {
                 log: std::env::var_os("FIXTURE_LOG").map(PathBuf::from),

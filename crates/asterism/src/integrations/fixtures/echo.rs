@@ -25,6 +25,7 @@ fn spec() -> &'static IntegrationSpec {
     static SPEC: OnceLock<IntegrationSpec> = OnceLock::new();
     SPEC.get_or_init(|| IntegrationSpec {
         name: "echo".into(),
+        display_name: "Echo".into(),
         description: "Test fixture".into(),
         settings: vec![
             SettingSpec {

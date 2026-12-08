@@ -292,7 +292,8 @@ export const api = {
   setIntegrationSettings: (name: string, values: Record<string, SettingValue | null>) =>
     call<null>('integration.set_settings', { name, values }),
   agentPresets: () => call<AgentPreset[]>('agent.presets'),
-  setCustomAgent: (id: string, agent: CustomAgent) => call<null>('custom_agent.set', { id, agent }),
+  setCustomAgent: (id: string, agent: CustomAgent, replace = false) =>
+    call<null>('custom_agent.set', { id, agent, replace }),
   removeCustomAgent: (id: string) => call<null>('custom_agent.remove', { id }),
   agentConfig: (agent: string) => call<AgentConfig>('agent_config.get', { agent }),
   agentConfigRaw: (agent: string) => call<AgentConfigRaw>('agent_config.get_raw', { agent }),

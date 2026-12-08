@@ -387,6 +387,7 @@ export interface AgentInfo {
 }
 export interface IntegrationInfo {
   name: string;
+  display_name: string;
   description: string;
   capabilities: string[];
   needs_setup: string[];
@@ -574,6 +575,7 @@ export interface MachineProviderInfo {
   vms: ProviderVm[];
   create_options: SettingSpec[];
   error: string | null;
+  available: boolean;
 }
 export type ProviderMachineChoice =
   | { provider: string; kind: 'existing'; ref: string }

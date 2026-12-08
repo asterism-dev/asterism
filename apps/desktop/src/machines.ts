@@ -1,6 +1,7 @@
 import type { SettingsDraft } from './settingsForm';
 import type {
   AgentInfo,
+  IntegrationInfo,
   Machine,
   MachineProviderInfo,
   MachineSessionRef,
@@ -133,18 +134,20 @@ export function machineSummary(m: Machine, tasks: Task[]): string {
 }
 
 export function providerGroups(infos: MachineProviderInfo[]) {
-  return infos.map((info) => ({
-    provider: info.provider,
-    label: info.display_name,
-    error: info.error,
-    options: [
-      ...info.vms.map((vm) => ({
-        value: `provider:${info.provider}:vm:${vm.ref}`,
-        label: vm.state === 'hibernated' ? `${vm.name} (hibernated)` : vm.name,
-      })),
-      { value: `provider:${info.provider}:new`, label: '+ New VM…' },
-    ],
-  }));
+  return infos
+    .filter((info) => info.available)
+    .map((info) => ({
+      provider: info.provider,
+      label: info.display_name,
+      error: info.error,
+      options: [
+        ...info.vms.map((vm) => ({
+          value: `provider:${info.provider}:vm:${vm.ref}`,
+          label: vm.state === 'hibernated' ? `${vm.name} (hibernated)` : vm.name,
+        })),
+        { value: `provider:${info.provider}:new`, label: '+ New VM…' },
+      ],
+    }));
 }
 
 export function parseProviderValue(
@@ -192,6 +195,7 @@ export function vmAgentsUnknown(machine: Machine | null, providerChoice: boolean
   return providerChoice || machine?.status.state === 'hibernated';
 }
 
-export function providerLabel(providers: MachineProviderInfo[], id: string): string {
-  return providers.find((p) => p.provider === id)?.display_name || id;
+export function providerLabel(integrations: IntegrationInfo[], id: string): string {
+  const tag = `machine_provider:${id}`;
+  return integrations.find((i) => i.capabilities.includes(tag))?.display_name || id;
 }

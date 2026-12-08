@@ -15,6 +15,7 @@ fn spec() -> &'static IntegrationSpec {
     static SPEC: std::sync::OnceLock<IntegrationSpec> = std::sync::OnceLock::new();
     SPEC.get_or_init(|| IntegrationSpec {
         name: "linear".into(),
+        display_name: "Linear".into(),
         description: "Linear issues as a task source".into(),
         settings: vec![SettingSpec {
             key: "api_key".into(),

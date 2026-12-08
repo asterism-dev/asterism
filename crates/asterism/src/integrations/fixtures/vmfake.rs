@@ -23,6 +23,7 @@ fn spec() -> &'static IntegrationSpec {
     static SPEC: OnceLock<IntegrationSpec> = OnceLock::new();
     SPEC.get_or_init(|| IntegrationSpec {
         name: "vmfake".into(),
+        display_name: "Fake VMs".into(),
         description: "Test fixture machine provider".into(),
         settings: Vec::new(),
         agents: Vec::new(),

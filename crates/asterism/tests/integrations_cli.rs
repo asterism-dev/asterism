@@ -22,7 +22,7 @@ fn echo_node() -> Node {
 
 #[test]
 fn list_reports_capabilities_and_missing_settings() {
-    let node = echo_node();
+    let node = Node::new();
     let list = node.json(&["integration", "list"]);
     let names: Vec<_> = list
         .as_array()
@@ -30,7 +30,8 @@ fn list_reports_capabilities_and_missing_settings() {
         .iter()
         .map(|i| i["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["claude", "github", "linear", "observatory", "echo"]);
+    assert_eq!(names, ["claude", "github", "linear", "observatory"]);
+    assert_eq!(integration(&list, "github")["display_name"], "GitHub");
     assert_eq!(
         integration(&list, "claude")["needs_setup"],
         serde_json::json!([])
@@ -39,6 +40,23 @@ fn list_reports_capabilities_and_missing_settings() {
         integration(&list, "linear")["needs_setup"],
         serde_json::json!(["API key"])
     );
+    let text = String::from_utf8_lossy(&node.cmd(&["integration", "list"]).stdout).into_owned();
+    assert!(
+        text.contains("Linear (linear)\tneeds setup (API key)\ttask_source:linear"),
+        "{text}"
+    );
+}
+
+#[test]
+fn fixtures_replace_all_integrations_but_claude() {
+    let list = echo_node().json(&["integration", "list"]);
+    let names: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["claude", "echo"]);
     let echo = integration(&list, "echo");
     assert_eq!(echo["needs_setup"], serde_json::json!(["Token"]));
     assert_eq!(
@@ -48,11 +66,6 @@ fn list_reports_capabilities_and_missing_settings() {
             "forge:echo-forge",
             "task_source:echo-issues"
         ])
-    );
-    let text = String::from_utf8_lossy(&node.cmd(&["integration", "list"]).stdout).into_owned();
-    assert!(
-        text.contains("linear\tneeds setup (API key)\ttask_source:linear"),
-        "{text}"
     );
 }
 

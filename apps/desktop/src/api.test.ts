@@ -101,7 +101,10 @@ describe('integration and custom agent calls', () => {
       reserved_args: [],
     };
     const done = api.setCustomAgent('opencode', agent);
-    expect(lastCall()).toEqual({ method: 'custom_agent.set', params: { id: 'opencode', agent } });
+    expect(lastCall()).toEqual({
+      method: 'custom_agent.set',
+      params: { id: 'opencode', agent, replace: false },
+    });
     pending[0].resolve(null);
     await done;
   });

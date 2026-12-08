@@ -1075,7 +1075,12 @@ fn integration_line(i: &IntegrationInfo) -> String {
     } else {
         format!("needs setup ({})", i.needs_setup.join(", "))
     };
-    format!("{}\t{state}\t{}", i.name, i.capabilities.join(","))
+    format!(
+        "{} ({})\t{state}\t{}",
+        i.display_name,
+        i.name,
+        i.capabilities.join(",")
+    )
 }
 
 async fn integration_config(

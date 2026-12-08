@@ -25,7 +25,6 @@ function setDirty(name: string, dirty: boolean) {
 }
 
 const capability = (c: string) => c.replace(':', ': ').replaceAll('_', ' ');
-const title = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 
 void load();
 </script>
@@ -36,7 +35,7 @@ void load();
     <p v-else-if="integrations && !integrations.length" class="muted">No integrations.</p>
     <section v-for="i in integrations ?? []" :key="i.name" class="integration">
       <h3>
-        {{ title(i.name) }}
+        {{ i.display_name || i.name }}
         <span
           v-if="i.needs_setup.length"
           class="needs-setup"

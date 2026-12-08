@@ -263,13 +263,69 @@ pub fn set_custom(
     integrations: &Integrations,
     id: &str,
     agent: &CustomAgent,
+    replace: bool,
 ) -> Result<()> {
     let builtin = BASE_AGENTS.contains(&id) || integrations.agent(id).is_some();
     validate_custom(id, agent, builtin)?;
     let _guard = crate::lock(&SAVE_LOCK);
     let mut file = Config::load(&paths.config())?;
+    if !replace && file.custom_agents.contains_key(id) {
+        return Err(invalid(format!("agent {id} already exists")));
+    }
     file.custom_agents.insert(id.to_string(), agent.clone());
     write_config(paths, &file)
+}
+
+/// An OpenCode store plugin from before the built-in integrations becomes the OpenCode custom agent, once.
+pub fn migrate_opencode_plugin(paths: &Paths) {
+    let marker = paths.home.join(".opencode-plugin-migrated");
+    if marker.exists() || !opencode_plugin_listed(paths) {
+        return;
+    }
+    let _guard = crate::lock(&SAVE_LOCK);
+    let migrated = Config::load(&paths.config()).and_then(|mut file| {
+        if !file.custom_agents.contains_key("opencode") {
+            let preset = crate::integrations::presets::agent_presets()
+                .into_iter()
+                .find(|p| p.id == "opencode")
+                .ok_or_else(|| Error::new(ErrorKind::Internal, "no OpenCode preset"))?;
+            file.custom_agents.insert(preset.id, preset.agent);
+            write_config(paths, &file)?;
+        }
+        std::fs::write(&marker, "")?;
+        Ok(())
+    });
+    match migrated {
+        Ok(()) => eprintln!("asterismd: OpenCode plugin migrated to a custom agent"),
+        Err(e) => eprintln!("asterismd: migrating the OpenCode plugin: {e}"),
+    }
+}
+
+fn opencode_plugin_listed(paths: &Paths) -> bool {
+    let dir = paths.home.join("plugins");
+    [("installed.toml", "plugins"), ("links.toml", "links")]
+        .iter()
+        .any(|(file, table)| {
+            let path = dir.join(file);
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+                Err(e) => {
+                    eprintln!("asterismd: {}: {e}", path.display());
+                    return false;
+                }
+            };
+            match toml::from_str::<toml::Table>(&text) {
+                Ok(doc) => doc
+                    .get(*table)
+                    .and_then(toml::Value::as_table)
+                    .is_some_and(|t| t.contains_key("opencode")),
+                Err(e) => {
+                    eprintln!("asterismd: ignoring {}: {e}", path.display());
+                    false
+                }
+            }
+        })
 }
 
 pub fn remove_custom(paths: &Paths, id: &str) -> Result<()> {

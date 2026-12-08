@@ -72,7 +72,7 @@ definition** and **Delete**. The tab shows the agent's settings:
 - **Hooks** — JSON in the agent's own hooks format. Asterism's status hooks stay active as well.
 
 Which of these an agent supports differs: a custom agent has **Parameters** and **Environment** (including
-**Environment on machines**), but no **MCP servers** or **Hooks**, and **Hibernation** only if its definition has a `resume` template. Agent settings apply to newly started sessions.
+**Environment on machines**), but no **MCP servers** or **Hooks**, and **Hibernation** only if its definition has a `resume` template. Hibernation and resume also need the agent to report its session id with `asterism hook <event> --agent-ref <id>`; see [Custom agents](integrations.md#definition). Agent settings apply to newly started sessions.
 
 ## Integrations
 

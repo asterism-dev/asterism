@@ -201,6 +201,7 @@ impl Daemon {
         paths.ensure_dirs()?;
         // Moved to integrations/claude/ with the Claude integration.
         let _ = std::fs::remove_file(paths.home.join("claude-settings.json"));
+        agent_settings::migrate_opencode_plugin(&paths);
         let store = Store::open(&paths.db())?;
         // Before any client can list them: respawned sessions report waiting afresh.
         let tidied = store
@@ -391,6 +392,7 @@ impl Daemon {
                     .collect();
                 Ok(IntegrationInfo {
                     name: spec.name.clone(),
+                    display_name: spec.display_name.clone(),
                     description: spec.description.clone(),
                     capabilities,
                     needs_setup: settings::missing(&self.paths, &spec.name, &spec.settings)?,
@@ -883,13 +885,30 @@ impl Daemon {
     }
 
     pub async fn machine_providers(&self) -> Result<Vec<MachineProviderInfo>> {
-        let providers: Vec<(String, String)> = self
+        let providers: Vec<(String, String, Option<String>)> = self
             .integrations
             .machine_providers()
-            .map(|(_, decl)| (decl.id.clone(), decl.display_name.clone()))
+            .map(|(integration, decl)| {
+                (
+                    decl.id.clone(),
+                    decl.display_name.clone(),
+                    integration.unavailable(),
+                )
+            })
             .collect();
         let mut infos = Vec::new();
-        for (provider, display_name) in providers {
+        for (provider, display_name, unavailable) in providers {
+            if let Some(reason) = unavailable {
+                infos.push(MachineProviderInfo {
+                    provider,
+                    display_name,
+                    vms: Vec::new(),
+                    create_options: Vec::new(),
+                    error: Some(reason),
+                    available: false,
+                });
+                continue;
+            }
             let params = ProviderParams {
                 provider: provider.clone(),
             };
@@ -930,6 +949,7 @@ impl Daemon {
                 vms,
                 create_options,
                 error,
+                available: true,
             });
         }
         Ok(infos)
@@ -2925,8 +2945,8 @@ impl Daemon {
         agent_settings::save(&self.paths, &self.integrations, agent, config)
     }
 
-    pub fn set_custom_agent(&self, id: &str, agent: &CustomAgent) -> Result<()> {
-        agent_settings::set_custom(&self.paths, &self.integrations, id, agent)
+    pub fn set_custom_agent(&self, id: &str, agent: &CustomAgent, replace: bool) -> Result<()> {
+        agent_settings::set_custom(&self.paths, &self.integrations, id, agent, replace)
     }
 
     pub fn remove_custom_agent(&self, id: &str) -> Result<()> {

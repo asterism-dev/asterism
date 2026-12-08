@@ -89,6 +89,8 @@ async fn machine_providers_reports_failing_provider() {
         find("observatory").error.as_deref(),
         Some("observatory CLI not found on PATH")
     );
+    assert!(!find("observatory").available);
+    assert!(find("vmfake").available);
     assert_eq!(find("vmfake").vms.len(), 2);
 }
 

@@ -2,7 +2,7 @@ pub mod detect;
 pub mod hook;
 pub mod launch;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use asterism_proto::types::{AgentSettingKind, SettingSpec, SettingType};
 use serde_json::{json, Map, Value};
@@ -24,6 +24,7 @@ impl Claude {
             data_dir,
             spec: IntegrationSpec {
                 name: "claude".into(),
+                display_name: "Claude Code".into(),
                 description: "Claude Code with asterism's status hooks".into(),
                 settings: vec![
                     SettingSpec {
@@ -77,19 +78,19 @@ impl Claude {
     }
 }
 
+// Sessions never see the daemon's CLAUDE_CONFIG_DIR (`DEFAULT_REMOVE`), so Claude uses $HOME and so must we.
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
 /// Where Claude Code records its running processes.
-fn claude_sessions() -> Option<PathBuf> {
-    match std::env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(dir) => Some(PathBuf::from(dir).join("sessions")),
-        None => std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude/sessions")),
-    }
+fn claude_sessions(home: &Path) -> PathBuf {
+    home.join(".claude/sessions")
 }
 
 /// Where Claude Code keeps its global config, including per-folder trust.
-fn claude_config() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(|dir| PathBuf::from(dir).join(".claude.json"))
+fn claude_config(home: &Path) -> PathBuf {
+    home.join(".claude.json")
 }
 
 fn flag(settings: &Map<String, Value>, key: &str, default: bool) -> bool {
@@ -122,8 +123,9 @@ impl Integration for Claude {
                     blocking(move || {
                         // A failed trust write only means Claude asks itself, so the launch goes ahead.
                         if trust {
-                            match claude_config() {
-                                Some(config) => {
+                            match home() {
+                                Some(home) => {
+                                    let config = claude_config(&home);
                                     if let Err(e) = launch::trust_workspace(&config, &p.cwd) {
                                         eprintln!("claude: could not trust {}: {e}", p.cwd);
                                     }
@@ -140,12 +142,24 @@ impl Integration for Claude {
                 method::AGENT_DETECT => {
                     let p: DetectParams = params(raw)?;
                     blocking(move || {
-                        to_value(claude_sessions().and_then(|dir| detect::detect(&dir, &p.pids)))
+                        to_value(home().and_then(|h| detect::detect(&claude_sessions(&h), &p.pids)))
                     })
                     .await
                 }
                 other => Err(unknown_method(other)),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_paths_ignore_daemon_claude_config_dir() {
+        let home = Path::new("/home/u");
+        assert_eq!(claude_sessions(home), Path::new("/home/u/.claude/sessions"));
+        assert_eq!(claude_config(home), Path::new("/home/u/.claude.json"));
     }
 }

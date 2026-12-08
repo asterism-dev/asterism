@@ -564,6 +564,7 @@ async fn custom_agent_methods_are_routed() {
     let set = |id: &str| CustomAgentSetParams {
         id: id.into(),
         agent: agent.clone(),
+        replace: false,
     };
     client
         .call::<_, ()>(method::CUSTOM_AGENT_SET, set("mine"))
