@@ -16,7 +16,6 @@ import { api, errorMessage, RpcError } from '../api';
 import { baseChoice } from '../baseBranch';
 import {
   defaultMachineFor,
-  builtinAgents,
   LOCAL_MACHINE,
   machineAgents,
   vmAgentsUnknown,
@@ -27,7 +26,7 @@ import {
   vmOptionsDraft,
   vmOptionsPayload,
 } from '../machines';
-import type { SettingsDraft } from '../pluginsView';
+import type { SettingsDraft } from '../settingsForm';
 import { leaveSettings } from '../settingsGuard';
 import { matchAction } from '../shortcuts';
 import { addSession, addTask, state, toast } from '../store';
@@ -43,7 +42,6 @@ import { issueToCreate } from '../taskSources';
 import type {
   IssueDetails,
   MachineProviderInfo,
-  PluginInfo,
   PrHit,
   ProjectBranches,
   ProviderMachineChoice,
@@ -115,7 +113,6 @@ const takenNames = computed(() => [
   ...state.machines.map((m) => m.name),
   ...providers.value.flatMap((p) => p.vms.map((v) => v.name)),
 ]);
-const plugins = ref<PluginInfo[]>([]);
 const selectedMachine = computed(
   () => state.machines.find((m) => m.id === machineId.value) ?? null,
 );
@@ -124,7 +121,7 @@ const agentsUnknown = computed(() =>
 );
 const agents = computed(() =>
   agentsUnknown.value
-    ? builtinAgents(state.agents, plugins.value)
+    ? state.agents.filter((a) => a.available && !a.custom)
     : machineAgents(selectedMachine.value, state.agents),
 );
 
@@ -160,12 +157,6 @@ watch(
     if (!list.length) session.value = 'shell';
   },
   { immediate: true },
-);
-api.plugins().then(
-  (list) => {
-    if (!closed) plugins.value = list;
-  },
-  () => {},
 );
 api.machineProviders().then(
   (list) => {
@@ -326,8 +317,8 @@ function onPr(hit: PrHit | null) {
   error.value = null;
 }
 
-function openSettings(plugin: string) {
-  state.pluginSettingsRequest = plugin;
+function openSettings() {
+  state.integrationsRequested = true;
   state.settingsOpen = true;
   emit('close');
 }

@@ -35,9 +35,9 @@ import GroupActions from './GroupActions.vue';
 import PaneTab from './PaneTab.vue';
 import SessionPane from './SessionPane.vue';
 import ActivityPane from './panes/ActivityPane.vue';
+import AgentsPane from './panes/AgentsPane.vue';
 import DiffPane from './panes/DiffPane.vue';
 import FilePane from './panes/FilePane.vue';
-import PluginPane from './panes/PluginPane.vue';
 
 const props = defineProps<{ task: Task }>();
 // dockview types panel components as prop-less; ours take its `params` prop.
@@ -46,7 +46,7 @@ const components = {
   diff: DiffPane,
   activity: ActivityPane,
   file: FilePane,
-  plugin: PluginPane,
+  agents: AgentsPane,
 } as unknown as Record<string, VueComponent>;
 const tabComponents = { pane: PaneTab } as unknown as Record<string, VueComponent>;
 const groupActions = GroupActions as unknown as VueComponent;

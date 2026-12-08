@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Button, Field, NumberInput, Select, Switch, TextInput } from '@asterism-dev/lumen';
-import type { SettingsDraft } from '../pluginsView';
+import type { SettingsDraft } from '../settingsForm';
 import type { SettingSpec, SettingValue } from '../types';
 
 const props = defineProps<{ spec: SettingSpec; secretSet?: boolean }>();

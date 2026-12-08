@@ -1,7 +1,6 @@
 import { reactive } from 'vue';
 import { upsertActivity } from './activity';
 import { api } from './api';
-import { updateCount } from './pluginsView';
 import type {
   Activity,
   AgentInfo,
@@ -14,6 +13,7 @@ import type {
   PullRequest,
   Session,
   SessionStatus,
+  Subagent,
   Task,
   Workspace,
 } from './types';
@@ -50,9 +50,7 @@ export interface State {
   tasks: Task[];
   sessions: Session[];
   agents: AgentInfo[];
-  pluginsVersion: number;
-  storesVersion: number;
-  pluginUpdates: number;
+  subagents: Record<number, Subagent[]>;
   selectedTaskId: number | null;
   selectedTab: Record<number, number>;
   tabOrder: Record<number, number[]>;
@@ -60,7 +58,7 @@ export interface State {
   menu: { x: number; y: number; items: MenuItem[] } | null;
   newTaskFor: number | null;
   settingsOpen: boolean;
-  pluginSettingsRequest: string | null;
+  integrationsRequested: boolean;
   settingsDirty: boolean;
   projectPage: number | null;
   tasksVersion: number;
@@ -86,9 +84,7 @@ export function initialState(): State {
     tasks: [],
     sessions: [],
     agents: [],
-    pluginsVersion: 0,
-    storesVersion: 0,
-    pluginUpdates: 0,
+    subagents: {},
     selectedTaskId: null,
     selectedTab: {},
     tabOrder: {},
@@ -96,7 +92,7 @@ export function initialState(): State {
     menu: null,
     newTaskFor: null,
     settingsOpen: false,
-    pluginSettingsRequest: null,
+    integrationsRequested: false,
     settingsDirty: false,
     projectPage: null,
     tasksVersion: 0,
@@ -261,12 +257,6 @@ function dropTask(s: State, taskId: number) {
 /** Applies a daemon event; returns the session that just started waiting for the user, if any. */
 export function applyEvent(s: State, event: NodeEvent): Session | null {
   switch (event.method) {
-    case 'plugins.changed':
-      s.pluginsVersion++;
-      return null;
-    case 'stores.changed':
-      s.storesVersion++;
-      return null;
     case 'review.changed':
       s.reviewVersion[event.params.task_id] = (s.reviewVersion[event.params.task_id] ?? 0) + 1;
       return null;
@@ -288,6 +278,7 @@ export function applyEvent(s: State, event: NodeEvent): Session | null {
       const removed = s.sessions.find((x) => x.id === event.params.session_id);
       if (!removed) return null;
       s.sessions = s.sessions.filter((x) => x.id !== removed.id);
+      delete s.subagents[removed.id];
       const order = s.tabOrder[removed.task_id];
       if (order) s.tabOrder[removed.task_id] = order.filter((id) => id !== removed.id);
       if (s.selectedTab[removed.task_id] === removed.id) delete s.selectedTab[removed.task_id];
@@ -327,9 +318,14 @@ export function applyEvent(s: State, event: NodeEvent): Session | null {
         dropTask(s, t.id);
       return null;
     case 'session.open_url':
-    case 'subagent.started':
-    case 'subagent.updated':
       return null;
+    case 'subagent.started':
+    case 'subagent.updated': {
+      const { session_id, subagent } = event.params;
+      const list = s.subagents[session_id] ?? [];
+      s.subagents[session_id] = [...list.filter((x) => x.id !== subagent.id), subagent];
+      return null;
+    }
     case 'notification.changed':
       upsert(s.notifications, event.params);
       return null;
@@ -376,9 +372,14 @@ export function toast(message: string) {
   }, TOAST_MS);
 }
 
-/** Daemons without plugin stores leave the badge at zero. */
-export async function refreshPluginUpdates() {
-  state.pluginUpdates = updateCount(await api.plugins());
+/** Merges into what events already delivered, which is newer than the reply. */
+export async function loadSubagents(sessionId: number) {
+  const loaded = await api.subagents(sessionId);
+  const current = state.subagents[sessionId] ?? [];
+  state.subagents[sessionId] = [
+    ...loaded.filter((x) => !current.some((c) => c.id === x.id)),
+    ...current,
+  ];
 }
 
 export async function refresh() {
@@ -401,7 +402,6 @@ export async function refresh() {
   state.workspaceTasks = loadWorkspaceTasks();
   state.tasks = tasks;
   state.sessions = sessions;
-  refreshPluginUpdates().catch(() => {});
   api
     .prList()
     .then((l) => applyPrList(state, l, null))

@@ -32,12 +32,10 @@ import {
   isConnected,
   nextWaiting,
   refresh,
-  refreshPluginUpdates,
   selectSession,
   state,
   toast,
 } from './store';
-import { forwardEvent, initPluginFrames } from './pluginFrames';
 import { workspaceProjects } from './projects';
 import { colorVar } from './workspaces';
 import { matchAction, type GlobalActionId } from './shortcuts';
@@ -134,7 +132,6 @@ function restart() {
 }
 
 onMounted(async () => {
-  initPluginFrames();
   startUpdater().catch((e) => console.warn('updater', e));
   unlisteners.push(await listen<NodeStatus>('node-status', (e) => onStatus(e.payload)));
   unlisteners.push(
@@ -144,8 +141,6 @@ onMounted(async () => {
         event.method === 'task.changed' &&
         !event.params.archived &&
         !state.tasks.some((t) => t.id === event.params.id);
-      // Before applyEvent, so a removed session can still be matched to its task.
-      forwardEvent(event);
       if (event.method === 'activity.changed') {
         const prev = state.activities.find((a) => a.id === event.params.id);
         const failures = deleteFailures(prev, event.params);
@@ -159,10 +154,6 @@ onMounted(async () => {
         remove(floatKey(event.params.task_id));
       }
       const waiting = applyEvent(state, event);
-      if (event.method === 'plugins.changed' || event.method === 'stores.changed')
-        refreshPluginUpdates().catch(() => {});
-      if (event.method === 'plugins.changed')
-        void api.agents().then((agents) => (state.agents = agents));
       // Archiving dropped the task's sessions from the store; a restore needs them back.
       if (restored) refresh().catch(() => {});
       if (waiting) notify(waiting).catch(() => {});

@@ -17,7 +17,6 @@ vi.mock('./api', () => ({
       throw new Error('forbidden');
     },
     prList: async () => [],
-    plugins: async () => [],
   },
   errorMessage: String,
 }));

@@ -3,11 +3,15 @@ import {
   agentSections,
   commandPreview,
   copyLocalEnv,
+  customAgentForm,
+  customAgentFrom,
+  draftFrom,
   emptyForm,
   fromForm,
+  settingsPatch,
   toForm,
 } from './settingsForm';
-import type { AgentConfig } from './types';
+import type { AgentConfig, IntegrationSettings } from './types';
 
 const ALL = { args: true, mcp: true, hooks: true, hibernate: true };
 const NONE = { args: false, mcp: false, hooks: false, hibernate: false };
@@ -109,7 +113,7 @@ describe('settings form', () => {
       available: true,
       display_name: 'Claude Code',
       settings: ['args', 'mcp', 'hooks', 'hibernate'],
-      plugin: 'claude',
+      custom: false,
     } as const;
     expect(agentSections({ ...claude, settings: [...claude.settings] })).toEqual({
       args: true,
@@ -156,5 +160,90 @@ describe('hibernate setting', () => {
   it('drops the value for agents without the setting', () => {
     const form = { ...emptyForm(), hibernateAfter: '5' };
     expect(fromForm(form, NONE)).toMatchObject({ config: { hibernate_after_min: null } });
+  });
+});
+
+const settings: IntegrationSettings = {
+  schema: [
+    {
+      key: 'token',
+      title: 'Token',
+      type: 'secret',
+      required: true,
+      description: null,
+      default: null,
+    },
+    {
+      key: 'region',
+      title: 'Region',
+      type: 'enum',
+      required: false,
+      description: null,
+      default: 'eu',
+      options: ['eu', 'us'],
+    },
+    {
+      key: 'verbose',
+      title: 'Verbose',
+      type: 'bool',
+      required: false,
+      description: null,
+      default: null,
+    },
+    {
+      key: 'limit',
+      title: 'Limit',
+      type: 'number',
+      required: false,
+      description: null,
+      default: null,
+    },
+  ],
+  values: { region: 'eu' },
+  secrets_set: ['token'],
+};
+
+describe('integration settings draft', () => {
+  it('sends only changed values, new secrets and cleared secrets', () => {
+    const draft = draftFrom(settings);
+    expect(settingsPatch(settings, draft)).toEqual({});
+    draft.values.region = 'us';
+    draft.values.limit = 5;
+    draft.secrets.token = 'new';
+    expect(settingsPatch(settings, draft)).toEqual({ region: 'us', limit: 5, token: 'new' });
+    const cleared = draftFrom(settings);
+    cleared.cleared.push('token');
+    cleared.values.region = '';
+    expect(settingsPatch(settings, cleared)).toEqual({ token: null, region: null });
+  });
+});
+
+describe('custom agent form', () => {
+  it('round-trips one token per line and drops blanks and empty options', () => {
+    const agent = {
+      display_name: 'OpenCode',
+      binary: 'opencode',
+      start: ['--port', '0'],
+      prompt: [],
+      resume: ['--continue'],
+      waiting_patterns: ['Allow\\?'],
+      background_marker: 'bg',
+      reserved_args: ['--port'],
+    };
+    expect(customAgentFrom(customAgentForm(agent))).toEqual(agent);
+    const form = customAgentForm({
+      ...agent,
+      display_name: undefined,
+      background_marker: undefined,
+    });
+    form.start = ' a \n\n b ';
+    expect(customAgentFrom(form)).toEqual({
+      binary: 'opencode',
+      start: ['a', 'b'],
+      prompt: [],
+      resume: ['--continue'],
+      waiting_patterns: ['Allow\\?'],
+      reserved_args: ['--port'],
+    });
   });
 });

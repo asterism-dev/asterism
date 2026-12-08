@@ -114,7 +114,6 @@ export interface IssueDetails {
 export interface TaskSourceInfo {
   id: string;
   display_name: string;
-  plugin: string;
   available: boolean;
   reason: string | null;
 }
@@ -182,8 +181,6 @@ export type NodeEvent =
   | { method: 'project.removed'; params: { project_id: number } }
   | { method: 'workspace.changed'; params: Workspace }
   | { method: 'workspace.removed'; params: { workspace_id: number } }
-  | { method: 'plugins.changed'; params: Record<string, never> }
-  | { method: 'stores.changed'; params: Record<string, never> }
   | { method: 'review.changed'; params: { task_id: number } }
   | { method: 'pr.changed'; params: { task_id: number; pr: PullRequest | null } }
   | { method: 'subagent.started'; params: { session_id: number; subagent: Subagent } }
@@ -341,7 +338,6 @@ export interface ForgeInfo {
   id: string;
   display_name: string;
   hosts: string[];
-  plugin: string;
 }
 export interface ForgeStatus {
   available: boolean;
@@ -386,72 +382,27 @@ export interface AgentInfo {
   available: boolean;
   display_name: string;
   settings: AgentSettingKind[];
-  plugin: string;
+  custom: boolean;
 }
-export type PluginState =
-  | { state: 'ok' }
-  | { state: 'needs_setup'; missing: string[] }
-  | { state: 'broken'; reason: string }
-  | { state: 'failing'; reason: string }
-  | { state: 'disabled' };
-export type CapabilityKind =
-  'forge' | 'agent' | 'command' | 'task_source' | 'panel' | 'machine_provider';
-export interface PanelInfo {
+export interface IntegrationInfo {
+  name: string;
+  description: string;
+  capabilities: string[];
+  needs_setup: string[];
+}
+export interface CustomAgent {
+  display_name?: string;
+  binary: string;
+  start: string[];
+  prompt: string[];
+  resume: string[];
+  waiting_patterns: string[];
+  background_marker?: string;
+  reserved_args: string[];
+}
+export interface AgentPreset {
   id: string;
-  title: string;
-  entry: string;
-  slot: string;
-}
-export interface Capability {
-  kind: CapabilityKind;
-  id: string;
-  description: string;
-}
-export interface PluginInfo {
-  name: string;
-  version: string | null;
-  description: string;
-  origin: 'builtin' | 'linked' | 'installed';
-  path: string;
-  capabilities: Capability[];
-  panels: PanelInfo[];
-  permissions: string[];
-  state: PluginState;
-  backend: string[] | null;
-  store: string | null;
-  update_available: boolean;
-  previous_version: string | null;
-}
-export interface StoreInfo {
-  name: string;
-  source: string;
-  official: boolean;
-  last_refreshed: number | null;
-  last_error: string | null;
-  plugin_count: number;
-}
-export interface StoreList {
-  auto_update: boolean;
-  stores: StoreInfo[];
-  error: string | null;
-}
-export interface SearchHit {
-  store: string;
-  name: string;
-  description: string;
-  tags: string[];
-  installed_version: string | null;
-  update_available: boolean;
-  linked: boolean;
-}
-export interface PluginDetails {
-  store: string;
-  name: string;
-  version: string;
-  description: string;
-  permissions: string[];
-  capabilities: Capability[];
-  readme: string | null;
+  agent: CustomAgent;
 }
 export type SettingType = 'string' | 'secret' | 'bool' | 'number' | 'enum';
 export interface SettingSpec {
@@ -464,7 +415,7 @@ export interface SettingSpec {
   options?: string[];
 }
 export type SettingValue = string | number | boolean;
-export interface PluginSettings {
+export interface IntegrationSettings {
   schema: SettingSpec[];
   values: Record<string, SettingValue>;
   secrets_set: string[];

@@ -21,7 +21,7 @@ const kind = defineModel<'issue' | 'pr'>('kind', { required: true });
 const emit = defineEmits<{
   issue: [IssueDetails | null];
   pr: [PrHit | null];
-  openSettings: [plugin: string];
+  openSettings: [];
 }>();
 
 const open = ref(false);
@@ -33,7 +33,7 @@ const prHits = ref<PrHit[]>([]);
 const repo = ref<string | null>(null);
 const forge = ref('');
 const picked = ref<{ value: string; key: string; label: string } | null>(null);
-const failure = ref<{ message: string; plugin: string | null; setup: boolean } | null>(null);
+const failure = ref<{ message: string; setup: boolean } | null>(null);
 const searching = ref(false);
 let seq = 0;
 let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -113,10 +113,8 @@ async function search() {
     if (mine !== seq) return;
     issueHits.value = [];
     prHits.value = [];
-    const plugin = kind.value === 'issue' ? (sourceInfo.value?.plugin ?? null) : null;
     failure.value = {
       message: errorMessage(e),
-      plugin,
       setup: needsSetup(e),
     };
   } finally {
@@ -264,22 +262,14 @@ onUnmounted(() => clearTimeout(debounce));
         </template>
         <template #error="{ error }">
           {{ errorMessage(error) }}
-          <Button
-            v-if="sourceInfo && needsSetup(error)"
-            @click="emit('openSettings', sourceInfo.plugin)"
-          >
+          <Button v-if="sourceInfo && needsSetup(error)" @click="emit('openSettings')">
             Open settings
           </Button>
         </template>
         <template #empty>
           <span v-if="failure" class="error">
             {{ failure.message }}
-            <Button
-              v-if="failure.setup && failure.plugin"
-              @click="emit('openSettings', failure.plugin)"
-            >
-              Open settings
-            </Button>
+            <Button v-if="failure.setup" @click="emit('openSettings')"> Open settings </Button>
           </span>
           <template v-else-if="searching">Loading…</template>
           <template v-else>{{ kind === 'pr' ? 'No pull requests.' : 'No issues.' }}</template>

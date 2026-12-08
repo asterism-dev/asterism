@@ -2,7 +2,6 @@ import { expect, it } from 'vitest';
 import {
   defaultMachineFor,
   forgetConfirmText,
-  builtinAgents,
   localTaskActions,
   providerLabel,
   machineAgents,
@@ -302,22 +301,10 @@ it('prefills VM options from defaults and drops empty ones from the payload', ()
   expect(vmOptionsPayload(draft)).toEqual({ image: 'ubuntu', cpus: 2, ssd: false });
 });
 
-it('offers only available agents of built-in plugins and labels providers', () => {
-  const plugins = [
-    { name: 'agents', origin: 'builtin', capabilities: [] },
-    {
-      name: 'obs',
-      origin: 'linked',
-      capabilities: [{ kind: 'machine_provider', id: 'obs', description: 'Observatory' }],
-    },
-  ] as unknown as import('./types').PluginInfo[];
-  const agent = (name: string, plugin: string, available = true) =>
-    ({ name, plugin, available }) as AgentInfo;
-  expect(
-    builtinAgents([agent('a', 'agents'), agent('b', 'obs'), agent('c', 'agents', false)], plugins),
-  ).toEqual([agent('a', 'agents')]);
-  expect(providerLabel(plugins, 'obs')).toBe('Observatory');
-  expect(providerLabel(plugins, 'zzz')).toBe('zzz');
+it('labels providers by display name, falling back to the id', () => {
+  const providers = [{ provider: 'obs', display_name: 'Observatory' }] as MachineProviderInfo[];
+  expect(providerLabel(providers, 'obs')).toBe('Observatory');
+  expect(providerLabel(providers, 'zzz')).toBe('zzz');
 });
 
 it('vmAgentsUnknown is true for a provider choice or a hibernated machine', () => {

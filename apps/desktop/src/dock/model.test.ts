@@ -4,12 +4,10 @@ import {
   filePanelId,
   fileTaskOf,
   floatKey,
-  isPluginPanel,
   keptSizes,
   parseSidebar,
   parseWorkspace,
   placementPosition,
-  pluginPanelId,
   reconcile,
   sessionIdOf,
   sessionPanelId,
@@ -40,11 +38,28 @@ describe('layout model', () => {
     });
   });
 
-  it('keeps plugin panels, whatever the plugin', () => {
-    const { remove } = reconcile([pluginPanelId('agents', 'agents'), 'stray'], [], 1);
-    expect(remove).toEqual(['stray']);
-    expect(isPluginPanel('plugin:agents/agents')).toBe(true);
-    expect(isPluginPanel('session-1')).toBe(false);
+  it('keeps the agents pane', () => {
+    expect(reconcile(['agents', 'stray'], [], 1).remove).toEqual(['stray']);
+  });
+
+  it('rewrites the legacy agents panel id', () => {
+    const legacy = JSON.stringify({
+      grid: { root: { type: 'leaf', data: { views: ['plugin:agents/agents'], id: '1' } } },
+      panels: {
+        'plugin:agents/agents': {
+          id: 'plugin:agents/agents',
+          contentComponent: 'plugin',
+          tabComponent: 'pane',
+          params: { plugin: 'agents', panel: 'agents' },
+          title: 'Agents',
+        },
+      },
+    });
+    const layout = parseWorkspace(legacy);
+    expect(layout?.grid.root).toEqual({ type: 'leaf', data: { views: ['agents'], id: '1' } });
+    expect(layout?.panels).toEqual({
+      agents: { id: 'agents', contentComponent: 'agents', tabComponent: 'pane', title: 'Agents' },
+    });
   });
 
   it('round-trips file panel ids, including paths with colons', () => {

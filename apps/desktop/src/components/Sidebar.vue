@@ -362,12 +362,7 @@ function taskMenu(e: MouseEvent, t: Task) {
         :icon="Settings"
         @click="state.settingsOpen = true"
       >
-        Settings<Kbd action="settings" /><span
-          v-if="state.pluginUpdates"
-          class="badge update-badge"
-          :title="`${state.pluginUpdates} plugin update(s)`"
-          >{{ state.pluginUpdates }}</span
-        >
+        Settings<Kbd action="settings" />
       </Button>
       <div class="version-row">
         <Button
@@ -506,9 +501,6 @@ function taskMenu(e: MouseEvent, t: Task) {
 }
 .add.active {
   color: var(--accent);
-}
-.update-badge {
-  margin-left: 6px;
 }
 .add {
   position: relative;

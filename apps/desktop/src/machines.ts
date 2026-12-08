@@ -1,10 +1,9 @@
-import type { SettingsDraft } from './pluginsView';
+import type { SettingsDraft } from './settingsForm';
 import type {
   AgentInfo,
   Machine,
   MachineProviderInfo,
   MachineSessionRef,
-  PluginInfo,
   MachineUpdatePreview,
   Project,
   SessionKind,
@@ -193,14 +192,6 @@ export function vmAgentsUnknown(machine: Machine | null, providerChoice: boolean
   return providerChoice || machine?.status.state === 'hibernated';
 }
 
-export function builtinAgents(agents: AgentInfo[], plugins: PluginInfo[]): AgentInfo[] {
-  const builtin = new Set(plugins.filter((p) => p.origin === 'builtin').map((p) => p.name));
-  return agents.filter((a) => a.available && builtin.has(a.plugin));
-}
-
-export function providerLabel(plugins: PluginInfo[], id: string): string {
-  const cap = plugins
-    .flatMap((p) => p.capabilities)
-    .find((c) => c.kind === 'machine_provider' && c.id === id);
-  return cap?.description || id;
+export function providerLabel(providers: MachineProviderInfo[], id: string): string {
+  return providers.find((p) => p.provider === id)?.display_name || id;
 }

@@ -77,6 +77,36 @@ describe('send ordering', () => {
   });
 });
 
+describe('integration and custom agent calls', () => {
+  const lastCall = () => invoke.mock.calls[0][1] as { method: string; params: unknown };
+
+  it('calls integration.set_settings', async () => {
+    const done = api.setIntegrationSettings('linear', { api_key: 'k', team: null });
+    expect(invoke.mock.calls[0][0]).toBe('node_call');
+    expect(lastCall()).toEqual({
+      method: 'integration.set_settings',
+      params: { name: 'linear', values: { api_key: 'k', team: null } },
+    });
+    pending[0].resolve(null);
+    await done;
+  });
+
+  it('calls custom_agent.set with the agent', async () => {
+    const agent = {
+      binary: 'opencode',
+      start: [],
+      prompt: [],
+      resume: [],
+      waiting_patterns: [],
+      reserved_args: [],
+    };
+    const done = api.setCustomAgent('opencode', agent);
+    expect(lastCall()).toEqual({ method: 'custom_agent.set', params: { id: 'opencode', agent } });
+    pending[0].resolve(null);
+    await done;
+  });
+});
+
 describe('transport', () => {
   it('routes calls and attaches through the configured transport', async () => {
     const { setTransport } = await import('./api');

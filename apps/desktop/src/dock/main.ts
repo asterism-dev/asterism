@@ -2,7 +2,6 @@ import type { AddPanelOptions, DockviewApi, DockviewGroupPanel } from 'dockview-
 import { ref, shallowRef } from 'vue';
 import { api, errorMessage } from '../api';
 import { toast } from '../store';
-import type { PanelInfo } from '../types';
 import {
   LEGACY_KEYS,
   TEMPLATE_KEY,
@@ -11,7 +10,6 @@ import {
   floatKey,
   keptSizes,
   placementPosition,
-  pluginPanelId,
   sessionIdOf,
   staleKeys,
   toggleAction,
@@ -25,7 +23,11 @@ import { keys, read, remove, write } from './storage';
 
 export type { Placement };
 
-const TITLES: Record<ToolPane, string> = { diff: 'Review', activity: 'Resources' };
+const TITLES: Record<ToolPane, string> = {
+  diff: 'Review',
+  activity: 'Resources',
+  agents: 'Agents',
+};
 
 // A session's placement is chosen before the daemon returns its id, so it waits here until its panel is added.
 const placements = new Map<number, Placement>();
@@ -69,28 +71,6 @@ export function addTool(
     tabComponent: 'pane',
     title: TITLES[pane],
     inactive: options.background,
-  };
-  if (options.group)
-    api.addPanel({ ...base, position: { referenceGroup: options.group, direction: 'within' } });
-  else addToMain(api, base);
-}
-
-/** Adds a plugin panel into `group`, else as a tab in the session group; an open one is brought to the front. */
-export function addPluginPanel(
-  api: DockviewApi,
-  plugin: string,
-  panel: PanelInfo,
-  options: { group?: string } = {},
-) {
-  const id = pluginPanelId(plugin, panel.id);
-  const existing = api.getPanel(id);
-  if (existing) return existing.api.setActive();
-  const base = {
-    id,
-    component: 'plugin',
-    tabComponent: 'pane',
-    title: panel.title,
-    params: { plugin, panel: panel.id },
   };
   if (options.group)
     api.addPanel({ ...base, position: { referenceGroup: options.group, direction: 'within' } });

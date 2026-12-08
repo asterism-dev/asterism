@@ -1,9 +1,8 @@
 import type { SerializedDockview } from 'dockview-vue';
 
-export type ToolPane = 'diff' | 'activity';
-export const isToolPane = (id: string): id is ToolPane => id === 'diff' || id === 'activity';
-export const pluginPanelId = (plugin: string, panel: string) => `plugin:${plugin}/${panel}`;
-export const isPluginPanel = (id: string) => id.startsWith('plugin:');
+export type ToolPane = 'diff' | 'activity' | 'agents';
+export const isToolPane = (id: string): id is ToolPane =>
+  id === 'diff' || id === 'activity' || id === 'agents';
 
 export const WORKSPACE_PREFIX = 'asterism.workspace.';
 export const FLOAT_PREFIX = 'asterism.float.';
@@ -27,7 +26,7 @@ export function fileTaskOf(panelId: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-/** Panels to drop and sessions to add so a saved layout shows exactly the task's sessions; tool panes, plugin panels and the task's own file panes stay. */
+/** Panels to drop and sessions to add so a saved layout shows exactly the task's sessions; tool panes and the task's own file panes stay. */
 export function reconcile(
   panelIds: string[],
   sessionIds: number[],
@@ -36,7 +35,7 @@ export function reconcile(
   const wanted = new Set(sessionIds);
   const shown = new Set<number>();
   const remove = panelIds.filter((id) => {
-    if (isToolPane(id) || isPluginPanel(id)) return false;
+    if (isToolPane(id)) return false;
     // File panes inherited from another task through the layout template are dropped.
     const fileTask = fileTaskOf(id);
     if (fileTask !== null) return fileTask !== taskId;
@@ -54,15 +53,24 @@ export function toggleAction(state: PaneState): 'open' | 'activate' | 'close' {
   return state === 'closed' ? 'open' : state === 'background' ? 'activate' : 'close';
 }
 
+const LEGACY_AGENTS_PANEL = 'plugin:agents/agents';
+
 export function parseWorkspace(raw: string | null): SerializedDockview | null {
   try {
-    const value: unknown = JSON.parse(raw ?? 'null');
+    const value: unknown = JSON.parse((raw ?? 'null').replaceAll(LEGACY_AGENTS_PANEL, 'agents'));
     const isLayout =
       typeof value === 'object' &&
       value !== null &&
       !Array.isArray(value) &&
       typeof (value as { grid?: unknown }).grid === 'object';
-    return isLayout ? (value as SerializedDockview) : null;
+    if (!isLayout) return null;
+    const layout = value as SerializedDockview;
+    const agents = layout.panels?.agents;
+    if (agents && agents.contentComponent === 'plugin') {
+      agents.contentComponent = 'agents';
+      delete agents.params;
+    }
+    return layout;
   } catch {
     return null;
   }
