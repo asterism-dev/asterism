@@ -20,8 +20,7 @@ import {
 import { state, toast } from '../store';
 import type { AgentInfo } from '../types';
 
-// Embedded forms leave saving and the dirty guard to the parent's shared save bar.
-const props = defineProps<{ agent: string; info?: AgentInfo; embedded?: boolean }>();
+const props = defineProps<{ agent: string; info?: AgentInfo }>();
 
 const MCP_DOCS = 'https://docs.anthropic.com/en/docs/claude-code/mcp';
 const HOOKS_DOCS = 'https://docs.anthropic.com/en/docs/claude-code/hooks';
@@ -39,7 +38,7 @@ const dirty = computed(() => JSON.stringify(form.value) !== saved.value);
 watch(
   dirty,
   (value) => {
-    if (!props.embedded) state.settingsDirty = value;
+    state.settingsDirty = value;
   },
   { immediate: true },
 );
@@ -92,7 +91,7 @@ async function save(): Promise<boolean> {
     saved.value = JSON.stringify(form.value);
     errors.value = {};
     loadError.value = null;
-    if (!props.embedded) toast(`Saved ${props.agent} settings`);
+    toast(`Saved ${props.agent} settings`);
     return true;
   } catch (e) {
     errors.value = { save: errorMessage(e) };
@@ -101,8 +100,6 @@ async function save(): Promise<boolean> {
     saving.value = false;
   }
 }
-
-defineExpose({ dirty, save });
 
 function docs(url: string) {
   openUrl(url).catch((e) => toast(errorMessage(e)));
@@ -244,7 +241,7 @@ watch(() => props.agent, load, { immediate: true });
       <p v-if="errors.hibernate" class="error">{{ errors.hibernate }}</p>
     </section>
 
-    <div v-if="!embedded" class="save-bar">
+    <div class="save-bar">
       <Button
         :variant="dirty ? 'accent' : 'default'"
         :disabled="saving || !dirty || gone"

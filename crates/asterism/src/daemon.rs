@@ -2464,6 +2464,7 @@ impl Daemon {
                 settings: agent.settings.clone(),
                 plugin: integration.spec().name.clone(),
                 custom: false,
+                custom_agent: None,
             })
             .chain(self.custom_agents().iter().map(|(id, custom)| {
                 let agent = agents::custom_decl(id, custom);
@@ -2474,6 +2475,7 @@ impl Daemon {
                     settings: agent.settings,
                     plugin: String::new(),
                     custom: true,
+                    custom_agent: Some(custom.clone()),
                 }
             }))
             .collect()

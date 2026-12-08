@@ -1,17 +1,29 @@
 <script setup lang="ts">
 import { Button, Field, TextInput, Textarea } from '@asterism-dev/lumen';
-import { ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { api, errorMessage } from '../api';
 import { customAgentForm, customAgentFrom, type CustomAgentForm } from '../settingsForm';
+import { state } from '../store';
 import type { CustomAgent } from '../types';
 
-const props = defineProps<{ id: string; agent: CustomAgent }>();
+// An existing agent keeps its id; a new one picks it here.
+const props = defineProps<{ id: string; agent: CustomAgent; existing?: boolean }>();
 const emit = defineEmits<{ saved: [id: string]; cancel: [] }>();
 
 const agentId = ref(props.id);
 const form = ref<CustomAgentForm>(customAgentForm(props.agent));
+const saved = JSON.stringify([props.id, customAgentForm(props.agent)]);
+const dirty = computed(() => JSON.stringify([agentId.value, form.value]) !== saved);
 const error = ref<string | null>(null);
 const saving = ref(false);
+
+watch(
+  dirty,
+  (value) => {
+    state.settingsDirty = value;
+  },
+  { immediate: true },
+);
 
 async function save() {
   saving.value = true;
@@ -30,7 +42,7 @@ async function save() {
 <template>
   <form class="add-form" @submit.prevent="save">
     <Field label="Id" hint="Identifies the agent in config.toml.">
-      <TextInput v-model="agentId" spellcheck="false" placeholder="opencode" />
+      <TextInput v-model="agentId" :disabled="existing" spellcheck="false" placeholder="opencode" />
     </Field>
     <Field label="Display name">
       <TextInput v-model="form.displayName" placeholder="OpenCode" />

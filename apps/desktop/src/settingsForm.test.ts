@@ -11,7 +11,7 @@ import {
   settingsPatch,
   toForm,
 } from './settingsForm';
-import type { AgentConfig, IntegrationSettings } from './types';
+import type { AgentConfig, AgentInfo, IntegrationSettings } from './types';
 
 const ALL = { args: true, mcp: true, hooks: true, hibernate: true };
 const NONE = { args: false, mcp: false, hooks: false, hibernate: false };
@@ -219,6 +219,29 @@ describe('integration settings draft', () => {
 });
 
 describe('custom agent form', () => {
+  it('prefills from the agent definition of agent.list', () => {
+    const info = {
+      name: 'opencode',
+      available: true,
+      display_name: 'OpenCode',
+      settings: [],
+      custom: true,
+      custom_agent: {
+        binary: 'opencode',
+        start: ['{binary}', '{args...}'],
+        prompt: [],
+        resume: [],
+        waiting_patterns: [],
+        reserved_args: [],
+      },
+    } satisfies AgentInfo;
+    expect(customAgentForm(info.custom_agent)).toMatchObject({
+      displayName: '',
+      binary: 'opencode',
+      start: '{binary}\n{args...}',
+    });
+  });
+
   it('round-trips one token per line and drops blanks and empty options', () => {
     const agent = {
       display_name: 'OpenCode',

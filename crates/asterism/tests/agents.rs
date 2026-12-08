@@ -106,6 +106,8 @@ async fn agents_are_listed_from_integrations() {
     let echo = agents.iter().find(|a| a.name == "echo-agent").unwrap();
     assert!(echo.available && echo.custom, "sh is on PATH");
     assert!(!claude.custom);
+    assert_eq!(claude.custom_agent, None);
+    assert_eq!(echo.custom_agent, Some(echo_agent()));
     assert_eq!(
         echo.settings,
         [AgentSettingKind::Args, AgentSettingKind::Hibernate]

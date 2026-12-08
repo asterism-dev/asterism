@@ -383,6 +383,7 @@ export interface AgentInfo {
   display_name: string;
   settings: AgentSettingKind[];
   custom: boolean;
+  custom_agent?: CustomAgent;
 }
 export interface IntegrationInfo {
   name: string;

@@ -30,7 +30,10 @@ type Section =
 const section = ref<Section>('interface');
 const sessionKind = ref(BASE_AGENTS[0]);
 const presets = ref<AgentPreset[]>([]);
-const adding = ref<{ id: string; agent: CustomAgent } | null>(null);
+let formKey = 0;
+const editing = ref<{ key: number; id: string; agent: CustomAgent; existing: boolean } | null>(
+  null,
+);
 const agentInfo = computed(() => state.agents.find((a) => a.name === sessionKind.value));
 
 watch(
@@ -69,31 +72,32 @@ async function discardChanges(): Promise<boolean> {
 }
 
 async function pick(name: string) {
-  if (name === sessionKind.value && !adding.value) return;
+  if (name === sessionKind.value && !editing.value) return;
   if (!(await discardChanges())) return;
-  adding.value = null;
+  editing.value = null;
   sessionKind.value = name;
 }
 
-async function addAgent(id: string, agent: CustomAgent) {
+async function openForm(id: string, agent: CustomAgent, existing = false) {
   if (!(await discardChanges())) return;
   state.settingsDirty = false;
-  adding.value = { id, agent };
+  editing.value = { key: ++formKey, id, agent, existing };
 }
 
 function addMenu(e: MouseEvent) {
   showMenu(e, [
     ...presets.value.map((p) => ({
       label: `From preset → ${p.agent.display_name || p.id}`,
-      action: () => void addAgent(p.id, p.agent),
+      action: () => void openForm(p.id, p.agent),
     })),
-    { label: 'Blank', action: () => void addAgent('', blankCustomAgent()) },
+    { label: 'Blank', action: () => void openForm('', blankCustomAgent()) },
   ]);
 }
 
 async function agentSaved(id: string) {
   state.agents = await api.agents();
-  adding.value = null;
+  state.settingsDirty = false;
+  editing.value = null;
   sessionKind.value = id;
 }
 
@@ -231,19 +235,20 @@ async function open(next: Section) {
         <div class="agent-bar">
           <SegmentedControl
             :options="agentOptions"
-            :model-value="adding ? '' : sessionKind"
+            :model-value="editing && !editing.existing ? '' : sessionKind"
             @update:model-value="pick"
           />
           <Button @click="addMenu">Add agent</Button>
         </div>
-        <section v-if="adding" class="agent-definition">
-          <h3>New agent</h3>
+        <section v-if="editing" class="agent-definition">
+          <h3>{{ editing.existing ? 'Edit definition' : 'New agent' }}</h3>
           <CustomAgentForm
-            :id="adding.id"
-            :key="adding.id"
-            :agent="adding.agent"
+            :id="editing.id"
+            :key="editing.key"
+            :agent="editing.agent"
+            :existing="editing.existing"
             @saved="agentSaved"
-            @cancel="adding = null"
+            @cancel="editing = null"
           />
         </section>
         <template v-else>
@@ -251,6 +256,12 @@ async function open(next: Section) {
             {{ agentInfo.display_name }} is not installed on this node.
           </p>
           <div v-if="agentInfo?.custom" class="agent-definition">
+            <Button
+              v-if="agentInfo.custom_agent"
+              @click="openForm(agentInfo.name, agentInfo.custom_agent, true)"
+            >
+              Edit definition
+            </Button>
             <Button variant="danger" @click="deleteAgent(agentInfo.name)">Delete</Button>
           </div>
           <AgentSettings :key="sessionKind" :agent="sessionKind" :info="agentInfo" />

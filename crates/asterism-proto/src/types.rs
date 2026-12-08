@@ -149,6 +149,9 @@ pub struct AgentInfo {
     /// Defined by the user in `config.toml` rather than shipped with the daemon.
     #[serde(default)]
     pub custom: bool,
+    /// The definition of a custom agent, so clients can edit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_agent: Option<CustomAgent>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
