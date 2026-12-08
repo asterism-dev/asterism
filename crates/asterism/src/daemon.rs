@@ -3120,14 +3120,15 @@ impl Daemon {
             .collect()
     }
 
+    fn load_custom_agents(&self) -> Result<std::collections::BTreeMap<String, CustomAgent>> {
+        Ok(Config::load(&self.paths.config())?.custom_agents)
+    }
+
     fn custom_agents(&self) -> std::collections::BTreeMap<String, CustomAgent> {
-        match Config::load(&self.paths.config()) {
-            Ok(config) => config.custom_agents,
-            Err(e) => {
-                eprintln!("asterismd: ignoring custom agents: {}", e.message);
-                Default::default()
-            }
-        }
+        self.load_custom_agents().unwrap_or_else(|e| {
+            eprintln!("asterismd: ignoring custom agents: {}", e.message);
+            Default::default()
+        })
     }
 
     /// The integration name is `None` for custom agents.
@@ -3135,8 +3136,10 @@ impl Daemon {
         agent_settings::find_decl(&self.plugin_set().registry, &self.custom_agents(), name)
     }
 
+    /// Like `agent_decl`, but a broken config.toml is an error instead of a missing agent.
     fn require_agent_decl(&self, name: &str) -> Result<(Option<String>, AgentDecl)> {
-        self.agent_decl(name).ok_or_else(|| {
+        let custom = self.load_custom_agents()?;
+        agent_settings::find_decl(&self.plugin_set().registry, &custom, name).ok_or_else(|| {
             Error::new(
                 ErrorKind::AgentUnavailable,
                 format!("agent {name} is not installed on this node"),

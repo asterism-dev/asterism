@@ -436,3 +436,44 @@ async fn custom_agent_remove_drops_settings() {
     assert!(!text.contains("sh-agent"), "{text}");
     assert!(daemon.agent_config("sh-agent").is_err());
 }
+
+#[tokio::test]
+async fn custom_agent_without_resume_has_no_hibernate_setting() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = daemon(home.path());
+    daemon.set_custom_agent("sh-agent", &sh_agent()).unwrap();
+    let info = daemon
+        .agent_infos()
+        .into_iter()
+        .find(|a| a.name == "sh-agent")
+        .unwrap();
+    assert_eq!(info.settings, [AgentSettingKind::Args]);
+    let err = daemon
+        .set_agent_config(
+            "sh-agent",
+            &AgentConfig {
+                hibernate_after_min: Some(5),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.kind, asterism_proto::rpc::ErrorKind::InvalidParams);
+}
+
+#[tokio::test]
+async fn broken_config_fails_agent_launch_with_the_config_error() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = daemon(home.path());
+    daemon.set_custom_agent("sh-agent", &sh_agent()).unwrap();
+    std::fs::write(
+        home.path().join("h/config.toml"),
+        "[custom_agents.sh-agent\n",
+    )
+    .unwrap();
+    let err = daemon
+        .agent_argv("sh-agent", LaunchMode::Start, None, None, home.path(), None)
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("config.toml"), "{}", err.message);
+    assert!(!err.message.contains("not installed"), "{}", err.message);
+}

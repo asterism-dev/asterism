@@ -8,6 +8,10 @@ use crate::plugins::manifest::{is_slug, AgentDecl, LaunchKind};
 const PLACEHOLDERS: &[&str] = &["{binary}", "{args...}", "{prompt}", "{agent_ref}"];
 
 pub fn custom_decl(id: &str, agent: &CustomAgent) -> AgentDecl {
+    let mut settings = vec![AgentSettingKind::Args];
+    if !agent.resume.is_empty() {
+        settings.push(AgentSettingKind::Hibernate);
+    }
     AgentDecl {
         id: id.to_string(),
         display_name: agent.display_name.clone(),
@@ -15,7 +19,7 @@ pub fn custom_decl(id: &str, agent: &CustomAgent) -> AgentDecl {
         launch: LaunchKind::Static,
         waiting_patterns: agent.waiting_patterns.clone(),
         background_marker: agent.background_marker.clone(),
-        settings: vec![AgentSettingKind::Args, AgentSettingKind::Hibernate],
+        settings,
         reserved_args: agent.reserved_args.clone(),
         start: agent.start.clone(),
         prompt: agent.prompt.clone(),
