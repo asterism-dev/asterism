@@ -204,6 +204,25 @@ describe('tabs and waiting sessions', () => {
     s.selectedTab[2] = 11;
     expect(nextWaiting(s)?.id).toBe(10);
   });
+
+  it('cycles waiting sessions per server, not by raw id across servers', () => {
+    const s = initialState();
+    const on = <T extends object>(server: string, x: T) => ({ ...x, server });
+    s.tasks = [task(1), on('b', task(1))];
+    s.sessions = [
+      session(5, 1, 'waiting_input'),
+      session(9, 1, 'waiting_input'),
+      on('b', session(7, 1, 'waiting_input')),
+    ];
+    const order = () => waitingSessions(s).map((x) => `${x.server}/${x.id}`);
+    expect(order()).toEqual(['b/7', 'home/5', 'home/9']);
+    s.selectedTask = entityKey('b', 1);
+    s.selectedTab[entityKey('b', 1)] = 7;
+    expect(nextWaiting(s)).toMatchObject({ server: 'home', id: 5 });
+    s.selectedTask = '1';
+    s.selectedTab[1] = 9;
+    expect(nextWaiting(s)).toMatchObject({ server: 'b', id: 7 });
+  });
 });
 
 describe('session removal', () => {

@@ -360,6 +360,12 @@ export const app = {
   restartDaemon: () => command<void>('restart_daemon'),
   appPid: () => command<number>('app_pid'),
   quit: (stopDaemon: boolean) => command<void>('quit', { stopDaemon }),
+  /** Paired servers' tokens in the macOS keychain, by server id. */
+  keychain: {
+    get: (id: string) => command<string | null>('server_token_get', { id }),
+    set: (id: string, token: string) => command<void>('server_token_set', { id, token }),
+    delete: (id: string) => command<void>('server_token_delete', { id }),
+  },
 };
 
 let homeApi = createApi(tauriTransport);

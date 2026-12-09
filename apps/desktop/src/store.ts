@@ -174,19 +174,24 @@ export function activeTab(s: State, taskKey: string): Tab {
   return sessions.find((x) => x.status !== 'exited')?.id ?? sessions[0]?.id ?? null;
 }
 
+type ServerRef = { server: string; id: number };
+const byServerAndId = (a: ServerRef, b: ServerRef) =>
+  a.server < b.server ? -1 : a.server > b.server ? 1 : a.id - b.id;
+
 export function waitingSessions(s: State): Session[] {
   const known = new Set(s.tasks.map(keyOf));
   return s.sessions
     .filter((x) => x.status === 'waiting_input' && known.has(sessionTaskKey(x)))
-    .sort((a, b) => a.id - b.id);
+    .sort(byServerAndId);
 }
 
 export function nextWaiting(s: State): Session | null {
   const waiting = waitingSessions(s);
   if (!waiting.length) return null;
   const tab = s.selectedTask === null ? undefined : s.selectedTab[s.selectedTask];
-  const current = tab ?? -1;
-  return waiting.find((x) => x.id > current) ?? waiting[0];
+  if (s.selectedTask === null || tab === undefined) return waiting[0];
+  const current = { server: parseKey(s.selectedTask).server, id: tab };
+  return waiting.find((x) => byServerAndId(x, current) > 0) ?? waiting[0];
 }
 
 const isActiveWaiting = (n: NotificationEntry) => n.kind === 'waiting' && n.resolved_at === null;
@@ -470,6 +475,32 @@ export async function refreshServer(server: string) {
     const last = state.workspaceTasks[state.activeWorkspace];
     if (last !== undefined && inActive(last)) state.selectedTask = last;
   }
+}
+
+/** Forgets everything loaded from `server`. */
+export function dropServer(s: State, server: string) {
+  const keep = <T extends { server: string }>(list: T[]) => list.filter((x) => x.server !== server);
+  s.projects = keep(s.projects);
+  s.workspaces = keep(s.workspaces);
+  s.machines = keep(s.machines);
+  s.tasks = keep(s.tasks);
+  s.sessions = keep(s.sessions);
+  s.notifications = keep(s.notifications);
+  s.activities = keep(s.activities);
+  const fromServer = (k: string) => parseKey(k).server === server;
+  for (const map of [
+    s.subagents,
+    s.selectedTab,
+    s.tabOrder,
+    s.collapsed,
+    s.prs,
+    s.prErrors,
+    s.reviewVersion,
+  ])
+    for (const k of Object.keys(map).filter(fromServer)) delete map[k];
+  if (s.selectedTask !== null && fromServer(s.selectedTask)) s.selectedTask = null;
+  if (s.projectPage !== null && fromServer(s.projectPage)) s.projectPage = null;
+  if (s.newTaskFor !== null && fromServer(s.newTaskFor)) s.newTaskFor = null;
 }
 
 export const refresh = () => refreshServer(homeServer());

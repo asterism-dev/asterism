@@ -1,6 +1,7 @@
 import { ref } from 'vue';
-import { errorMessage, setTransport } from '../api';
+import { app, errorMessage } from '../api';
 import { entityKey, homeServer } from '../serverKey';
+import { setHomeStatus, startServers } from '../servers';
 import {
   adoptHomeServer,
   applyEvent,
@@ -25,6 +26,7 @@ function onStatus(status: NodeStatus) {
     if ('hello' in status) adoptHomeServer(status.hello.server_id || 'home');
     refresh().catch((e) => toast(errorMessage(e)));
   }
+  setHomeStatus(status);
 }
 
 function onEvent(event: NodeEvent) {
@@ -54,14 +56,10 @@ export function connect(token: string | null) {
       revoked.value = true;
     },
   });
-  setTransport(transport);
+  // The browser never pairs other servers, so its catalog is empty and the keychain unused.
+  startServers({ home: transport, secrets: app.keychain, storage: localStorage });
   transport.start();
 }
-
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') transport?.wake();
-});
-window.addEventListener('online', () => transport?.wake());
 
 window.addEventListener('hashchange', () => {
   const token = tokenFromHash(location.hash);

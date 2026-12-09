@@ -1,0 +1,202 @@
+import { reactive } from 'vue';
+import {
+  createApi,
+  errorMessage,
+  registerServer,
+  setTransport,
+  unregisterServer,
+  type Transport,
+} from './api';
+import { pairingTarget } from './mobile/pairing';
+import { WsTransport, type SocketLike } from './mobile/wsTransport';
+import { entityKey, homeServer } from './serverKey';
+import { applyEvent, dropServer, findTask, refreshServer, state } from './store';
+import type { HelloResult, NodeStatus } from './types';
+
+/** `url` is the server's socket, `ws(s)://host[:port]/ws`. */
+export interface ServerEntry {
+  id: string;
+  name: string;
+  url: string;
+}
+export type ServerConn = { entry: ServerEntry; status: NodeStatus | { state: 'revoked' } };
+export interface SecretStore {
+  get(id: string): Promise<string | null>;
+  set(id: string, token: string): Promise<void>;
+  delete(id: string): Promise<void>;
+}
+interface StartOptions {
+  secrets: SecretStore;
+  storage: Pick<Storage, 'getItem' | 'setItem'>;
+  createSocket?: (url: string) => SocketLike;
+  /** Replaces the home transport, e.g. a same-origin WebSocket outside the desktop app. */
+  home?: Transport & { wake?: () => void };
+}
+
+const CATALOG_KEY = 'asterism.servers';
+
+/** Home and paired servers by id. */
+export const servers = reactive<Record<string, ServerConn>>({});
+
+const transports = new Map<string, WsTransport>();
+let options: StartOptions | null = null;
+let homeKey: string | null = null;
+let listening = false;
+
+function started(): StartOptions {
+  if (!options) throw new Error('servers are not started');
+  return options;
+}
+
+function loadCatalog(storage: StartOptions['storage']): ServerEntry[] {
+  try {
+    const entries: unknown = JSON.parse(storage.getItem(CATALOG_KEY) ?? '[]');
+    return Array.isArray(entries) ? (entries as ServerEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCatalog() {
+  const entries = Object.values(servers)
+    .filter((c) => c.entry.id !== homeKey)
+    .map((c) => ({ ...c.entry }));
+  started().storage.setItem(CATALOG_KEY, JSON.stringify(entries));
+}
+
+function disconnect(id: string) {
+  transports.get(id)?.stop();
+  transports.delete(id);
+  unregisterServer(id);
+}
+
+function connect(entry: ServerEntry, token: string) {
+  const { id } = entry;
+  const { secrets, createSocket } = started();
+  // A replaced transport may still report; only the current one speaks for `id`.
+  const current = () => transports.get(id) === transport;
+  const transport: WsTransport = new WsTransport({
+    url: entry.url,
+    token,
+    createSocket,
+    onStatus: (status) => {
+      if (!current()) return;
+      servers[id].status = status;
+      if (status.state !== 'connected') return;
+      servers[id].entry.name = status.hello.hostname;
+      saveCatalog();
+      refreshServer(id).catch(() => {});
+    },
+    onEvent: (event) => {
+      if (!current()) return;
+      // Archiving dropped the task's sessions from the store; a restore needs them back.
+      const restored =
+        event.method === 'task.changed' &&
+        !event.params.archived &&
+        !findTask(state, entityKey(id, event.params.id));
+      applyEvent(state, id, event);
+      if (restored) refreshServer(id).catch(() => {});
+    },
+    onUnauthorized: () => {
+      if (!current()) return;
+      servers[id].status = { state: 'revoked' };
+      secrets.delete(id).catch(() => {});
+    },
+  });
+  transports.set(id, transport);
+  registerServer(id, createApi(transport));
+  transport.start();
+}
+
+/** Connects to every paired server in the background; nothing here waits for a remote. */
+export function startServers(opts: StartOptions): void {
+  for (const id of Object.keys(servers)) {
+    if (id === homeKey) continue;
+    disconnect(id);
+    delete servers[id];
+  }
+  options = opts;
+  if (opts.home) setTransport(opts.home);
+  for (const entry of loadCatalog(opts.storage)) {
+    servers[entry.id] = { entry, status: { state: 'connecting' } };
+    opts.secrets.get(entry.id).then(
+      (token) => {
+        // A pairing made meanwhile already connected with its own token.
+        if (options !== opts || !servers[entry.id] || transports.has(entry.id)) return;
+        if (token) connect(entry, token);
+        else servers[entry.id].status = { state: 'revoked' };
+      },
+      (e) => {
+        if (options === opts && servers[entry.id])
+          servers[entry.id].status = { state: 'disconnected', reason: errorMessage(e) };
+      },
+    );
+  }
+  if (!listening) {
+    listening = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') wakeServers();
+    });
+    window.addEventListener('online', wakeServers);
+  }
+}
+
+/** Mirrors the home connection into `servers`; call after the home id is adopted. */
+export function setHomeStatus(status: NodeStatus) {
+  const prev = homeKey === null ? undefined : servers[homeKey];
+  if (homeKey !== null) delete servers[homeKey];
+  homeKey = homeServer();
+  const name = 'hello' in status ? status.hello.hostname : (prev?.entry.name ?? '');
+  servers[homeKey] = { entry: { id: homeKey, name, url: '' }, status };
+}
+
+/** Says hello with the pairing token, then hangs up; rejects unless the server accepts it. */
+function probe(url: string, token: string): Promise<HelloResult> {
+  return new Promise((resolve, reject) => {
+    const transport = new WsTransport({
+      url,
+      token,
+      createSocket: started().createSocket,
+      onStatus: (status) => {
+        if (status.state === 'connecting') return;
+        transport.stop();
+        if (status.state === 'connected') resolve(status.hello);
+        else if (status.state === 'disconnected') reject(new Error(`Cannot reach ${url}`));
+        else if (status.state === 'incompatible') reject(new Error(status.message));
+      },
+      onEvent: () => {},
+      onUnauthorized: () => reject(new Error('The server rejected this pairing token')),
+    });
+    transport.start();
+  });
+}
+
+export async function pairServer(input: string): Promise<ServerEntry> {
+  const { secrets } = started();
+  const target = pairingTarget(input);
+  if (!target) throw new Error('Paste a pairing URL that ends in #token=…');
+  const hello = await probe(target.url, target.token);
+  // Protocol-2 servers have no id; their socket url stands in.
+  const id = hello.server_id || target.url;
+  if (id === homeServer()) throw new Error('This is the home server');
+  const entry: ServerEntry = { id, name: hello.hostname, url: target.url };
+  await secrets.set(id, target.token);
+  disconnect(id);
+  servers[id] = { entry, status: { state: 'connecting' } };
+  saveCatalog();
+  connect(entry, target.token);
+  return entry;
+}
+
+export async function removeServer(id: string): Promise<void> {
+  disconnect(id);
+  delete servers[id];
+  saveCatalog();
+  dropServer(state, id);
+  await started().secrets.delete(id);
+}
+
+export function wakeServers(): void {
+  for (const transport of transports.values()) transport.wake();
+  options?.home?.wake?.();
+}

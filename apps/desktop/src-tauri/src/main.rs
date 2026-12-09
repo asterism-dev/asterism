@@ -137,6 +137,62 @@ fn open_in(app: String, path: String) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn keychain_entry(id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new("dev.asterism.desktop", id).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+const KEYCHAIN_UNAVAILABLE: &str = "keychain unavailable";
+
+#[tauri::command]
+fn server_token_get(id: String) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        match keychain_entry(&id)?.get_password() {
+            Ok(token) => Ok(Some(token)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = id;
+        Err(KEYCHAIN_UNAVAILABLE.into())
+    }
+}
+
+#[tauri::command]
+fn server_token_set(id: String, token: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        keychain_entry(&id)?
+            .set_password(&token)
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (id, token);
+        Err(KEYCHAIN_UNAVAILABLE.into())
+    }
+}
+
+#[tauri::command]
+fn server_token_delete(id: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        match keychain_entry(&id)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = id;
+        Err(KEYCHAIN_UNAVAILABLE.into())
+    }
+}
+
 #[tauri::command]
 fn app_pid() -> u32 {
     std::process::id()
@@ -218,7 +274,10 @@ fn main() {
             quit,
             app_pid,
             installed_apps,
-            open_in
+            open_in,
+            server_token_get,
+            server_token_set,
+            server_token_delete
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

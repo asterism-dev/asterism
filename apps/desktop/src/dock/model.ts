@@ -78,8 +78,12 @@ export function parseWorkspace(raw: string | null): SerializedDockview | null {
 
 export function staleKeys(keys: string[], taskKeys: string[]): string[] {
   const live = new Set(taskKeys.flatMap((key) => [workspaceKey(key), floatKey(key)]));
+  // Only home layouts (bare ids) are judged; remote tasks may not be loaded yet.
   return keys.filter(
-    (key) => (key.startsWith(WORKSPACE_PREFIX) || key.startsWith(FLOAT_PREFIX)) && !live.has(key),
+    (key) =>
+      (key.startsWith(WORKSPACE_PREFIX) || key.startsWith(FLOAT_PREFIX)) &&
+      !key.includes('/') &&
+      !live.has(key),
   );
 }
 

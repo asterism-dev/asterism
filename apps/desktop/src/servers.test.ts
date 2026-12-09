@@ -1,0 +1,183 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiFor, type Transport } from './api';
+import type { SocketLike } from './mobile/wsTransport';
+import {
+  pairServer,
+  removeServer,
+  servers,
+  startServers,
+  type SecretStore,
+  type ServerEntry,
+} from './servers';
+import { refresh, state } from './store';
+
+interface FakeServer {
+  serverId: string;
+  hostname: string;
+  tasks: unknown[];
+  opens: boolean;
+}
+
+class FakeSocket implements SocketLike {
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+  constructor(private readonly server: FakeServer) {
+    if (server.opens)
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this.onopen?.();
+      });
+  }
+  send(data: string) {
+    const msg = JSON.parse(data);
+    if (msg.id === undefined) return;
+    const result = answer(this.server, msg.method);
+    queueMicrotask(() =>
+      this.onmessage?.({ data: JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) }),
+    );
+  }
+  close() {}
+  drop(code = 1006) {
+    this.onclose?.({ code, reason: '' });
+  }
+}
+
+function answer(server: FakeServer, method: string): unknown {
+  if (method === 'hello') return { hostname: server.hostname, server_id: server.serverId };
+  if (method === 'subscribe') return null;
+  if (method === 'task.list') return server.tasks;
+  if (method === 'pr.list') return { prs: [], errors: [] };
+  return [];
+}
+
+const homeTransport: Transport = {
+  call: async <T>(method: string) => answer(fakes['home'], method) as T,
+  attach: () => Promise.reject(new Error('unused')),
+  detach: async () => {},
+};
+
+let fakes: Record<string, FakeServer>;
+let sockets: Record<string, FakeSocket[]>;
+let secrets: SecretStore & { data: Record<string, string> };
+let storage: { data: Record<string, string> } & Pick<Storage, 'getItem' | 'setItem'>;
+
+const flush = async () => {
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+};
+
+function fake(url: string, serverId: string, opens = true, tasks: unknown[] = []) {
+  fakes[url] = { serverId, hostname: `${serverId}-host`, tasks, opens };
+}
+
+function start(catalog: ServerEntry[], tokens: Record<string, string> = {}) {
+  storage.data['asterism.servers'] = JSON.stringify(catalog);
+  Object.assign(secrets.data, tokens);
+  startServers({
+    secrets,
+    storage,
+    home: homeTransport,
+    createSocket: (url) => {
+      const s = new FakeSocket(fakes[url]);
+      (sockets[url] ??= []).push(s);
+      return s;
+    },
+  });
+}
+
+const entry = (id: string, url = `ws://${id}/ws`): ServerEntry => ({ id, name: id, url });
+const lastSocket = (url: string) => sockets[url][sockets[url].length - 1];
+const taskKeys = () => state.tasks.map((t) => `${t.server}/${t.id}`);
+const catalog = () => JSON.parse(storage.data['asterism.servers'] ?? '[]') as ServerEntry[];
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+  vi.stubGlobal('window', new EventTarget());
+  fakes = {};
+  sockets = {};
+  const secretData: Record<string, string> = {};
+  secrets = {
+    data: secretData,
+    get: async (id) => secretData[id] ?? null,
+    set: async (id, token) => void (secretData[id] = token),
+    delete: async (id) => void delete secretData[id],
+  };
+  const data: Record<string, string> = {};
+  storage = { data, getItem: (k) => data[k] ?? null, setItem: (k, v) => void (data[k] = v) };
+  fake('home', 'home', true, [{ id: 1, project_id: 1, archived: false }]);
+  state.tasks = [];
+  state.sessions = [];
+  state.projects = [];
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('servers', () => {
+  it('home refresh does not wait for remote servers', async () => {
+    fake('ws://r1/ws', 'r1', false);
+    start([entry('r1')], { r1: 't1' });
+    await refresh();
+    expect(taskKeys()).toEqual(['home/1']);
+    expect(servers.r1.status.state).toBe('connecting');
+  });
+
+  it('offline server keeps last known tasks', async () => {
+    fake('ws://r1/ws', 'r1', true, [{ id: 7, project_id: 1, archived: false }]);
+    start([entry('r1')], { r1: 't1' });
+    await flush();
+    expect(servers.r1.status.state).toBe('connected');
+    expect(taskKeys()).toEqual(['r1/7']);
+    lastSocket('ws://r1/ws').drop();
+    expect(servers.r1.status.state).toBe('disconnected');
+    expect(taskKeys()).toEqual(['r1/7']);
+    await expect(apiFor('r1').tasks()).rejects.toMatchObject({ kind: 'disconnected' });
+  });
+
+  it('re-pairing replaces the token of the same server', async () => {
+    fake('ws://r2:7420/ws', 'S2');
+    start([]);
+    await pairServer('http://r2:7420/#token=first');
+    const paired = await pairServer('http://r2:7420/#token=second');
+    expect(paired).toEqual({ id: 'S2', name: 'S2-host', url: 'ws://r2:7420/ws' });
+    expect(catalog()).toEqual([paired]);
+    expect(secrets.data).toEqual({ S2: 'second' });
+  });
+
+  it('a protocol-2 server is identified by its socket url', async () => {
+    fake('wss://old.example/ws', '');
+    start([]);
+    const paired = await pairServer('https://old.example/#token=t');
+    expect(paired.id).toBe('wss://old.example/ws');
+  });
+
+  it('revoked server is marked and its token dropped', async () => {
+    fake('ws://r1/ws', 'r1');
+    fake('ws://r2/ws', 'r2');
+    start([entry('r1'), entry('r2')], { r1: 't1', r2: 't2' });
+    await flush();
+    lastSocket('ws://r1/ws').drop(4401);
+    await flush();
+    expect(servers.r1.status.state).toBe('revoked');
+    expect(secrets.data).toEqual({ r2: 't2' });
+    expect(servers.r2.status.state).toBe('connected');
+  });
+
+  it('removeServer drops its entities', async () => {
+    fake('ws://r1/ws', 'r1', true, [{ id: 7, project_id: 1, archived: false }]);
+    start([entry('r1')], { r1: 't1' });
+    await refresh();
+    await flush();
+    expect(taskKeys()).toEqual(['home/1', 'r1/7']);
+    await removeServer('r1');
+    expect(taskKeys()).toEqual(['home/1']);
+    expect(servers.r1).toBeUndefined();
+    expect(catalog()).toEqual([]);
+    expect(secrets.data).toEqual({});
+    await expect(apiFor('r1').tasks()).rejects.toMatchObject({ kind: 'disconnected' });
+  });
+});

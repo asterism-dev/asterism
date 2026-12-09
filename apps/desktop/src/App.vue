@@ -42,6 +42,7 @@ import {
   toast,
 } from './store';
 import { entityKey, homeServer, keyOf, withServer } from './serverKey';
+import { setHomeStatus, startServers } from './servers';
 import { workspaceProjects } from './projects';
 import { colorVar } from './workspaces';
 import { matchAction, type GlobalActionId } from './shortcuts';
@@ -93,6 +94,7 @@ function onStatus(status: NodeStatus) {
       .then((all) => pruneLayouts(all.map((t) => entityKey(server, t.id))))
       .catch((e) => toast(errorMessage(e)));
   }
+  setHomeStatus(status);
 }
 
 const actions: Record<GlobalActionId, () => void> = {
@@ -174,6 +176,7 @@ onMounted(async () => {
   );
   unlisteners.push(await listen('quit-requested', onQuitRequested));
   window.addEventListener('keydown', onKey);
+  startServers({ secrets: app.keychain, storage: localStorage });
   onStatus(await app.nodeStatus());
 });
 

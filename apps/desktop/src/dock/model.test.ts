@@ -92,10 +92,16 @@ describe('layout model', () => {
       workspaceKey('2'),
       floatKey('1'),
       floatKey('2'),
+      workspaceKey('srv/1'),
+      floatKey('srv/1'),
       'asterism.theme',
       'asterism.layoutTemplate',
     ];
     expect(staleKeys(keys, ['2'])).toEqual([workspaceKey('1'), floatKey('1')]);
+  });
+
+  it("leaves remote servers' layouts alone when pruning home tasks", () => {
+    expect(staleKeys([workspaceKey('srv/1'), floatKey('srv/1')], ['2'])).toEqual([]);
   });
 
   it('places a session where asked, else in the focused, a session or a new left group', () => {
