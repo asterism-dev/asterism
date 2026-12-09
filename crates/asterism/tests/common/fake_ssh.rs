@@ -36,6 +36,10 @@ fi
 if [ -f "$root/fail_on" ]; then
   case "$*" in *"$(cat "$root/fail_on")"*) echo "fake ssh: forced failure" >&2; exit 1 ;; esac
 fi
+if [ "$1" = -G ]; then
+  [ -f "$root/hostname" ] && echo "hostname $(cat "$root/hostname")"
+  exit 0
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
     -T) shift ;;
@@ -118,6 +122,15 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
     /// The remote side gets `name=value` (no spaces) in its environment, like a machine's login profile.
     pub fn set_env(&self, name: &str, value: &str) {
         std::fs::write(self.root.path().join("env"), format!("{name}={value}")).unwrap();
+    }
+
+    /// `ssh -G` reports `hostname` for every destination, like a `Host` alias in `~/.ssh/config`.
+    pub fn set_hostname(&self, hostname: &str) {
+        std::fs::write(self.root.path().join("hostname"), hostname).unwrap();
+    }
+
+    pub fn calls(&self) -> String {
+        std::fs::read_to_string(self.root.path().join("calls")).unwrap_or_default()
     }
 
     pub fn invocations(&self) -> usize {

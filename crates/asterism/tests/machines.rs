@@ -187,7 +187,7 @@ async fn events_after_removed(
     after
 }
 
-/// Starts a daemon in the machine's home from outside `bin/<key>/`, as an older install would.
+/// Starts a daemon in the machine's home from `bin/old/`, as an older install would.
 fn start_foreign_daemon(fake: &FakeSsh, role: &str) -> std::process::Child {
     start_foreign_daemon_with(fake, role, &[])
 }
@@ -197,7 +197,22 @@ fn start_foreign_daemon_with(
     role: &str,
     env: &[(&str, String)],
 ) -> std::process::Child {
-    let child = std::process::Command::new(env!("CARGO_BIN_EXE_asterismd"))
+    let dir = fake.machine_home().join("bin").join("old");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["asterismd", "asterism"] {
+        let built = Path::new(env!("CARGO_BIN_EXE_asterismd")).with_file_name(name);
+        std::fs::copy(built, dir.join(name)).unwrap();
+    }
+    start_daemon(fake, &dir.join("asterismd"), role, env)
+}
+
+fn start_daemon(
+    fake: &FakeSsh,
+    exe: &Path,
+    role: &str,
+    env: &[(&str, String)],
+) -> std::process::Child {
+    let child = std::process::Command::new(exe)
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
         .env("HOME", fake.home())
@@ -615,6 +630,36 @@ async fn node_daemon_from_an_older_install_is_replaced() {
     assert!(eventually_state(&d, m.id, MachineState::Ready).await);
     assert!(old.wait().unwrap().success());
     assert!(!machine(&d, m.id).await.status.update_available);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_asterism_in_the_machine_home_is_left_alone() {
+    let fake = FakeSsh::new();
+    let options = DaemonOptions {
+        machine_service: true,
+        ..options(&fake, DEADLINE)
+    };
+    let (d, fake) = start_with(fake, options).await;
+    // Like the desktop app's daemon of a second Mac: not run from the home's `bin/`.
+    let exe = Path::new(env!("CARGO_BIN_EXE_asterismd"));
+    let mut other = start_daemon(&fake, exe, "node", &[]);
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Blocked).await);
+    let error = machine(&d, m.id).await.status.error.unwrap();
+    assert!(
+        error.contains("another Asterism server already runs in ~/.asterism"),
+        "{error}"
+    );
+    assert!(other.try_wait().unwrap().is_none());
+    assert!(!fake.calls().contains("systemctl"), "{}", fake.calls());
+    let status: RemoteStatus = machine_client(&fake)
+        .await
+        .call(method::REMOTE_STATUS, Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(status.config, RemoteConfig::default());
+    fake.stop_daemon();
+    other.wait().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1488,6 +1533,38 @@ async fn pair_mints_a_device_on_the_managed_server() {
     assert!(paired.url.starts_with(&prefix), "{}", paired.url);
     assert!(paired.url.len() > prefix.len());
     assert_eq!(paired.server_id, machine(&d, m.id).await.status.server_id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_url_uses_the_ssh_config_hostname() {
+    let (d, fake) = start_with_fake_ssh().await;
+    fake.set_hostname("vm.lan");
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    let paired = pair(&d, m.id).await;
+    assert!(paired.url.starts_with("http://vm.lan:"), "{}", paired.url);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_asks_to_update_a_busy_machine() {
+    let (d, fake) = start_with_fake_ssh().await;
+    let mut old = foreign_daemon_with_shell(&fake, false).await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_update_available(&d, m.id).await);
+    let err = d
+        .client
+        .call::<_, MachinePairResult>(
+            method::MACHINE_PAIR,
+            MachinePairParams {
+                machine_id: m.id,
+                name: "phone".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("update vm first"), "{err}");
+    fake.stop_daemon();
+    old.wait().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

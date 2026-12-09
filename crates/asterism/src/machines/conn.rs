@@ -388,20 +388,20 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
     loop {
         lock(&shared.state).installed_key = Some(key.clone());
         let mut notes = Vec::new();
-        if settings.service {
-            match install::install_service(&ssh, home, settings.open_deadline).await {
-                Ok((kind, note)) => {
-                    shared.update(|state| state.machine.status.service = kind.name());
-                    notes.extend(note);
-                }
-                // The daemon still runs on demand through `attach`.
-                Err(e) => notes.push(format!("installing the service failed: {e}")),
-            }
+        // After a restart the service starts the new daemon before `attach` can race it.
+        if upgraded {
+            install_service(shared, &ssh, &mut notes).await;
         }
         let (link, hello) = match Link::open(settings, &destination, home, &key).await {
             Ok(opened) => opened,
             Err(failure) => return failure,
         };
+        if !managed_install(&hello.exe, home) {
+            return Failure::Blocked(format!("another Asterism server already runs in ~/{home}"));
+        }
+        if !upgraded {
+            install_service(shared, &ssh, &mut notes).await;
+        }
         let mut update_available = link.protocol != PROTO_VERSION;
         if hello.role == Role::Machine || !runs_from(&hello.exe, &key) {
             let sessions = tokio::time::timeout(
@@ -572,6 +572,29 @@ async fn ensure_installed(
         .await
         .map(|installed| installed.key)
         .map_err(install_failure)
+}
+
+async fn install_service(shared: &Shared, ssh: &Ssh, notes: &mut Vec<String>) {
+    let settings = &shared.settings;
+    if !settings.service {
+        return;
+    }
+    match install::install_service(ssh, &shared.home, settings.open_deadline).await {
+        Ok((kind, note)) => {
+            shared.update(|state| state.machine.status.service = kind.name());
+            notes.extend(note);
+        }
+        // The daemon still runs on demand through `attach`.
+        Err(e) => notes.push(format!("installing the service failed: {e}")),
+    }
+}
+
+/// Whether the daemon runs from one of our installs in `home`, of whatever build.
+fn managed_install(exe: &str, home: &str) -> bool {
+    Path::new(exe)
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(|bin| bin.ends_with(Path::new(home).join("bin")))
 }
 
 fn runs_from(exe: &str, key: &str) -> bool {

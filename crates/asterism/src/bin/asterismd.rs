@@ -38,6 +38,11 @@ fn main() {
 
 /// Agent CLIs live on the login shell's PATH; must run before any thread starts, as `set_var` requires.
 fn adopt_login_path() {
+    // The app already probed the login shell when it started this daemon.
+    if std::env::var_os("ASTERISM_PATH_SET").is_some() {
+        std::env::remove_var("ASTERISM_PATH_SET");
+        return;
+    }
     let shell = std::env::var_os("SHELL").map_or_else(|| PathBuf::from("/bin/sh"), PathBuf::from);
     let Some(login) = probe_login_path(&shell, Duration::from_secs(5)) else {
         return;

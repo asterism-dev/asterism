@@ -77,21 +77,22 @@ pub fn default_keygen_bin() -> PathBuf {
     std::env::var_os("ASTERISM_SSH_KEYGEN").map_or_else(|| "ssh-keygen".into(), PathBuf::from)
 }
 
-/// Best effort: drops the machine's key from known_hosts when it is deleted.
-pub async fn forget_host_key(ssh_bin: &Path, keygen_bin: &Path, destination: &str) {
-    let resolved = tokio::process::Command::new(ssh_bin)
+pub async fn ssh_hostname(ssh_bin: &Path, destination: &str) -> Option<String> {
+    let out = tokio::process::Command::new(ssh_bin)
         .args(["-G", "--", destination])
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output()
         .await
-        .ok()
-        .and_then(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .find_map(|l| l.strip_prefix("hostname ").map(|h| h.trim().to_string()))
-        });
-    let host = resolved.unwrap_or_else(|| {
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("hostname ").map(|h| h.trim().to_string()))
+}
+
+/// Best effort: drops the machine's key from known_hosts when it is deleted.
+pub async fn forget_host_key(ssh_bin: &Path, keygen_bin: &Path, destination: &str) {
+    let host = ssh_hostname(ssh_bin, destination).await.unwrap_or_else(|| {
         destination
             .rsplit_once('@')
             .map_or(destination, |(_, host)| host)

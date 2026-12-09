@@ -284,6 +284,17 @@ impl Machines {
     /// Mints a device on the managed server; returns the URL a client pairs with directly.
     pub async fn pair(&self, id: i64, name: &str) -> Result<MachinePairResult> {
         let shared = self.shared(id)?;
+        let machine = shared.machine();
+        // Its older server keeps running for its sessions and never got remote access.
+        if machine.status.update_available {
+            return Err(Error::new(
+                ErrorKind::InvalidParams,
+                format!(
+                    "update {} first (Settings → Machines → Update now)",
+                    machine.name
+                ),
+            ));
+        }
         let timeout = shared.settings.call_timeout;
         let deadline = Instant::now() + LISTEN_WAIT;
         let port = loop {
@@ -323,11 +334,11 @@ impl Machines {
             .map(|(_, token)| token)
             .ok_or_else(|| Error::new(ErrorKind::Internal, "the pairing URL has no token"))?;
         let machine = shared.machine();
+        let host = install::ssh_hostname(&self.settings.ssh_bin, &machine.destination)
+            .await
+            .unwrap_or_else(|| machine.destination.clone());
         Ok(MachinePairResult {
-            url: format!(
-                "http://{}:{port}/#token={token}",
-                pairing_host(&machine.destination)
-            ),
+            url: format!("http://{}:{port}/#token={token}", pairing_host(&host)),
             server_id: machine.status.server_id,
         })
     }
@@ -545,7 +556,7 @@ fn machine(stored: StoredMachine) -> Machine {
     }
 }
 
-/// The host part of an ssh destination, bracketed when it is an IPv6 address.
+/// The host part of an ssh destination or host name, bracketed when it is an IPv6 address.
 fn pairing_host(destination: &str) -> String {
     let rest = destination.strip_prefix("ssh://").unwrap_or(destination);
     let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);

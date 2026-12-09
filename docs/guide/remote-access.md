@@ -93,5 +93,6 @@ Not in this version:
 
 - Every device has its own token. Only its SHA-256 hash is stored; the token itself exists only in the QR code and on the device.
 - A remote device cannot stop the daemon, change the remote access settings or manage devices. Those stay with the desktop app.
+- A device paired with a managing server can mint devices on the server of every machine it manages (`machine.pair`, which automatic pairing uses). Revoking that device on the managing server does not revoke the devices it minted; remove them on each machine's server, or remove the machine.
 - Choosing `0.0.0.0` listens on every network interface of the Mac, not only Tailscale, and Settings warns about it. Prefer the Tailscale interface.
 - Without Tailscale serve the connection is plain HTTP. Inside the tailnet WireGuard encrypts the traffic; on Wi-Fi or Ethernet anyone on that network can read it, including the device token. In both cases the browser does not treat the page as a secure context. Turn on [HTTPS with Tailscale serve](#https-with-tailscale-serve) for that.

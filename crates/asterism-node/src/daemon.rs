@@ -51,7 +51,7 @@ pub fn spawn(paths: &Paths, daemon_bin: &Path, path_env: Option<&str>) -> io::Re
     let mut cmd = Command::new(daemon_bin);
     cmd.current_dir("/").env("ASTERISM_HOME", &paths.home);
     if let Some(path) = path_env {
-        cmd.env("PATH", path);
+        cmd.env("PATH", path).env("ASTERISM_PATH_SET", "1");
     }
     // Own process group so quitting the app leaves the daemon and its sessions running.
     let mut child = cmd

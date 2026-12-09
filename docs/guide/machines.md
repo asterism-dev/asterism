@@ -24,7 +24,7 @@ Asterism installs itself on the first connection. The binaries for every support
 
 - **A service.** On Linux the server runs as a systemd user service (`asterismd.service`) with lingering turned on, so it starts at boot and keeps running after you log out. On macOS it is a launchd agent. If lingering cannot be turned on, the machine shows a note: the server stops when your last login session on the machine ends.
 - **Remote access** on `0.0.0.0:7420`, as long as the machine's `[remote]` settings are still the defaults. Once you change remote access on that server yourself, the managing server leaves it alone.
-- **Pairing.** The managing server mints a pairing token on the machine's server and your desktop app pairs with it automatically. The pairing URL uses the host part of the SSH destination (`user@host` → `host`). The machine then appears in **Settings → Servers**, marked as managed. You remove it in **Settings → Machines**, not there.
+- **Pairing.** The managing server mints a pairing token on the machine's server and your desktop app pairs with it automatically. The pairing URL uses the host that `ssh` connects to: the `HostName` of a `Host` alias in `~/.ssh/config`, otherwise the host part of the destination (`user@host` → `host`). The machine then appears in **Settings → Servers**, marked as managed. You remove it in **Settings → Machines**, not there.
 
 ### Network
 
@@ -80,7 +80,7 @@ A new VM's host key is accepted on the first connection; later connections are s
 The managing server applies these rules only to VMs it created itself (**owned** VMs). It follows the tasks on the VM's server through that server's events.
 
 - **Hibernate**: when the VM's server has no active task left, for example after you archive its last task, the managing server hibernates the VM. A VM that was just created or woken gets 10 minutes first, so you have time to create a task on it.
-- **Wake**: a hibernated machine shows **Hibernated** in its server badge. Wake it with **Wake** in **Settings → Servers** or **Wake VM** in the terminal of one of its tasks; picking it in **New task** wakes it as well. Waking goes through the managing server, so it is not possible while the managing server is unreachable. To delete an archived task of a hibernated VM, wake the VM first.
+- **Wake**: a hibernated machine shows **Hibernated** in its server badge. Wake it with **Wake** in **Settings → Servers** or **Wake VM** in the terminal of one of its tasks; picking it in **New task** wakes it as well. Waking goes through the managing server, so it is not possible while the managing server is unreachable. Archiving, restoring or deleting a task of a hibernated VM wakes the VM first.
 - **Delete**: when you delete the last task on the VM's server, archived or not, the managing server deletes the VM if **Delete VM with its last task** is on, and hibernates it otherwise. The machine and its server entry then disappear. You can change the setting per machine under **Settings → Machines**. A confirmed delete loses commits on the VM that were not pushed.
 
 VMs you picked from the provider's existing VMs are never hibernated or deleted by Asterism. Removing or forgetting a provider machine never deletes its VM.
@@ -94,6 +94,8 @@ Several Asterism installs may use the same provider account. Asterism does not g
 ## Update a machine
 
 The managing server never restarts a machine's server on its own while sessions run on it. After an Asterism update, a machine with running sessions shows "update available" and keeps working on its old build. Asterism also speaks the protocol of the previous release, so a machine one release behind keeps working until you update it.
+
+A machine added with an earlier release that still has running sessions after the upgrade is such a machine: until you click **Update now**, its server has no remote access, the desktop app cannot pair with it and its tasks do not appear.
 
 Click **Update now** in **Settings → Machines** to install the current build and restart the machine's server. The confirmation lists what happens to the running sessions:
 
@@ -127,8 +129,8 @@ To clean up after removing a machine:
 | Connected | The server is running. The platform is shown, plus "update available" when a newer build exists; click **Update now** to install it. |
 | Hibernated | The VM of a provider machine is asleep. Wake it from **Settings → Servers** or a task's terminal. |
 | Offline, retrying | The connection dropped or the host is unreachable. Asterism retries automatically with a backoff of up to 30 s. |
-| Needs attention | Retrying cannot help: authentication or host key failure, an unsupported platform, a machine that does not run Asterism, or an install error. Fix the cause, then click **Retry**. A server more than one release behind shows "incompatible version"; click **Update now**. |
+| Needs attention | Retrying cannot help: authentication or host key failure, an unsupported platform, a machine that does not run Asterism, another Asterism server that already runs in the machine's `~/.asterism` (for example the desktop app on a second Mac), or an install error. Fix the cause, then click **Retry**. A server more than one release behind shows "incompatible version"; click **Update now**. |
 
-**Settings → Machines** also shows each machine's provider, its service (systemd or launchd) and its server id.
+A machine's page in **Settings → Machines** also shows its provider, its service (systemd or launchd) and its server id.
 
 For a host key failure, connect once with `ssh <destination>` in a terminal to accept or fix the key in `known_hosts`.

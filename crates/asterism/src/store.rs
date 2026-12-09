@@ -135,7 +135,8 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     "ALTER TABLE projects ADD COLUMN origin_url TEXT;",
     // Machine tasks live on the machine's own server now; their hub mirrors go, the columns stay unused.
-    "DELETE FROM review_comments WHERE task_id IN (SELECT id FROM tasks WHERE machine_id IS NOT NULL);
+    "DELETE FROM notifications WHERE task_id IN (SELECT id FROM tasks WHERE machine_id IS NOT NULL);
+     DELETE FROM review_comments WHERE task_id IN (SELECT id FROM tasks WHERE machine_id IS NOT NULL);
      DELETE FROM review_viewed WHERE task_id IN (SELECT id FROM tasks WHERE machine_id IS NOT NULL);
      DELETE FROM sessions WHERE task_id IN (SELECT id FROM tasks WHERE machine_id IS NOT NULL);
      DELETE FROM tasks WHERE machine_id IS NOT NULL;
@@ -1332,7 +1333,9 @@ mod tests {
                  INSERT INTO tasks (id, project_id, title, base_branch, machine_id, remote_id)
                     VALUES (3, 1, 'active', 'main', 3, 11);
                  INSERT INTO sessions (task_id, kind, status) VALUES (1, '\"shell\"', '\"idle\"');
-                 INSERT INTO sessions (task_id, kind, status, remote_id) VALUES (3, '\"shell\"', '\"idle\"', 5);",
+                 INSERT INTO sessions (task_id, kind, status, remote_id) VALUES (3, '\"shell\"', '\"idle\"', 5);
+                 INSERT INTO notifications (kind, created_at, task_id) VALUES ('\"waiting\"', 0, 1);
+                 INSERT INTO notifications (kind, created_at, task_id) VALUES ('\"waiting\"', 0, 3);",
             )
             .unwrap();
         }
@@ -1359,6 +1362,15 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(sessions, 1);
+            let notified: Vec<i64> = store
+                .conn
+                .prepare("SELECT task_id FROM notifications")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert_eq!(notified, [1]);
             let default: Option<i64> = store
                 .conn
                 .query_row("SELECT default_machine_id FROM projects", [], |row| {
