@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronRight, Folder, FolderOpen } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
+import { parseKey } from '../serverKey';
 import { openFile } from '../dock/main';
 import { fileIcon } from '../fileIcons';
 import type { DirEntry } from '../types';
 
-const props = defineProps<{ taskId: number; entry: DirEntry; depth: number; reload: number }>();
+const props = defineProps<{ taskKey: string; entry: DirEntry; depth: number; reload: number }>();
 const icon = computed(() => fileIcon(props.entry.name));
 
 const expanded = ref(false);
@@ -15,7 +16,8 @@ const error = ref('');
 
 async function load() {
   try {
-    children.value = await api.listDir(props.taskId, props.entry.path);
+    const { server, id } = parseKey(props.taskKey);
+    children.value = await apiFor(server).listDir(id, props.entry.path);
     error.value = '';
   } catch (e) {
     error.value = errorMessage(e);
@@ -24,7 +26,7 @@ async function load() {
 
 function click() {
   if (props.entry.kind === 'file') {
-    void openFile(props.taskId, props.entry.path);
+    void openFile(props.taskKey, props.entry.path);
     return;
   }
   expanded.value = !expanded.value;
@@ -65,7 +67,7 @@ watch(
     <FileTreeNode
       v-for="child in children"
       :key="child.path"
-      :task-id="taskId"
+      :task-key="taskKey"
       :entry="child"
       :depth="depth + 1"
       :reload="reload"

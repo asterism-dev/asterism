@@ -9,7 +9,7 @@ import {
 } from '@tauri-apps/plugin-notification';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { deleteFailures } from './activity';
-import { api, errorMessage } from './api';
+import { api, app, errorMessage } from './api';
 import FileTreeBar from './components/FileTreeBar.vue';
 import MainDock from './components/MainDock.vue';
 import PaneHandle from './components/PaneHandle.vue';
@@ -28,14 +28,20 @@ import QuitDialog from './components/QuitDialog.vue';
 import SettingsView from './components/SettingsView.vue';
 import {
   activeTab,
+  adoptHomeServer,
   applyEvent,
+  findProject,
+  findTask,
   isConnected,
   nextWaiting,
   refresh,
   selectSession,
+  sessionTaskKey,
   state,
+  taskProjectKey,
   toast,
 } from './store';
+import { entityKey, homeServer, keyOf, withServer } from './serverKey';
 import { workspaceProjects } from './projects';
 import { colorVar } from './workspaces';
 import { matchAction, type GlobalActionId } from './shortcuts';
@@ -47,17 +53,19 @@ const unlisteners: UnlistenFn[] = [];
 const accent = computed(() =>
   colorVar(state.workspaces.find((w) => w.id === state.activeWorkspace)?.color ?? ''),
 );
-const selectedTask = computed(() => state.tasks.find((t) => t.id === state.selectedTaskId) ?? null);
+const selectedTask = computed(() =>
+  state.selectedTask === null ? null : (findTask(state, state.selectedTask) ?? null),
+);
 const quitRunning = ref<number | null>(null);
 const columns = computed(() =>
   sidebar.open ? `${sidebar.width}px 0 minmax(0, 1fr)` : 'minmax(0, 1fr)',
 );
 
 async function notify(session: Session) {
-  const viewing =
-    state.selectedTaskId === session.task_id && activeTab(state, session.task_id) === session.id;
+  const taskKey = sessionTaskKey(session);
+  const viewing = state.selectedTask === taskKey && activeTab(state, taskKey) === session.id;
   if (viewing && document.hasFocus()) return;
-  const task = state.tasks.find((t) => t.id === session.task_id);
+  const task = findTask(state, taskKey);
   const granted = (await isPermissionGranted()) || (await requestPermission()) === 'granted';
   if (granted)
     sendNotification({
@@ -70,27 +78,30 @@ function onStatus(status: NodeStatus) {
   const wasConnected = isConnected(state.node);
   state.node = status;
   if (!wasConnected && isConnected(status)) {
+    if ('hello' in status) adoptHomeServer(status.hello.server_id || 'home');
+    const server = homeServer();
     // Archived tasks keep their layout for a later restore, so only deleted tasks are pruned.
     api
       .machines()
       .then((machines) => {
-        state.machines = machines;
+        state.machines = machines.map((m) => withServer(server, m));
         state.machinesLoaded = true;
       })
       .catch(() => {});
     refresh()
       .then(() => api.allTasks())
-      .then((all) => pruneLayouts(all.map((t) => t.id)))
+      .then((all) => pruneLayouts(all.map((t) => entityKey(server, t.id))))
       .catch((e) => toast(errorMessage(e)));
   }
 }
 
 const actions: Record<GlobalActionId, () => void> = {
   newTask: () => {
-    const projectId =
-      selectedTask.value?.project_id ??
-      workspaceProjects(state.projects, state.activeWorkspace)[0]?.id;
-    if (projectId !== undefined) state.newTaskFor = projectId;
+    const task = selectedTask.value;
+    const project = task
+      ? findProject(state, taskProjectKey(task))
+      : workspaceProjects(state.projects, state.activeWorkspace)[0];
+    if (project) state.newTaskFor = keyOf(project);
   },
   // A dialog that is already open may be mid-clone; switching its tab would orphan that work.
   newProject: () => (state.projectDialog ??= 'folder'),
@@ -123,12 +134,12 @@ function onQuitRequested() {
   const running = state.sessions.filter(
     (s) => s.status !== 'exited' && s.status !== 'hibernated',
   ).length;
-  if (running === 0) api.quit(true).catch((e) => toast(errorMessage(e)));
+  if (running === 0) app.quit(true).catch((e) => toast(errorMessage(e)));
   else quitRunning.value = running;
 }
 
 function restart() {
-  api.restartDaemon().catch((e) => toast(errorMessage(e)));
+  app.restartDaemon().catch((e) => toast(errorMessage(e)));
 }
 
 onMounted(async () => {
@@ -137,23 +148,25 @@ onMounted(async () => {
   unlisteners.push(
     await listen<NodeEvent>('node-event', (e) => {
       const event = e.payload;
+      const server = homeServer();
       const restored =
         event.method === 'task.changed' &&
         !event.params.archived &&
-        !state.tasks.some((t) => t.id === event.params.id);
+        !findTask(state, entityKey(server, event.params.id));
       if (event.method === 'activity.changed') {
-        const prev = state.activities.find((a) => a.id === event.params.id);
-        const failures = deleteFailures(prev, event.params);
+        const next = withServer(server, event.params);
+        const prev = state.activities.find((a) => keyOf(a) === keyOf(next));
+        const failures = deleteFailures(prev, next);
         if (failures) toast(failures);
       }
       // Only the desktop app opens these; a phone's browser would block the unrequested popup.
       if (event.method === 'session.open_url')
         openUrl(event.params.url).catch((err) => toast(errorMessage(err)));
       if (event.method === 'task.removed') {
-        remove(workspaceKey(event.params.task_id));
-        remove(floatKey(event.params.task_id));
+        remove(workspaceKey(entityKey(server, event.params.task_id)));
+        remove(floatKey(entityKey(server, event.params.task_id)));
       }
-      const waiting = applyEvent(state, event);
+      const waiting = applyEvent(state, server, event);
       // Archiving dropped the task's sessions from the store; a restore needs them back.
       if (restored) refresh().catch(() => {});
       if (waiting) notify(waiting).catch(() => {});
@@ -161,7 +174,7 @@ onMounted(async () => {
   );
   unlisteners.push(await listen('quit-requested', onQuitRequested));
   window.addEventListener('keydown', onKey);
-  onStatus(await api.nodeStatus());
+  onStatus(await app.nodeStatus());
 });
 
 onUnmounted(() => {
@@ -201,17 +214,17 @@ onUnmounted(() => {
       <!-- v-show keeps terminals attached while Settings is open. -->
       <main v-show="!state.settingsOpen" class="main">
         <TopBar />
-        <ProjectPage v-if="state.projectPage !== null" :project-id="state.projectPage" />
+        <ProjectPage v-if="state.projectPage !== null" :project-key="state.projectPage" />
         <div v-else-if="selectedTask" class="main-row">
-          <MainDock :key="`${selectedTask.id}-${layoutEpoch}`" :task="selectedTask" />
-          <FileTreeBar v-if="isTreeOpen(selectedTask.id)" :task-id="selectedTask.id" />
+          <MainDock :key="`${keyOf(selectedTask)}-${layoutEpoch}`" :task="selectedTask" />
+          <FileTreeBar v-if="isTreeOpen(keyOf(selectedTask))" :task-key="keyOf(selectedTask)" />
         </div>
         <p v-else class="empty">Select a task, or create one with + Task.</p>
       </main>
     </div>
     <NewTaskDialog
       v-if="state.newTaskFor !== null"
-      :project-id="state.newTaskFor"
+      :project-key="state.newTaskFor"
       @close="state.newTaskFor = null"
     />
     <AddProjectDialog v-if="state.projectDialog" />

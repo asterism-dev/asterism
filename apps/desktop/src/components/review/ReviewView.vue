@@ -3,7 +3,8 @@ import { Button, SegmentedControl } from '@asterism-dev/lumen';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { ExternalLink } from '@lucide/vue';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { api, errorMessage } from '../../api';
+import { apiFor, errorMessage } from '../../api';
+import { keyOf } from '../../serverKey';
 import { lastReviewTab, pollInterval, splitPatch, type ReviewTab } from '../../review';
 import { state, taskStatus, toast } from '../../store';
 import type {
@@ -22,14 +23,14 @@ import ReviewTabs from './ReviewTabs.vue';
 import SendToAgentDialog from './SendToAgentDialog.vue';
 
 const props = defineProps<{ task: Task }>();
-const pr = computed(() => state.prs[props.task.id] ?? null);
+const pr = computed(() => state.prs[keyOf(props.task)] ?? null);
 const source = ref<ReviewSource>(pr.value ? 'pr' : 'local');
 const review = ref<ReviewResult | null>(null);
 const commits = ref<ReviewCommitsResult | null>(null);
 const error = ref<string | null>(null);
 const commitsError = ref<string | null>(null);
 const loading = ref(false);
-const tab = ref<ReviewTab>(lastReviewTab.get(props.task.id) ?? 'files');
+const tab = ref<ReviewTab>(lastReviewTab.get(keyOf(props.task)) ?? 'files');
 // undefined: all changes; null: uncommitted changes; string: one commit.
 const commit = ref<string | null | undefined>(undefined);
 const commitPatch = ref<string | null>(null);
@@ -74,11 +75,13 @@ async function load() {
   try {
     let listError: string | null = null;
     const [result, list] = await Promise.all([
-      api.review(props.task.id, source.value),
-      api.reviewCommits(props.task.id, source.value).catch((e) => {
-        listError = errorMessage(e);
-        return null;
-      }),
+      apiFor(props.task.server).review(props.task.id, source.value),
+      apiFor(props.task.server)
+        .reviewCommits(props.task.id, source.value)
+        .catch((e) => {
+          listError = errorMessage(e);
+          return null;
+        }),
     ]);
     if (request !== latestLoad) return;
     review.value = result;
@@ -101,7 +104,11 @@ async function load() {
 
 async function fetchCommitDiff(sha: string | null) {
   try {
-    const result = await api.reviewCommitDiff(props.task.id, source.value, sha);
+    const result = await apiFor(props.task.server).reviewCommitDiff(
+      props.task.id,
+      source.value,
+      sha,
+    );
     if (commit.value === sha) {
       commitPatch.value = result.patch;
       commitError.value = null;
@@ -145,17 +152,17 @@ function openExternal(url: string) {
   openUrl(url).catch((e) => toast(errorMessage(e)));
 }
 
-watch(tab, (t) => lastReviewTab.set(props.task.id, t));
+watch(tab, (t) => lastReviewTab.set(keyOf(props.task), t));
 watch(source, (next) => {
   if (review.value?.source === next) return;
   selected.value = new Set();
   showAll();
   load();
 });
-watch(() => state.reviewVersion[props.task.id], load);
+watch(() => state.reviewVersion[keyOf(props.task)], load);
 // ponytail: reloads when the task's sessions settle instead of watching the worktree; add a daemon fs-watch event if agents edit while idle.
 watch(
-  () => taskStatus(state, props.task.id),
+  () => taskStatus(state, keyOf(props.task)),
   (status) => {
     if (status !== 'working' && source.value === 'local') load();
   },
@@ -197,7 +204,12 @@ onUnmounted(() => {
       <Button size="sm" :disabled="loading" @click="load">Refresh</Button>
     </header>
     <p v-if="review?.local_ahead" class="hint">The worktree differs from the pull request.</p>
-    <ReviewSubmitBar v-if="isPr && review?.reviews_supported" :task-id="task.id" :review="review" />
+    <ReviewSubmitBar
+      v-if="isPr && review?.reviews_supported"
+      :server="task.server"
+      :task-id="task.id"
+      :review="review"
+    />
     <ReviewTabs
       v-if="review"
       :tabs="tabs"
@@ -212,6 +224,7 @@ onUnmounted(() => {
     <div v-if="review" class="content">
       <ConversationTab
         v-if="tab === 'conversation'"
+        :server="task.server"
         :task-id="task.id"
         :review="review"
         :selected="selected"
@@ -232,6 +245,7 @@ onUnmounted(() => {
       />
       <ChecksTab
         v-else-if="tab === 'checks' && isPr"
+        :server="task.server"
         :task-id="task.id"
         :checks="review.checks"
         @to-agent="(prompt) => (sending = { threads: [], prompt })"
@@ -245,6 +259,7 @@ onUnmounted(() => {
         </p>
         <FilesTab
           v-else
+          :server="task.server"
           :task-id="task.id"
           :review="review"
           :patch="commit === undefined ? review.patch : (commitPatch ?? '')"
@@ -259,6 +274,7 @@ onUnmounted(() => {
     </div>
     <SendToAgentDialog
       v-if="sending && review"
+      :server="task.server"
       :task-id="task.id"
       :source="review.source"
       :threads="sending.threads"

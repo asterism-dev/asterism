@@ -1,20 +1,21 @@
 import { ask } from '@tauri-apps/plugin-dialog';
-import { api, errorMessage } from './api';
+import { apiFor, errorMessage } from './api';
 import { toast } from './store';
 import type { Task } from './types';
 
 const report = (e: unknown) => toast(errorMessage(e));
 
 export function archiveTask(task: Task) {
-  api.archiveTask(task.id).catch(report);
+  apiFor(task.server).archiveTask(task.id).catch(report);
 }
 
 export function restoreTask(task: Task) {
-  api.restoreTask(task.id).catch(report);
+  apiFor(task.server).restoreTask(task.id).catch(report);
 }
 
 export async function deleteTask(task: Task) {
   try {
+    const api = apiFor(task.server);
     const check = await api.deleteCheck(task.id);
     const shared = check.shared_with.length > 0;
     const note = shared
@@ -56,16 +57,20 @@ async function eachTask(tasks: Task[], verb: string, run: (t: Task) => Promise<u
 }
 
 export const archiveTasks = (tasks: Task[]) =>
-  eachTask(tasks, 'Archived', (t) => api.archiveTask(t.id));
+  eachTask(tasks, 'Archived', (t) => apiFor(t.server).archiveTask(t.id));
 
 export const restoreTasks = (tasks: Task[]) =>
-  eachTask(tasks, 'Restored', (t) => api.restoreTask(t.id));
+  eachTask(tasks, 'Restored', (t) => apiFor(t.server).restoreTask(t.id));
 
-/** Returns once the daemon has started; progress shows up as an activity. */
+/** Returns once each server has started; progress shows up as an activity. */
 export const deleteTasks = (tasks: Task[], deleteBranches: boolean) =>
-  api
-    .deleteTasks(
-      tasks.map((t) => t.id),
-      deleteBranches,
-    )
-    .catch(report);
+  Promise.all(
+    [...new Set(tasks.map((t) => t.server))].map((server) =>
+      apiFor(server)
+        .deleteTasks(
+          tasks.filter((t) => t.server === server).map((t) => t.id),
+          deleteBranches,
+        )
+        .catch(report),
+    ),
+  );

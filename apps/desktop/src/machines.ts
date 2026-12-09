@@ -46,7 +46,9 @@ export function machineOptions(machines: Machine[], disableUnready = false) {
 
 export function defaultMachineFor(project: Project | undefined, machines: Machine[]): number {
   const id = project?.default_machine_id;
-  const ready = machines.some((m) => m.id === id && m.status.state === 'ready');
+  const ready = machines.some(
+    (m) => m.server === project?.server && m.id === id && m.status.state === 'ready',
+  );
   return ready && id != null ? id : LOCAL_MACHINE;
 }
 
@@ -55,7 +57,7 @@ export function taskMachine(
   machines: Machine[],
 ): { name: string; ready: boolean } | null {
   if (task.machine_id == null) return null;
-  const m = machines.find((x) => x.id === task.machine_id);
+  const m = machines.find((x) => x.server === task.server && x.id === task.machine_id);
   return { name: m?.name ?? `machine ${task.machine_id}`, ready: m?.status.state === 'ready' };
 }
 
@@ -74,7 +76,8 @@ export function localTaskActions(
   machines: Machine[],
   localAgents: AgentInfo[],
 ): { agents: AgentInfo[]; reveal: boolean } {
-  const machine = machines.find((m) => m.id === task.machine_id) ?? null;
+  const machine =
+    machines.find((m) => m.server === task.server && m.id === task.machine_id) ?? null;
   const remote = task.machine_id != null;
   return {
     agents: remote ? machineAgents(machine, []) : machineAgents(null, localAgents),
@@ -120,7 +123,7 @@ export function forgetConfirmText(name: string, tasks: Task[]): string {
 }
 
 export function machineTaskList(m: Machine, tasks: Task[]): Task[] {
-  return tasks.filter((t) => t.machine_id === m.id && !t.archived);
+  return tasks.filter((t) => t.server === m.server && t.machine_id === m.id && !t.archived);
 }
 
 export function machineSummary(m: Machine, tasks: Task[]): string {

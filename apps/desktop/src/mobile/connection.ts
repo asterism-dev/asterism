@@ -1,6 +1,15 @@
 import { ref } from 'vue';
 import { errorMessage, setTransport } from '../api';
-import { applyEvent, isConnected, refresh, state, toast } from '../store';
+import { entityKey, homeServer } from '../serverKey';
+import {
+  adoptHomeServer,
+  applyEvent,
+  findTask,
+  isConnected,
+  refresh,
+  state,
+  toast,
+} from '../store';
 import type { NodeEvent, NodeStatus } from '../types';
 import { adoptPairing, clearToken, socketUrl, tokenFromHash } from './pairing';
 import { WsTransport } from './wsTransport';
@@ -12,7 +21,10 @@ let transport: WsTransport | null = null;
 function onStatus(status: NodeStatus) {
   const wasConnected = isConnected(state.node);
   state.node = status;
-  if (!wasConnected && isConnected(status)) refresh().catch((e) => toast(errorMessage(e)));
+  if (!wasConnected && isConnected(status)) {
+    if ('hello' in status) adoptHomeServer(status.hello.server_id || 'home');
+    refresh().catch((e) => toast(errorMessage(e)));
+  }
 }
 
 function onEvent(event: NodeEvent) {
@@ -20,8 +32,8 @@ function onEvent(event: NodeEvent) {
   const restored =
     event.method === 'task.changed' &&
     !event.params.archived &&
-    !state.tasks.some((t) => t.id === event.params.id);
-  applyEvent(state, event);
+    !findTask(state, entityKey(homeServer(), event.params.id));
+  applyEvent(state, homeServer(), event);
   if (restored) refresh().catch(() => {});
 }
 

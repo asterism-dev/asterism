@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { Button, Dialog, Field, Select, Textarea } from '@asterism-dev/lumen';
 import { computed, onMounted, ref } from 'vue';
-import { api, errorMessage } from '../../api';
+import { apiFor, errorMessage } from '../../api';
 import { agentSessions, defaultTarget } from '../../review';
+import { entityKey } from '../../serverKey';
 import { state } from '../../store';
 import type { ReviewSource, ReviewThread } from '../../types';
 
 const props = defineProps<{
+  server: string;
   taskId: number;
   source: ReviewSource;
   threads: ReviewThread[];
@@ -14,13 +16,14 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: [] }>();
 const prompt = ref('');
-const target = ref<number | 'new'>(defaultTarget(state.sessions, props.taskId) ?? 'new');
+const taskKey = entityKey(props.server, props.taskId);
+const target = ref<number | 'new'>(defaultTarget(state.sessions, taskKey) ?? 'new');
 const agents = computed(() => state.agents.filter((a) => a.available));
 const agent = ref(agents.value[0]?.name ?? '');
 const error = ref<string | null>(null);
 const busy = ref(false);
 
-const sessions = computed(() => agentSessions(state.sessions, props.taskId));
+const sessions = computed(() => agentSessions(state.sessions, taskKey));
 const targetOptions = computed(() => [
   ...sessions.value.map((s) => ({
     value: s.id as number | 'new',
@@ -45,7 +48,9 @@ onMounted(async () => {
   }
   try {
     const ids = props.threads.map((t) => t.id);
-    prompt.value = (await api.reviewPrompt(props.taskId, props.source, ids)).prompt;
+    prompt.value = (
+      await apiFor(props.server).reviewPrompt(props.taskId, props.source, ids)
+    ).prompt;
   } catch (e) {
     error.value = errorMessage(e);
   }
@@ -60,8 +65,12 @@ async function send() {
   error.value = null;
   try {
     if (target.value === 'new')
-      await api.startSession(props.taskId, { type: 'agent', name: agent.value }, prompt.value);
-    else await api.sendPrompt(target.value, prompt.value);
+      await apiFor(props.server).startSession(
+        props.taskId,
+        { type: 'agent', name: agent.value },
+        prompt.value,
+      );
+    else await apiFor(props.server).sendPrompt(target.value, prompt.value);
     busy.value = false;
     emit('close');
   } catch (e) {

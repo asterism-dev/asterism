@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { DockviewPanelApi } from 'dockview-vue';
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
-import { api, errorMessage } from '../../api';
+import { apiFor, errorMessage } from '../../api';
+import { fileTaskOf } from '../../dock/model';
+import { parseKey } from '../../serverKey';
 import { renderCode } from '../../fileView';
 
 const props = defineProps<{
@@ -12,6 +14,8 @@ const POLL_MS = 1500;
 const LINE_HEIGHT = 18;
 
 const file = computed(() => props.params.params);
+// The panel id carries the task's entityKey; saved params only hold the bare task id.
+const task = parseKey(fileTaskOf(props.params.api.id) ?? String(props.params.params.taskId));
 const content = ref<string | null>(null);
 const error = ref<string | null>(null);
 const scroller = ref<HTMLDivElement>();
@@ -40,7 +44,7 @@ async function load() {
   if (loading) return;
   loading = true;
   try {
-    const result = await api.file(file.value.taskId, file.value.path, mtime);
+    const result = await apiFor(task.server).file(task.id, file.value.path, mtime);
     const first = content.value === null;
     mtime = result.mtime;
     if (result.content !== null) content.value = result.content;

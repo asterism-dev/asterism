@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { Button, Textarea } from '@asterism-dev/lumen';
 import { ref } from 'vue';
-import { api, errorMessage } from '../../api';
+import { apiFor, errorMessage } from '../../api';
 import type { ReviewEvent, ReviewResult } from '../../types';
 
-const props = defineProps<{ taskId: number; review: ReviewResult }>();
+const props = defineProps<{ server: string; taskId: number; review: ReviewResult }>();
 const open = ref(false);
 const body = ref('');
 const error = ref<string | null>(null);
@@ -14,7 +14,7 @@ async function submit(event: ReviewEvent) {
   busy.value = true;
   error.value = null;
   try {
-    await api.reviewSubmit(props.taskId, event, body.value);
+    await apiFor(props.server).reviewSubmit(props.taskId, event, body.value);
     open.value = false;
     body.value = '';
   } catch (e) {

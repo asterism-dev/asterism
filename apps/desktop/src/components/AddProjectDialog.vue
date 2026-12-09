@@ -3,7 +3,8 @@ import { Button, Dialog, Field, SegmentedControl, Select } from '@asterism-dev/l
 import { open } from '@tauri-apps/plugin-dialog';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { activityFor } from '../activity';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
+import { entityKey, homeServer, keyOf, withServer } from '../serverKey';
 import type { Project } from '../types';
 import { matchAction } from '../shortcuts';
 import { state, type ProjectDialogTab } from '../store';
@@ -76,12 +77,13 @@ async function resolveExisting(action: 'move' | 'clone') {
   error.value = null;
   try {
     token.value = crypto.randomUUID();
+    const { server, id } = existing.value;
     const project =
       action === 'move'
-        ? await api.moveProject(existing.value.id, workspaceId.value)
-        : await api.cloneCopy(existing.value.id, workspaceId.value, token.value);
+        ? await apiFor(server).moveProject(id, workspaceId.value)
+        : await apiFor(server).cloneCopy(id, workspaceId.value, token.value);
     if (closed) return;
-    delete state.collapsed[project.id];
+    delete state.collapsed[entityKey(server, project.id)];
     state.projectDialog = null;
   } catch (e) {
     if (!closed) error.value = errorMessage(e);
@@ -96,8 +98,13 @@ async function chooseFolder() {
   if (typeof path !== 'string') return;
   busy.value = true;
   try {
-    const project = await api.addProject(path, workspaceId.value ?? undefined);
-    delete state.collapsed[project.id];
+    // New projects go to the home server.
+    const server = homeServer();
+    const project = withServer(
+      server,
+      await apiFor(server).addProject(path, workspaceId.value ?? undefined),
+    );
+    delete state.collapsed[keyOf(project)];
     // The daemon returns an already-known project unchanged, so a mismatch means it lives elsewhere.
     if (workspaceId.value !== null && project.workspace_id !== workspaceId.value)
       existing.value = project;

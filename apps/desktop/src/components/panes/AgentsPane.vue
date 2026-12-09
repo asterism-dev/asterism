@@ -1,24 +1,25 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { buildTree, formatDuration, type SubagentNode } from '../../agentTree';
+import { keyOf } from '../../serverKey';
 import { loadSubagents, selectSession, state, taskSessions } from '../../store';
 import StatusIndicator from '../StatusIndicator.vue';
 
 defineProps<{ params: unknown }>();
 
 const sessions = computed(() =>
-  state.selectedTaskId === null ? [] : taskSessions(state, state.selectedTaskId),
+  state.selectedTask === null ? [] : taskSessions(state, state.selectedTask),
 );
 const tree = computed(() =>
-  buildTree(sessions.value.map((s) => ({ ...s, subagents: state.subagents[s.id] ?? [] }))),
+  buildTree(sessions.value.map((s) => ({ ...s, subagents: state.subagents[keyOf(s)] ?? [] }))),
 );
 const now = ref(Date.now() / 1000);
 const timer = setInterval(() => (now.value = Date.now() / 1000), 1000);
 onUnmounted(() => clearInterval(timer));
 
 watch(
-  () => sessions.value.map((s) => s.id).join(),
-  () => sessions.value.forEach((s) => loadSubagents(s.id).catch(() => {})),
+  () => sessions.value.map(keyOf).join(),
+  () => sessions.value.forEach((s) => loadSubagents(keyOf(s)).catch(() => {})),
   { immediate: true },
 );
 

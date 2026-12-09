@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Button, Checkbox, Dialog } from '@asterism-dev/lumen';
 import { onMounted, ref } from 'vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
 import { deleteWarnings } from '../projectPage';
 import { deleteTasks } from '../taskActions';
 import type { Task } from '../types';
@@ -18,7 +18,7 @@ onMounted(async () => {
   confirmButton.value?.$el.focus();
   try {
     warnings.value = deleteWarnings(
-      await Promise.all(props.tasks.map((t) => api.deleteCheck(t.id))),
+      await Promise.all(props.tasks.map((t) => apiFor(t.server).deleteCheck(t.id))),
     );
   } catch (e) {
     error.value = errorMessage(e);

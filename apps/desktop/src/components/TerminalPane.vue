@@ -6,17 +6,20 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { api, decodeBase64, errorMessage, RpcError } from '../api';
+import { apiFor, decodeBase64, errorMessage, RpcError } from '../api';
+import { entityKey } from '../serverKey';
 import { openFile } from '../dock/main';
 import { findFileLinks } from '../fileLinks';
 import { machineBlocksInput } from '../machines';
 import { matchAction } from '../shortcuts';
-import { isConnected, refresh, state, toast } from '../store';
+import { findTask, isConnected, refreshServer, state, toast } from '../store';
 
-const props = defineProps<{ sessionId: number; taskId: number; live: boolean }>();
+const props = defineProps<{ server: string; sessionId: number; taskId: number; live: boolean }>();
+const taskKey = entityKey(props.server, props.taskId);
+const api = () => apiFor(props.server);
 
 const offline = computed(() => {
-  const task = state.tasks.find((t) => t.id === props.taskId);
+  const task = findTask(state, taskKey);
   return !!task && machineBlocksInput(task, state.machines, state.machinesLoaded);
 });
 
@@ -42,7 +45,10 @@ function syncSize() {
   const { rows, cols } = term;
   clearTimeout(resizeTimer);
   resizeTimer = window.setTimeout(
-    () => api.resize(props.sessionId, rows, cols).catch(() => {}),
+    () =>
+      api()
+        .resize(props.sessionId, rows, cols)
+        .catch(() => {}),
     RESIZE_DEBOUNCE_MS,
   );
 }
@@ -60,7 +66,7 @@ async function attach() {
     else pending.push(data);
   };
   try {
-    const result = await api.attach(props.sessionId, onOutput);
+    const result = await api().attach(props.sessionId, onOutput);
     if (disposed || mine !== generation) return;
     term.resize(result.cols, result.rows);
     // Replayed output repeats old terminal queries; xterm's answers to them must not reach the process.
@@ -76,14 +82,14 @@ async function attach() {
     if (disposed || mine !== generation) return;
     // The session ended while detached; the refreshed status swaps this pane for its exited view.
     if (e instanceof RpcError && e.kind === 'not_found')
-      refresh().catch((err) => toast(errorMessage(err)));
+      refreshServer(props.server).catch((err) => toast(errorMessage(err)));
     else toast(errorMessage(e));
   }
 }
 
 async function showFinalScreen() {
   try {
-    const read = await api.read(props.sessionId, FINAL_SCREEN_LINES);
+    const read = await api().read(props.sessionId, FINAL_SCREEN_LINES);
     term?.write(read.text.replace(/\n/g, '\r\n'));
   } catch (e) {
     // A just-removed session has no final screen; its tab is about to disappear.
@@ -118,7 +124,7 @@ onMounted(() => {
           range: { start: { x: link.start + 1, y }, end: { x: link.end, y } },
           text: link.path,
           activate: (e: MouseEvent) => {
-            if (e.metaKey || e.ctrlKey) void openFile(props.taskId, link.path, link.line);
+            if (e.metaKey || e.ctrlKey) void openFile(taskKey, link.path, link.line);
           },
         })),
       );
@@ -138,7 +144,7 @@ onMounted(() => {
   fit.fit();
   if (props.live) {
     term.onData((data) => {
-      if (!replaying && !offline.value) void api.send(props.sessionId, data);
+      if (!replaying && !offline.value) void api().send(props.sessionId, data);
     });
     if (isConnected(state.node)) attach();
   } else {
@@ -160,7 +166,10 @@ onBeforeUnmount(() => {
   observer?.disconnect();
   clearTimeout(resizeTimer);
   // Unconditional: it must enter the session's queue before any later instance's attach.
-  if (props.live) api.detach(props.sessionId).catch(() => {});
+  if (props.live)
+    api()
+      .detach(props.sessionId)
+      .catch(() => {});
   term?.dispose();
   term = null;
   fit = null;

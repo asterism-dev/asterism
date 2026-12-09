@@ -19,6 +19,7 @@ const act = (id: number, over: Partial<Activity> = {}): Activity => ({
   finished_at: null,
   status: 'running',
   steps: [],
+  server: 'home',
   ...over,
 });
 

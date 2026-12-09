@@ -26,8 +26,12 @@ export interface AgentConfigRaw {
   hibernate_after_min?: number | null;
 }
 
+/** Entities as the daemon sends them; the client adds `server` on arrival. */
+export type Wire<T> = Omit<T, 'server'>;
+
 export interface Project {
   id: number;
+  server: string;
   name: string;
   path: string;
   created_at: number;
@@ -38,6 +42,7 @@ export interface Project {
 }
 export interface Workspace {
   id: number;
+  server: string;
   name: string;
   label: string;
   position: number;
@@ -68,6 +73,7 @@ export interface BranchWorktree {
 }
 export interface Task {
   id: number;
+  server: string;
   project_id: number;
   title: string;
   slug: string;
@@ -120,6 +126,7 @@ export interface TaskSourceInfo {
 }
 export interface Session {
   id: number;
+  server: string;
   task_id: number;
   kind: SessionKind;
   status: SessionStatus;
@@ -174,23 +181,23 @@ export interface PrList {
 
 export type NodeEvent =
   | { method: 'session.status_changed'; params: { session_id: number; status: SessionStatus } }
-  | { method: 'session.changed'; params: Session }
+  | { method: 'session.changed'; params: Wire<Session> }
   | { method: 'session.removed'; params: { session_id: number } }
   | { method: 'session.open_url'; params: { session_id: number; url: string } }
-  | { method: 'task.changed'; params: Task }
+  | { method: 'task.changed'; params: Wire<Task> }
   | { method: 'task.removed'; params: { task_id: number } }
-  | { method: 'project.changed'; params: Project }
+  | { method: 'project.changed'; params: Wire<Project> }
   | { method: 'project.removed'; params: { project_id: number } }
-  | { method: 'workspace.changed'; params: Workspace }
+  | { method: 'workspace.changed'; params: Wire<Workspace> }
   | { method: 'workspace.removed'; params: { workspace_id: number } }
   | { method: 'review.changed'; params: { task_id: number } }
   | { method: 'pr.changed'; params: { task_id: number; pr: PullRequest | null } }
-  | { method: 'subagent.started'; params: { session_id: number; subagent: Subagent } }
-  | { method: 'subagent.updated'; params: { session_id: number; subagent: Subagent } }
-  | { method: 'notification.changed'; params: NotificationEntry }
+  | { method: 'subagent.started'; params: { session_id: number; subagent: Wire<Subagent> } }
+  | { method: 'subagent.updated'; params: { session_id: number; subagent: Wire<Subagent> } }
+  | { method: 'notification.changed'; params: Wire<NotificationEntry> }
   | { method: 'notification.removed'; params: { id: number } }
-  | { method: 'activity.changed'; params: Activity }
-  | { method: 'machine.changed'; params: Machine }
+  | { method: 'activity.changed'; params: Wire<Activity> }
+  | { method: 'machine.changed'; params: Wire<Machine> }
   | { method: 'machine.removed'; params: { machine_id: number } };
 
 export type ActivityStatus = 'pending' | 'running' | 'done' | 'failed';
@@ -201,6 +208,7 @@ export interface ActivityStep {
 }
 export interface Activity {
   id: number;
+  server: string;
   kind: 'clone' | 'create_task' | 'delete_tasks';
   title: string;
   token: string | null;
@@ -225,6 +233,7 @@ export interface DiffStat {
 
 export interface NotificationEntry {
   id: number;
+  server: string;
   kind: string;
   created_at: number;
   task_id: number | null;
@@ -238,6 +247,7 @@ export interface NotificationEntry {
 export type SubagentStatus = 'running' | 'done' | 'failed' | 'ended';
 export interface Subagent {
   id: string;
+  server: string;
   parent_id: string | null;
   kind: string;
   description: string;
@@ -271,8 +281,8 @@ export interface WorktreeSize {
   bytes: number;
 }
 export interface TaskCreateResult {
-  task: Task;
-  session: Session | null;
+  task: Wire<Task>;
+  session: Wire<Session> | null;
   warning: string | null;
 }
 export type PrListState = 'open' | 'closed';
@@ -370,7 +380,7 @@ export interface NodeStats {
   processes: { pid: number; stats: ProcStats }[];
 }
 export interface ProjectCreateResult {
-  project: Project;
+  project: Wire<Project>;
   remote_error: string | null;
 }
 export interface ProjectInitializeResult {
@@ -553,6 +563,7 @@ export interface MachineUpdatePreview {
 }
 export interface Machine {
   id: number;
+  server: string;
   name: string;
   destination: string;
   created_at: number;

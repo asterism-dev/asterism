@@ -10,8 +10,8 @@ export const TEMPLATE_KEY = 'asterism.layoutTemplate';
 export const SIDEBAR_KEY = 'asterism.sidebar';
 export const LEGACY_KEYS = ['asterism.layout', 'asterism.layout.v2'];
 
-export const workspaceKey = (taskId: number) => `${WORKSPACE_PREFIX}${taskId}`;
-export const floatKey = (taskId: number) => `${FLOAT_PREFIX}${taskId}`;
+export const workspaceKey = (taskKey: string) => `${WORKSPACE_PREFIX}${taskKey}`;
+export const floatKey = (taskKey: string) => `${FLOAT_PREFIX}${taskKey}`;
 export const sessionPanelId = (sessionId: number) => `session-${sessionId}`;
 
 export function sessionIdOf(panelId: string): number | null {
@@ -19,18 +19,18 @@ export function sessionIdOf(panelId: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-export const filePanelId = (taskId: number, path: string) => `file:${taskId}:${path}`;
+export const filePanelId = (taskKey: string, path: string) => `file:${taskKey}:${path}`;
 
-export function fileTaskOf(panelId: string): number | null {
-  const match = /^file:(\d+):/.exec(panelId);
-  return match ? Number(match[1]) : null;
+export function fileTaskOf(panelId: string): string | null {
+  const match = /^file:([^:]+):/.exec(panelId);
+  return match ? match[1] : null;
 }
 
 /** Panels to drop and sessions to add so a saved layout shows exactly the task's sessions; tool panes and the task's own file panes stay. */
 export function reconcile(
   panelIds: string[],
   sessionIds: number[],
-  taskId: number,
+  taskKey: string,
 ): { remove: string[]; add: number[] } {
   const wanted = new Set(sessionIds);
   const shown = new Set<number>();
@@ -38,7 +38,7 @@ export function reconcile(
     if (isToolPane(id)) return false;
     // File panes inherited from another task through the layout template are dropped.
     const fileTask = fileTaskOf(id);
-    if (fileTask !== null) return fileTask !== taskId;
+    if (fileTask !== null) return fileTask !== taskKey;
     const session = sessionIdOf(id);
     if (session === null || !wanted.has(session)) return true;
     shown.add(session);
@@ -76,8 +76,8 @@ export function parseWorkspace(raw: string | null): SerializedDockview | null {
   }
 }
 
-export function staleKeys(keys: string[], taskIds: number[]): string[] {
-  const live = new Set(taskIds.flatMap((id) => [workspaceKey(id), floatKey(id)]));
+export function staleKeys(keys: string[], taskKeys: string[]): string[] {
+  const live = new Set(taskKeys.flatMap((key) => [workspaceKey(key), floatKey(key)]));
   return keys.filter(
     (key) => (key.startsWith(WORKSPACE_PREFIX) || key.startsWith(FLOAT_PREFIX)) && !live.has(key),
   );

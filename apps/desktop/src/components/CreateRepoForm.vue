@@ -3,6 +3,7 @@ import { Button, Field, SegmentedControl, Select, TextInput } from '@asterism-de
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { api, errorMessage } from '../api';
 import { repoNameError, targetPath, visibilityChoices } from '../projects';
+import { entityKey, homeServer } from '../serverKey';
 import { state, toast } from '../store';
 import Kbd from './Kbd.vue';
 import type { ForgeInfo, ForgeStatus, Visibility } from '../types';
@@ -96,7 +97,7 @@ async function create() {
       ? { forge: forge.value, owner: owner.value, visibility: visibility.value }
       : null;
     const result = await api.createProject(name.value, remote, props.workspaceId ?? undefined);
-    delete state.collapsed[result.project.id];
+    delete state.collapsed[entityKey(homeServer(), result.project.id)];
     if (result.remote_error)
       toast(`Created locally; ${forgeName.value} failed: ${result.remote_error}`);
     else toast(`Created ${name.value}`);

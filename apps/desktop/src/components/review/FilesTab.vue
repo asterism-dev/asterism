@@ -7,6 +7,7 @@ import FileDiff from './FileDiff.vue';
 import FileTree from './FileTree.vue';
 
 const props = defineProps<{
+  server: string;
   taskId: number;
   review: ReviewResult;
   patch: string;
@@ -65,6 +66,7 @@ function open(path: string) {
         <FileDiff
           v-for="(f, i) in files"
           :key="f.path + (viewed.has(f.path) ? ':v' : '')"
+          :server="server"
           :task-id="taskId"
           :file="f"
           :index="i"

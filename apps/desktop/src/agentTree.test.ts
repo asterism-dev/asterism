@@ -10,6 +10,7 @@ const sub = (id: string, over: Partial<Subagent> = {}): Subagent => ({
   status: 'running',
   started_at: 1,
   ended_at: null,
+  server: 'home',
   ...over,
 });
 

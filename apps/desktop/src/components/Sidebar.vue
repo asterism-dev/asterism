@@ -13,7 +13,8 @@ import {
   SquarePlus,
 } from '@lucide/vue';
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
-import { api, errorMessage } from '../api';
+import { app, apiFor, errorMessage } from '../api';
+import { keyOf } from '../serverKey';
 import {
   applyPrList,
   isConnected,
@@ -122,8 +123,9 @@ function sortMenu(e: MouseEvent) {
 watch(() => state.collapsed, saveCollapsed, { deep: true });
 
 function toggle(p: Project) {
-  if (state.collapsed[p.id]) delete state.collapsed[p.id];
-  else state.collapsed[p.id] = true;
+  const key = keyOf(p);
+  if (state.collapsed[key]) delete state.collapsed[key];
+  else state.collapsed[key] = true;
 }
 
 function openTask(t: Task) {
@@ -131,7 +133,7 @@ function openTask(t: Task) {
     .then((left) => {
       if (!left) return;
       state.projectPage = null;
-      state.selectedTaskId = t.id;
+      state.selectedTask = keyOf(t);
     })
     .catch(report);
 }
@@ -139,7 +141,7 @@ function openTask(t: Task) {
 function openProject(p: Project) {
   leaveSettings()
     .then((left) => {
-      if (left) state.projectPage = p.id;
+      if (left) state.projectPage = keyOf(p);
     })
     .catch(report);
 }
@@ -152,7 +154,7 @@ async function restartDaemon() {
       kind: 'warning',
     },
   );
-  if (confirmed) api.restartDaemon().catch(report);
+  if (confirmed) app.restartDaemon().catch(report);
 }
 
 async function removeProject(p: Project) {
@@ -160,7 +162,7 @@ async function removeProject(p: Project) {
     title: 'Remove project',
     kind: 'warning',
   });
-  if (confirmed) api.removeProject(p.id).catch(report);
+  if (confirmed) apiFor(p.server).removeProject(p.id).catch(report);
 }
 
 function nodeMenu(e: MouseEvent) {
@@ -173,13 +175,13 @@ function nodeMenu(e: MouseEvent) {
 function projectMenu(e: MouseEvent, p: Project) {
   showMenu(e, [
     { label: 'Open project page', action: () => openProject(p) },
-    { label: 'New task…', action: () => (state.newTaskFor = p.id) },
+    { label: 'New task…', action: () => (state.newTaskFor = keyOf(p)) },
     {
       label: 'Refresh PR status',
       action: () =>
-        api
+        apiFor(p.server)
           .refreshPrs(p.id)
-          .then((l) => applyPrList(state, l, p.id))
+          .then((l) => applyPrList(state, p.server, l, p.id))
           .catch(report),
     },
     { label: 'Reveal in file manager', action: () => revealItemInDir(p.path).catch(report) },
@@ -192,9 +194,9 @@ function taskMenu(e: MouseEvent, t: Task) {
   showMenu(e, [
     ...local.agents.map((a) => ({
       label: `New ${a.display_name || a.name} session`,
-      action: () => startSession(t.id, { type: 'agent', name: a.name }),
+      action: () => startSession(keyOf(t), { type: 'agent', name: a.name }),
     })),
-    { label: 'New shell', action: () => startSession(t.id, { type: 'shell' }) },
+    { label: 'New shell', action: () => startSession(keyOf(t), { type: 'shell' }) },
     ...(local.reveal
       ? [{ label: 'Reveal worktree', action: () => revealItemInDir(t.worktree_path).catch(report) }]
       : []),
@@ -263,7 +265,7 @@ function taskMenu(e: MouseEvent, t: Task) {
             />
             <Kbd v-if="!query" action="search" class="search-kbd" />
           </div>
-          <template v-for="item in rows" :key="item === 'more' ? 'more' : item.project.id">
+          <template v-for="item in rows" :key="item === 'more' ? 'more' : keyOf(item.project)">
             <button
               v-if="item === 'more'"
               type="button"
@@ -279,21 +281,21 @@ function taskMenu(e: MouseEvent, t: Task) {
                 <button
                   type="button"
                   class="disclosure"
-                  :aria-expanded="!state.collapsed[item.project.id]"
+                  :aria-expanded="!state.collapsed[keyOf(item.project)]"
                   :aria-label="
-                    state.collapsed[item.project.id]
+                    state.collapsed[keyOf(item.project)]
                       ? `Expand ${item.project.name}`
                       : `Collapse ${item.project.name}`
                   "
                   @click="toggle(item.project)"
                 >
-                  <ChevronRight v-if="state.collapsed[item.project.id] && !searching" /><ChevronDown
-                    v-else
-                  />
+                  <ChevronRight
+                    v-if="state.collapsed[keyOf(item.project)] && !searching"
+                  /><ChevronDown v-else />
                 </button>
                 <span
                   class="name"
-                  :class="{ current: state.projectPage === item.project.id }"
+                  :class="{ current: state.projectPage === keyOf(item.project) }"
                   @click="openProject(item.project)"
                   >{{ item.project.name }}</span
                 >
@@ -303,26 +305,26 @@ function taskMenu(e: MouseEvent, t: Task) {
                   class="hover-action"
                   :icon="Plus"
                   :title="withHint('New task', 'newTask')"
-                  @click="state.newTaskFor = item.project.id"
+                  @click="state.newTaskFor = keyOf(item.project)"
                 >
                   Task
                 </Button>
               </div>
-              <template v-if="searching || !state.collapsed[item.project.id]">
+              <template v-if="searching || !state.collapsed[keyOf(item.project)]">
                 <div
                   v-for="t in item.tasks"
-                  :key="t.id"
+                  :key="keyOf(t)"
                   class="row task-row"
                   :class="{
-                    selected: state.selectedTaskId === t.id,
-                    hibernated: taskStatus(state, t.id) === 'hibernated',
+                    selected: state.selectedTask === keyOf(t),
+                    hibernated: taskStatus(state, keyOf(t)) === 'hibernated',
                   }"
                   @click="openTask(t)"
                   @contextmenu="taskMenu($event, t)"
                 >
                   <div class="line">
                     <span class="name">{{ t.title }}</span>
-                    <StatusIndicator :status="taskStatus(state, t.id)" />
+                    <StatusIndicator :status="taskStatus(state, keyOf(t))" />
                     <span
                       class="age muted"
                       :title="`Created ${formatDate(t.created_at)} · Last activity ${formatDate(t.last_activity_at)}`"
@@ -330,7 +332,7 @@ function taskMenu(e: MouseEvent, t: Task) {
                       {{ relativeTime(t.last_activity_at, now) }}
                     </span>
                   </div>
-                  <div v-if="t.issue || state.prs[t.id] || machineOf(t)" class="line meta">
+                  <div v-if="t.issue || state.prs[keyOf(t)] || machineOf(t)" class="line meta">
                     <a
                       v-if="t.issue"
                       class="issue-key muted"
@@ -339,7 +341,7 @@ function taskMenu(e: MouseEvent, t: Task) {
                       @click.prevent.stop="openIssue(t.issue.url)"
                       >{{ t.issue.key }}</a
                     >
-                    <PrBadge v-if="state.prs[t.id]" :pr="state.prs[t.id]!" />
+                    <PrBadge v-if="state.prs[keyOf(t)]" :pr="state.prs[keyOf(t)]!" />
                     <MachineBadge v-if="machineOf(t)" v-bind="machineOf(t)!" />
                   </div>
                 </div>

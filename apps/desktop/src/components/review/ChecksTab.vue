@@ -3,13 +3,13 @@ import { Button } from '@asterism-dev/lumen';
 import { ExternalLink } from '@lucide/vue';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { computed, ref, watch } from 'vue';
-import { api, errorMessage } from '../../api';
+import { apiFor, errorMessage } from '../../api';
 import { checkPrompt, failed, logExcerpt, logSections, timeValue } from '../../review';
 import { toast } from '../../store';
 import type { CheckLog, CheckRun } from '../../types';
 import LogViewer from './LogViewer.vue';
 
-const props = defineProps<{ taskId: number; checks: CheckRun[] }>();
+const props = defineProps<{ server: string; taskId: number; checks: CheckRun[] }>();
 const emit = defineEmits<{ toAgent: [prompt: string] }>();
 const selectedId = ref<string | null>(null);
 const current = computed(() => props.checks.find((c) => c.id === selectedId.value) ?? null);
@@ -58,7 +58,7 @@ async function loadLog(c: CheckRun) {
     c.status !== 'done' ? 'Still running — the log is available when the job finishes.' : null;
   if (c.status !== 'done') return;
   try {
-    const result = await api.reviewCheckLog(props.taskId, c.id);
+    const result = await apiFor(props.server).reviewCheckLog(props.taskId, c.id);
     if (selectedId.value === c.id) log.value = result;
   } catch (e) {
     if (selectedId.value === c.id) logError.value = errorMessage(e);
@@ -93,7 +93,7 @@ async function rerun(c: CheckRun) {
     Object.entries(rerunError.value).filter(([id]) => id !== c.id),
   );
   try {
-    await api.reviewCheckRerun(props.taskId, c.id);
+    await apiFor(props.server).reviewCheckRerun(props.taskId, c.id);
     requested.value = { ...requested.value, [c.id]: c.conclusion };
   } catch (e) {
     rerunError.value = { ...rerunError.value, [c.id]: errorMessage(e) };
@@ -109,7 +109,9 @@ async function toAgent(c: CheckRun, excerpt?: string) {
     if (agentBusy.value.has(c.id)) return;
     agentBusy.value = new Set(agentBusy.value).add(c.id);
     try {
-      excerpt = logExcerpt(logSections((await api.reviewCheckLog(props.taskId, c.id)).text));
+      excerpt = logExcerpt(
+        logSections((await apiFor(props.server).reviewCheckLog(props.taskId, c.id)).text),
+      );
     } catch (e) {
       agentError.value = { ...agentError.value, [c.id]: errorMessage(e) };
       return;

@@ -15,7 +15,8 @@ import {
 } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import { anyRunning, formatDiffCount } from '../activity';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
+import { keyOf, parseKey } from '../serverKey';
 import {
   floatUnlocked,
   mainApi,
@@ -28,21 +29,29 @@ import { sidebar } from '../dock/sidebar';
 import { isTreeOpen, setTreeOpen } from '../fileTreeBar';
 import { taskMachine } from '../machines';
 import { withHint } from '../shortcuts';
-import { showMenu, state, taskStatus, toast } from '../store';
+import {
+  findProject,
+  findTask,
+  showMenu,
+  state,
+  taskProjectKey,
+  taskStatus,
+  toast,
+} from '../store';
 import ActivityMenu from './ActivityMenu.vue';
 import OpenInButton from './OpenInButton.vue';
 import MachineBadge from './MachineBadge.vue';
 import PrBadge from './PrBadge.vue';
 
-const task = computed(() => state.tasks.find((t) => t.id === state.selectedTaskId) ?? null);
+const task = computed(() =>
+  state.selectedTask === null ? null : (findTask(state, state.selectedTask) ?? null),
+);
 const machine = computed(() => (task.value ? taskMachine(task.value, state.machines) : null));
 const pageProject = computed(() =>
-  state.projectPage === null
-    ? null
-    : (state.projects.find((p) => p.id === state.projectPage) ?? null),
+  state.projectPage === null ? null : (findProject(state, state.projectPage) ?? null),
 );
-const repo = computed(
-  () => state.projects.find((p) => p.id === task.value?.project_id)?.name ?? '',
+const repo = computed(() =>
+  task.value ? (findProject(state, taskProjectKey(task.value))?.name ?? '') : '',
 );
 const activityOpen = ref(false);
 const running = computed(() => anyRunning(state.activities));
@@ -50,17 +59,18 @@ const added = ref(0);
 
 watch(
   [
-    () => task.value?.id,
-    () => (task.value ? state.reviewVersion[task.value.id] : undefined),
-    () => (task.value ? taskStatus(state, task.value.id) !== 'working' : undefined),
+    () => state.selectedTask,
+    () => (task.value ? state.reviewVersion[keyOf(task.value)] : undefined),
+    () => (task.value ? taskStatus(state, keyOf(task.value)) !== 'working' : undefined),
   ],
-  ([id], [prevId]) => {
-    if (id !== prevId) added.value = 0;
-    if (id === undefined) return;
-    api
+  ([key], [prevKey]) => {
+    if (key !== prevKey) added.value = 0;
+    if (key === null || !task.value) return;
+    const { server, id } = parseKey(key);
+    apiFor(server)
       .diffStat(id)
       .then((stat) => {
-        if (task.value?.id === id) added.value = stat.added;
+        if (state.selectedTask === key) added.value = stat.added;
       })
       .catch(() => {});
   },
@@ -126,7 +136,7 @@ function moreMenu(e: MouseEvent) {
           @click.prevent="openUrl(task.issue.url).catch(report)"
           >{{ task.issue.key }}</a
         >
-        <PrBadge v-if="state.prs[task.id]" class="chip" :pr="state.prs[task.id]!" />
+        <PrBadge v-if="state.prs[keyOf(task)]" class="chip" :pr="state.prs[keyOf(task)]!" />
         <MachineBadge v-if="machine" v-bind="machine" />
       </template>
     </div>
@@ -142,10 +152,10 @@ function moreMenu(e: MouseEvent) {
         v-if="task"
         variant="ghost"
         :icon="FolderTree"
-        :aria-pressed="isTreeOpen(task.id)"
-        :class="{ active: isTreeOpen(task.id) }"
+        :aria-pressed="isTreeOpen(keyOf(task))"
+        :class="{ active: isTreeOpen(keyOf(task)) }"
         title="Toggle file tree"
-        @click="setTreeOpen(task.id, !isTreeOpen(task.id))"
+        @click="setTreeOpen(keyOf(task), !isTreeOpen(keyOf(task)))"
       >
         Files
       </Button>

@@ -12,7 +12,7 @@ import {
   TextInput,
 } from '@asterism-dev/lumen';
 import { activityFor } from '../activity';
-import { api, errorMessage, RpcError } from '../api';
+import { apiFor, errorMessage, RpcError } from '../api';
 import { baseChoice } from '../baseBranch';
 import {
   defaultMachineFor,
@@ -29,7 +29,8 @@ import {
 import type { SettingsDraft } from '../settingsForm';
 import { leaveSettings } from '../settingsGuard';
 import { matchAction } from '../shortcuts';
-import { addSession, addTask, state, toast } from '../store';
+import { keyOf, parseKey, withServer } from '../serverKey';
+import { addSession, addTask, findProject, state, toast } from '../store';
 import {
   createRequest,
   defaultBranch,
@@ -62,16 +63,19 @@ import {
   type ConflictChoice,
 } from '../worktreeConflict';
 
-const props = defineProps<{ projectId: number }>();
+const props = defineProps<{ projectKey: string }>();
 const emit = defineEmits<{ close: [] }>();
 
 const placeholder = randomSlug();
 const suffix = randomSuffix();
-const projectId = ref(props.projectId);
+const projectKey = ref(props.projectKey);
+const project = computed(() => parseKey(projectKey.value));
+const api = () => apiFor(project.value.server);
+const machines = computed(() => state.machines.filter((m) => m.server === project.value.server));
 const projectOptions = computed(() =>
   state.projects
-    .filter((p) => p.id === props.projectId || p.workspace_id === state.activeWorkspace)
-    .map((p) => ({ value: p.id, label: p.name })),
+    .filter((p) => keyOf(p) === props.projectKey || p.workspace_id === state.activeWorkspace)
+    .map((p) => ({ value: keyOf(p), label: p.name })),
 );
 const agentOptions = computed(() =>
   agents.value.map((a) => ({ value: a.name, label: a.display_name || a.name })),
@@ -85,7 +89,7 @@ const providers = ref<MachineProviderInfo[]>([]);
 const providersError = ref<string | null>(null);
 const groups = computed(() => providerGroups(providers.value));
 const machineOptions = computed(() => [
-  ...machineOptionsFor(state.machines, true),
+  ...machineOptionsFor(machines.value, true),
   ...(providersError.value
     ? [
         {
@@ -110,11 +114,11 @@ const vmNameTouched = ref(false);
 const vmOptions = ref<SettingsDraft>({ values: {}, secrets: {}, cleared: [] });
 const deleteWithTasks = ref(readDeleteWithTasks());
 const takenNames = computed(() => [
-  ...state.machines.map((m) => m.name),
+  ...machines.value.map((m) => m.name),
   ...providers.value.flatMap((p) => p.vms.map((v) => v.name)),
 ]);
 const selectedMachine = computed(
-  () => state.machines.find((m) => m.id === machineId.value) ?? null,
+  () => machines.value.find((m) => m.id === machineId.value) ?? null,
 );
 const agentsUnknown = computed(() =>
   vmAgentsUnknown(selectedMachine.value, providerChoice.value !== null),
@@ -158,14 +162,16 @@ watch(
   },
   { immediate: true },
 );
-api.machineProviders().then(
-  (list) => {
-    if (!closed) providers.value = list;
-  },
-  (e) => {
-    if (!closed) providersError.value = errorMessage(e);
-  },
-);
+api()
+  .machineProviders()
+  .then(
+    (list) => {
+      if (!closed) providers.value = list;
+    },
+    (e) => {
+      if (!closed) providersError.value = errorMessage(e);
+    },
+  );
 watch(newVmInfo, (info) => {
   vmOptions.value = vmOptionsDraft(info?.create_options ?? []);
   vmNameTouched.value = false;
@@ -215,38 +221,40 @@ const canCreate = computed(
 );
 
 async function loadBranches() {
-  const id = projectId.value;
+  const key = projectKey.value;
   loadingBranches.value = true;
   try {
-    const result = await api.projectBranches(id);
-    if (id !== projectId.value) return;
+    const result = await api().projectBranches(project.value.id);
+    if (key !== projectKey.value) return;
     branches.value = result;
     // A refresh keeps the chosen base while it still exists.
     if (![...result.local, ...result.remote].includes(base.value))
       base.value = baseChoice(result).selected;
   } catch (e) {
-    if (id === projectId.value) error.value = errorMessage(e);
+    if (key === projectKey.value) error.value = errorMessage(e);
   } finally {
-    if (id === projectId.value) loadingBranches.value = false;
+    if (key === projectKey.value) loadingBranches.value = false;
   }
 }
 
 function loadProject() {
-  const id = projectId.value;
+  const key = projectKey.value;
   branches.value = null;
   base.value = '';
-  api.taskSources(id).then(
-    (s) => {
-      if (id === projectId.value) sources.value = s;
-    },
-    () => {
-      if (id === projectId.value) sources.value = [];
-    },
-  );
+  api()
+    .taskSources(project.value.id)
+    .then(
+      (s) => {
+        if (key === projectKey.value) sources.value = s;
+      },
+      () => {
+        if (key === projectKey.value) sources.value = [];
+      },
+    );
   loadBranches();
 }
 watch(
-  projectId,
+  projectKey,
   () => {
     error.value = null;
     issue.value = null;
@@ -254,10 +262,7 @@ watch(
     mode.value = 'new';
     checkout.value = '';
     clearPrefill();
-    machineId.value = defaultMachineFor(
-      state.projects.find((p) => p.id === projectId.value),
-      state.machines,
-    );
+    machineId.value = defaultMachineFor(findProject(state, projectKey.value), machines.value);
     loadProject();
   },
   { immediate: true },
@@ -368,9 +373,10 @@ async function submit() {
   const sent = conflict.value ? onConflict.value : null;
   try {
     if (!(await leaveSettings())) return;
-    const created = await api.createTask({
+    const server = project.value.server;
+    const created = await apiFor(server).createTask({
       ...createRequest({
-        projectId: projectId.value,
+        projectId: project.value.id,
         title: title.value,
         placeholder,
         prompt: prompt.value,
@@ -388,11 +394,12 @@ async function submit() {
       activity_token: token.value,
     });
     if (closed) return;
-    addTask(state, created.task);
+    const task = withServer(server, created.task);
+    addTask(state, task);
     state.projectPage = null;
-    state.selectedTaskId = created.task.id;
-    delete state.collapsed[projectId.value];
-    if (created.session) addSession(state, created.session);
+    state.selectedTask = keyOf(task);
+    delete state.collapsed[projectKey.value];
+    if (created.session) addSession(state, withServer(server, created.session));
     if (created.warning) toast(created.warning);
     emit('close');
   } catch (e) {
@@ -413,8 +420,8 @@ async function submit() {
   <Dialog :open="true" width="520px" closable @update:open="(o) => !o && emit('close')">
     <template #title>
       Create Task in
-      <Select v-model="projectId" :options="projectOptions" class="project" aria-label="Project" />
-      <template v-if="state.machines.length || groups.length || providersError">
+      <Select v-model="projectKey" :options="projectOptions" class="project" aria-label="Project" />
+      <template v-if="machines.length || groups.length || providersError">
         on
         <Select
           v-model="machineId"
@@ -456,7 +463,7 @@ async function submit() {
 
       <BasedOnPicker
         v-model:kind="kind"
-        :project-id="projectId"
+        :project-key="projectKey"
         :sources="sources"
         @issue="onIssue"
         @pr="onPr"
@@ -507,6 +514,7 @@ async function submit() {
       <WorktreeConflict
         v-if="conflict"
         v-model="onConflict"
+        :server="project.server"
         :conflict="conflict"
         @deleted="loadBranches"
       />

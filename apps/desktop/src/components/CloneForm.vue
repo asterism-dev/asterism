@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { api, errorMessage } from '../api';
 import { activityFor } from '../activity';
 import { sourceOwnerRepo, targetPath } from '../projects';
+import { entityKey, homeServer } from '../serverKey';
 import { state, toast } from '../store';
 import ActivitySteps from './ActivitySteps.vue';
 import Kbd from './Kbd.vue';
@@ -122,7 +123,7 @@ async function clone() {
           .catch((e) => ({ initialized: false, remote_error: errorMessage(e) }))
       : null;
     if (closed) return;
-    delete state.collapsed[project.id];
+    delete state.collapsed[entityKey(homeServer(), project.id)];
     toast(
       init?.remote_error
         ? `Cloned ${o}/${r}; initialization incomplete: ${init.remote_error}`

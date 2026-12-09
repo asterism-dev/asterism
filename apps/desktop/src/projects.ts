@@ -2,25 +2,30 @@ import type { ForgeStatus, Project, Task, Visibility } from './types';
 
 export const COLLAPSED_KEY = 'asterism.collapsedProjects';
 
-export function loadCollapsed(): Record<number, boolean> {
+// Saved keys are project entityKeys; home ones stay numbers so older saves keep loading.
+export function loadCollapsed(): Record<string, boolean> {
   try {
     const ids: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]');
     return Array.isArray(ids)
-      ? Object.fromEntries(ids.filter((id) => typeof id === 'number').map((id) => [id, true]))
+      ? Object.fromEntries(
+          ids
+            .filter((id) => typeof id === 'number' || typeof id === 'string')
+            .map((id) => [String(id), true]),
+        )
       : {};
   } catch {
     return {};
   }
 }
 
-export function saveCollapsed(collapsed: Record<number, boolean>) {
+export function saveCollapsed(collapsed: Record<string, boolean>) {
   try {
     localStorage.setItem(
       COLLAPSED_KEY,
       JSON.stringify(
         Object.keys(collapsed)
-          .filter((id) => collapsed[Number(id)])
-          .map(Number),
+          .filter((key) => collapsed[key])
+          .map((key) => (/^\d+$/.test(key) ? Number(key) : key)),
       ),
     );
   } catch {
@@ -58,9 +63,11 @@ export function sortTasks(tasks: Task[], mode: SortMode): Task[] {
   );
 }
 
+const inProject = (p: Project, t: Task) => t.server === p.server && t.project_id === p.id;
+
 export function projectActivity(p: Project, tasks: Task[]): number {
   return tasks.reduce(
-    (latest, t) => (t.project_id === p.id ? Math.max(latest, t.last_activity_at) : latest),
+    (latest, t) => (inProject(p, t) ? Math.max(latest, t.last_activity_at) : latest),
     p.created_at,
   );
 }
@@ -75,7 +82,7 @@ export function sortProjects(projects: Project[], tasks: Task[], mode: SortMode)
 /** The project's tasks shown for a search, or null to hide the project; a matching project name keeps all its tasks. */
 export function filterTasks(project: Project, tasks: Task[], query: string): Task[] | null {
   const q = query.trim().toLowerCase();
-  const own = tasks.filter((t) => t.project_id === project.id);
+  const own = tasks.filter((t) => inProject(project, t));
   if (!q || project.name.toLowerCase().includes(q)) return own;
   const hits = own.filter(
     (t) => t.title.toLowerCase().includes(q) || t.branch.toLowerCase().includes(q),

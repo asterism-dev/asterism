@@ -135,3 +135,26 @@ describe('transport', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 });
+
+describe('servers', () => {
+  it('routes by server and rejects an unknown one as disconnected', async () => {
+    const { apiFor, createApi, registerServer, unregisterServer, RpcError } = await import('./api');
+    const calls: string[] = [];
+    registerServer(
+      'b',
+      createApi({
+        call: async <T>(method: string) => (calls.push(method), [] as T),
+        attach: async () => ({ snapshot: '', rows: 1, cols: 1 }),
+        detach: async () => {},
+      }),
+    );
+    await apiFor('b').tasks();
+    expect(calls).toEqual(['task.list']);
+    unregisterServer('b');
+    const failed = await apiFor('b')
+      .tasks()
+      .catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(RpcError);
+    expect((failed as InstanceType<typeof RpcError>).kind).toBe('disconnected');
+  });
+});

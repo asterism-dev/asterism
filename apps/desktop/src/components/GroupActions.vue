@@ -15,14 +15,14 @@ const TOOLS: { pane: ToolPane; label: string }[] = [
 ];
 
 function open(e: MouseEvent) {
-  const taskId = state.selectedTaskId;
-  if (taskId === null) return;
+  const taskKey = state.selectedTask;
+  if (taskKey === null) return;
   const { group, containerApi } = props.params;
   const closedTools = TOOLS.filter((t) => paneState(t.pane) === 'closed').map((t) => ({
     label: t.label,
     action: () => addTool(containerApi, t.pane, { group: group.id }),
   }));
-  newSessionMenu(e, taskId, group.id, closedTools, group.api.location.type === 'floating');
+  newSessionMenu(e, taskKey, group.id, closedTools, group.api.location.type === 'floating');
 }
 </script>
 

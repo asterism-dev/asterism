@@ -34,7 +34,7 @@ const reload = () => window.location.reload();
     </main>
     <NewTaskDialog
       v-if="state.newTaskFor !== null"
-      :project-id="state.newTaskFor"
+      :project-key="state.newTaskFor"
       @close="state.newTaskFor = null"
     />
     <div class="toasts">

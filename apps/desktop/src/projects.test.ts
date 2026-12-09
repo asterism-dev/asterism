@@ -90,6 +90,7 @@ const proj = (id: number, name: string, created_at: number): Project => ({
   default_base: null,
   workspace_id: 1,
   origin_url: null,
+  server: 'home',
 });
 const tsk = (
   id: number,
@@ -110,6 +111,7 @@ const tsk = (
   archived: false,
   created_at,
   last_activity_at,
+  server: 'home',
 });
 
 describe('sorting', () => {

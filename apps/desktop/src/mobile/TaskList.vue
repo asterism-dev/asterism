@@ -4,13 +4,14 @@ import { Plus } from '@lucide/vue';
 import { computed, reactive, ref, watch } from 'vue';
 import StatusIndicator from '../components/StatusIndicator.vue';
 import { groupProjects, loadSortMode } from '../projects';
-import { state, switchWorkspace, taskStatus, waitingSessions } from '../store';
+import { entityKey, homeServer, keyOf } from '../serverKey';
+import { sessionTaskKey, state, switchWorkspace, taskStatus, waitingSessions } from '../store';
 import { colorVar, loadMoreOpen, saveMoreOpen, waitingByWorkspace } from '../workspaces';
 import { go, route } from './useRoute';
 
 const query = ref('');
 const sortMode = loadSortMode();
-const waitingTasks = computed(() => new Set(waitingSessions(state).map((s) => s.task_id)));
+const waitingTasks = computed(() => new Set(waitingSessions(state).map(sessionTaskKey)));
 const grouped = computed(() =>
   groupProjects(state.projects, state.tasks, state.activeWorkspace, query.value, sortMode),
 );
@@ -25,7 +26,10 @@ function toggleMore() {
   if (state.activeWorkspace !== null) openByWorkspace[state.activeWorkspace] = !moreOpen.value;
 }
 watch(openByWorkspace, saveMoreOpen, { deep: true });
-const selected = computed(() => (route.value.name === 'task' ? route.value.taskId : null));
+// Routes carry bare ids: a phone only talks to the server that serves it.
+const selected = computed(() =>
+  route.value.name === 'task' ? entityKey(homeServer(), route.value.taskId) : null,
+);
 </script>
 
 <template>
@@ -53,24 +57,24 @@ const selected = computed(() => (route.value.name === 'task' ? route.value.taskI
       placeholder="Search projects and tasks"
       class="search"
     />
-    <section v-for="g in grouped.active" :key="g.project.id">
+    <section v-for="g in grouped.active" :key="keyOf(g.project)">
       <header>
         <h2>{{ g.project.name }}</h2>
         <Button
           variant="ghost"
           :icon="Plus"
           aria-label="New task"
-          @click="state.newTaskFor = g.project.id"
+          @click="state.newTaskFor = keyOf(g.project)"
         />
       </header>
       <button
         v-for="t in g.tasks"
-        :key="t.id"
+        :key="keyOf(t)"
         class="task"
-        :class="{ selected: t.id === selected, waiting: waitingTasks.has(t.id) }"
+        :class="{ selected: keyOf(t) === selected, waiting: waitingTasks.has(keyOf(t)) }"
         @click="go({ name: 'task', taskId: t.id, tab: 'sessions', sessionId: null })"
       >
-        <span class="status"><StatusIndicator :status="taskStatus(state, t.id)" /></span>
+        <span class="status"><StatusIndicator :status="taskStatus(state, keyOf(t))" /></span>
         <span class="title">{{ t.title }}</span>
       </button>
       <p v-if="!g.tasks.length" class="empty">No tasks</p>
@@ -86,14 +90,14 @@ const selected = computed(() => (route.value.name === 'task' ? route.value.taskI
       {{ grouped.idle.length === 1 ? 'project' : 'projects' }}
     </button>
     <template v-if="moreOpen">
-      <section v-for="g in grouped.idle" :key="g.project.id">
+      <section v-for="g in grouped.idle" :key="keyOf(g.project)">
         <header>
           <h2>{{ g.project.name }}</h2>
           <Button
             variant="ghost"
             :icon="Plus"
             aria-label="New task"
-            @click="state.newTaskFor = g.project.id"
+            @click="state.newTaskFor = keyOf(g.project)"
           />
         </header>
       </section>

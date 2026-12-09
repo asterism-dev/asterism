@@ -2,10 +2,12 @@
 import { Button, StatusDot } from '@asterism-dev/lumen';
 import { ArrowLeft } from '@lucide/vue';
 import { computed } from 'vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
+import { entityKey, keyOf } from '../serverKey';
 import { relativeTime } from '../projects';
 import { leaveSettings } from '../settingsGuard';
 import {
+  findSession,
   historyNotifications,
   notificationTarget,
   selectSession,
@@ -31,8 +33,10 @@ const groups = computed(() =>
 );
 
 function detail(n: NotificationEntry): string {
-  const session = state.sessions.find((s) => s.id === n.session_id);
-  const multiple = n.task_id !== null && taskSessions(state, n.task_id).length > 1;
+  const session =
+    n.session_id === null ? undefined : findSession(state, entityKey(n.server, n.session_id));
+  const multiple =
+    n.task_id !== null && taskSessions(state, entityKey(n.server, n.task_id)).length > 1;
   return [n.project_name, multiple && session ? sessionLabel(session) : null]
     .filter(Boolean)
     .join(' · ');
@@ -42,17 +46,23 @@ function open(n: NotificationEntry) {
   const target = notificationTarget(state, n);
   if (!target) return;
   // Waiting entries are never read; resolving them already set read_at.
-  if (n.read_at === null && n.kind !== 'waiting') api.readNotification(n.id).catch(report);
+  if (n.read_at === null && n.kind !== 'waiting')
+    apiFor(n.server).readNotification(n.id).catch(report);
   leaveSettings()
     .then((left) => {
       if (!left) return;
       if ('session' in target) selectSession(state, target.session);
       else {
         state.projectPage = null;
-        state.selectedTaskId = target.taskId;
+        state.selectedTask = target.taskKey;
       }
     })
     .catch(report);
+}
+
+function readAll() {
+  const servers = new Set(history.value.filter((n) => n.read_at === null).map((n) => n.server));
+  for (const server of servers) apiFor(server).readAllNotifications().catch(report);
 }
 </script>
 
@@ -67,13 +77,7 @@ function open(n: NotificationEntry) {
         @click="state.notificationsOpen = false"
       />
       <span class="name">Notifications</span>
-      <Button
-        v-if="hasUnread"
-        variant="ghost"
-        size="sm"
-        class="link"
-        @click="api.readAllNotifications().catch(report)"
-      >
+      <Button v-if="hasUnread" variant="ghost" size="sm" class="link" @click="readAll">
         Mark all read
       </Button>
     </div>
@@ -82,7 +86,7 @@ function open(n: NotificationEntry) {
       <div class="group muted">{{ g.title }}</div>
       <div
         v-for="n in g.entries"
-        :key="n.id"
+        :key="keyOf(n)"
         class="entry"
         :class="{
           resolved: n.resolved_at !== null,

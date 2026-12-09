@@ -3,9 +3,10 @@ import { Button, Tabs } from '@asterism-dev/lumen';
 import { Archive, ChevronLeft } from '@lucide/vue';
 import { computed } from 'vue';
 import StatusIndicator from '../components/StatusIndicator.vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
+import { entityKey, homeServer } from '../serverKey';
 import { closeSession } from '../sessionActions';
-import { addSession, sessionLabel, state, taskSessions, toast } from '../store';
+import { addSession, findTask, sessionLabel, state, taskSessions, toast } from '../store';
 import { archiveTask } from '../taskActions';
 import type { Session, SessionKind } from '../types';
 import MobileTerminal from './MobileTerminal.vue';
@@ -14,8 +15,10 @@ import { go } from './useRoute';
 
 const props = defineProps<{ taskId: number; tab: DetailTab; sessionId: number | null }>();
 
-const task = computed(() => state.tasks.find((t) => t.id === props.taskId) ?? null);
-const sessions = computed(() => taskSessions(state, props.taskId));
+// Routes carry bare ids: a phone only talks to the server that serves it.
+const taskKey = computed(() => entityKey(homeServer(), props.taskId));
+const task = computed(() => findTask(state, taskKey.value) ?? null);
+const sessions = computed(() => taskSessions(state, taskKey.value));
 const agents = computed(() => state.agents.filter((a) => a.available));
 const terminal = computed<Session | null>(
   () =>
@@ -40,10 +43,11 @@ function selectTab(tab: string) {
 
 // Not sessionActions.startSession: on mobile a new session should open its terminal right away.
 function start(kind: SessionKind) {
-  api
+  const server = homeServer();
+  apiFor(server)
     .startSession(props.taskId, kind)
     .then((s) => {
-      addSession(state, s);
+      addSession(state, { ...s, server });
       show('terminal', s.id);
     })
     .catch((e) => toast(errorMessage(e)));

@@ -25,10 +25,10 @@ const byId = (id: string) => state.workspaces.find((w) => String(w.id) === id);
 
 // Persist continuously so the task open at quit is restored, not only on switch.
 watch(
-  () => state.selectedTaskId,
-  (id) => {
-    if (id === null || state.activeWorkspace === null) return;
-    state.workspaceTasks[state.activeWorkspace] = id;
+  () => state.selectedTask,
+  (key) => {
+    if (key === null || state.activeWorkspace === null) return;
+    state.workspaceTasks[state.activeWorkspace] = key;
     saveWorkspaceTasks(state.workspaceTasks);
   },
 );

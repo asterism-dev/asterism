@@ -14,17 +14,17 @@ beforeEach(() => {
 describe('file tree bar state', () => {
   it('round-trips open state per task', async () => {
     const { isTreeOpen, setTreeOpen } = await import('./fileTreeBar');
-    expect(isTreeOpen(1)).toBe(false);
-    setTreeOpen(1, true);
-    expect(isTreeOpen(1)).toBe(true);
-    expect(isTreeOpen(2)).toBe(false);
+    expect(isTreeOpen('1')).toBe(false);
+    setTreeOpen('1', true);
+    expect(isTreeOpen('1')).toBe(true);
+    expect(isTreeOpen('2')).toBe(false);
     expect(store.get('asterism.fileTree.1')).toBe('1');
   });
 
   it('restores open state from storage', async () => {
     store.set('asterism.fileTree.5', '1');
     const { isTreeOpen } = await import('./fileTreeBar');
-    expect(isTreeOpen(5)).toBe(true);
+    expect(isTreeOpen('5')).toBe(true);
   });
 
   it('clamps and persists the width', async () => {

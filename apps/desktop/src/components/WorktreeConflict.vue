@@ -2,13 +2,14 @@
 import { Button, SegmentedControl, Switch } from '@asterism-dev/lumen';
 import { computed, ref } from 'vue';
 import { TriangleAlert } from '@lucide/vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
+import { entityKey } from '../serverKey';
 import { floatKey, workspaceKey } from '../dock/model';
 import { remove } from '../dock/storage';
 import type { TaskDeleteCheck, WorktreeTask } from '../types';
 import { replaceBlocked, type ConflictChoice, type WorktreeConflict } from '../worktreeConflict';
 
-const props = defineProps<{ conflict: WorktreeConflict }>();
+const props = defineProps<{ server: string; conflict: WorktreeConflict }>();
 const choice = defineModel<ConflictChoice>({ required: true });
 const emit = defineEmits<{ deleted: [] }>();
 
@@ -39,7 +40,7 @@ async function startDelete(task: WorktreeTask) {
   deleteBranch.value = false;
   error.value = null;
   try {
-    check.value = await api.deleteCheck(task.id);
+    check.value = await apiFor(props.server).deleteCheck(task.id);
   } catch (e) {
     error.value = errorMessage(e);
   }
@@ -49,9 +50,9 @@ async function confirmDelete() {
   const task = pending.value;
   if (!task) return;
   try {
-    await api.deleteTask(task.id, deleteBranch.value);
-    remove(workspaceKey(task.id));
-    remove(floatKey(task.id));
+    await apiFor(props.server).deleteTask(task.id, deleteBranch.value);
+    remove(workspaceKey(entityKey(props.server, task.id)));
+    remove(floatKey(entityKey(props.server, task.id)));
     pending.value = null;
     emit('deleted');
   } catch (e) {

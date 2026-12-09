@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { Badge, Button, Checkbox } from '@asterism-dev/lumen';
 import { ref } from 'vue';
-import { api, errorMessage } from '../../api';
+import { apiFor, errorMessage } from '../../api';
 import { formatTime } from '../../review';
 import type { ReviewThread } from '../../types';
 import CommentEditor from './CommentEditor.vue';
 
 const props = defineProps<{
+  server: string;
   taskId: number;
   thread: ReviewThread;
   canPublish: boolean;
@@ -28,14 +29,20 @@ async function act(action: () => Promise<unknown>) {
 }
 
 const toggleResolved = () =>
-  act(() => api.reviewResolve(props.taskId, props.thread.id, !props.thread.resolved));
+  act(() =>
+    apiFor(props.server).reviewResolve(props.taskId, props.thread.id, !props.thread.resolved),
+  );
 const publish = () =>
   act(() =>
-    api.reviewPublish(props.taskId, props.thread.id, props.pendingReview ? 'review' : 'single'),
+    apiFor(props.server).reviewPublish(
+      props.taskId,
+      props.thread.id,
+      props.pendingReview ? 'review' : 'single',
+    ),
   );
 
 async function reply(body: string) {
-  await api.reviewReply(props.taskId, props.thread.id, body);
+  await apiFor(props.server).reviewReply(props.taskId, props.thread.id, body);
   replying.value = false;
 }
 </script>

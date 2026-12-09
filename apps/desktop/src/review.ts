@@ -1,3 +1,4 @@
+import { entityKey } from './serverKey';
 import type {
   CheckRun,
   CommentTarget,
@@ -120,15 +121,18 @@ export function editorButtons(
   ];
 }
 
-export function agentSessions(sessions: Session[], taskId: number): Session[] {
+export function agentSessions(sessions: Session[], taskKey: string): Session[] {
   return sessions.filter(
-    (s) => s.task_id === taskId && s.kind.type === 'agent' && s.status !== 'exited',
+    (s) =>
+      entityKey(s.server, s.task_id) === taskKey &&
+      s.kind.type === 'agent' &&
+      s.status !== 'exited',
   );
 }
 
 /** The session comments go to by default: the newest idle agent, else any live one; null means a new session. */
-export function defaultTarget(sessions: Session[], taskId: number): number | null {
-  const live = agentSessions(sessions, taskId).sort((a, b) => b.id - a.id);
+export function defaultTarget(sessions: Session[], taskKey: string): number | null {
+  const live = agentSessions(sessions, taskKey).sort((a, b) => b.id - a.id);
   return (live.find((s) => s.status === 'idle') ?? live[0])?.id ?? null;
 }
 
@@ -370,4 +374,4 @@ export function timeline(review: ReviewResult): TimelineEntry[] {
 
 export type ReviewTab = 'conversation' | 'commits' | 'checks' | 'files';
 /** The last open tab per task, for this app session. */
-export const lastReviewTab = new Map<number, ReviewTab>();
+export const lastReviewTab = new Map<string, ReviewTab>();

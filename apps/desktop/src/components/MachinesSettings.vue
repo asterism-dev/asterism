@@ -4,6 +4,7 @@ import { ask } from '@tauri-apps/plugin-dialog';
 import { computed, onMounted, ref } from 'vue';
 import { api, errorMessage } from '../api';
 import { forgetConfirmText, updateConfirmText } from '../machines';
+import { homeServer, withServer } from '../serverKey';
 import { state, toast } from '../store';
 import type { Machine } from '../types';
 import MachineCard from './MachineCard.vue';
@@ -24,7 +25,7 @@ const canSubmit = () => !!name.value.trim() && !!destination.value.trim() && !bu
 onMounted(() => {
   api
     .machines()
-    .then((machines) => (state.machines = machines))
+    .then((machines) => (state.machines = machines.map((m) => withServer(homeServer(), m))))
     .catch(report);
 });
 
@@ -80,7 +81,7 @@ async function update(m: Machine) {
 
 async function forget(m: Machine) {
   try {
-    const tasks = await api.machineTasks(m.id);
+    const tasks = (await api.machineTasks(m.id)).map((t) => withServer(m.server, t));
     const message = forgetConfirmText(m.name, tasks);
     if (!(await ask(message, { title: 'Forget machine', kind: 'warning' }))) return;
     await api.forgetMachine(m.id);

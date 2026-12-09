@@ -5,7 +5,8 @@ import { computed, onMounted, ref } from 'vue';
 import { api, errorMessage } from '../api';
 import { canUpdateMachine, machineStatusLine, machineTaskList, providerLabel } from '../machines';
 import { leaveSettings } from '../settingsGuard';
-import { showMenu, state, taskStatus, toast } from '../store';
+import { keyOf } from '../serverKey';
+import { findProject, showMenu, state, taskProjectKey, taskStatus, toast } from '../store';
 import type { IntegrationInfo, Machine, Task } from '../types';
 import MachineDot from './MachineDot.vue';
 
@@ -26,15 +27,16 @@ onMounted(() => {
 });
 const agents = computed(() => status.value.agents ?? []);
 
-const projectName = (t: Task) => state.projects.find((p) => p.id === t.project_id)?.name;
-const taskLine = (t: Task) => [projectName(t), taskStatus(state, t.id)].filter(Boolean).join(' · ');
+const projectName = (t: Task) => findProject(state, taskProjectKey(t))?.name;
+const taskLine = (t: Task) =>
+  [projectName(t), taskStatus(state, keyOf(t))].filter(Boolean).join(' · ');
 
 function openTask(t: Task) {
   leaveSettings()
     .then((left) => {
       if (!left) return;
       state.projectPage = null;
-      state.selectedTaskId = t.id;
+      state.selectedTask = keyOf(t);
     })
     .catch((e) => toast(errorMessage(e)));
 }

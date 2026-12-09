@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { Table, type TableColumn } from '@asterism-dev/lumen';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { api, errorMessage } from '../api';
+import { api, app, errorMessage } from '../api';
+import { entityKey, homeServer } from '../serverKey';
 import { formatBytes, formatCpu } from '../stats';
-import { isConnected, selectSession, sessionLabel, state } from '../store';
+import {
+  findSession,
+  findTask,
+  isConnected,
+  selectSession,
+  sessionLabel,
+  sessionTaskKey,
+  state,
+} from '../store';
 import type { NodeStats, ProcStats, Session } from '../types';
 import StatusIndicator from './StatusIndicator.vue';
 
@@ -33,9 +42,10 @@ let stopped = false;
 const rows = computed<Row[]>(() => {
   if (!stats.value) return [];
   const sessions = stats.value.sessions.flatMap(({ session_id, stats: s }) => {
-    const session = state.sessions.find((x) => x.id === session_id);
+    // Stats come from the home daemon, so their sessions are the home server's.
+    const session = findSession(state, entityKey(homeServer(), session_id));
     if (!session) return [];
-    const task = state.tasks.find((t) => t.id === session.task_id);
+    const task = findTask(state, sessionTaskKey(session));
     return [
       {
         key: `s${session_id}`,
@@ -66,7 +76,7 @@ const total = computed(() =>
 async function poll() {
   if (!document.hidden && isConnected(state.node)) {
     try {
-      appPid ??= await api.appPid();
+      appPid ??= await app.appPid();
       stats.value = await api.nodeStats([appPid]);
       error.value = null;
     } catch (e) {

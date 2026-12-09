@@ -10,13 +10,16 @@ import {
   type ComboboxOption,
   type MenuItem,
 } from '@asterism-dev/lumen';
-import { api, errorMessage, RpcError } from '../api';
+import { apiFor, errorMessage, RpcError } from '../api';
+import { parseKey } from '../serverKey';
 import { issueStateClass, prDisabledReason } from '../taskForm';
 import { searchParams } from '../taskSources';
 import type { IssueDetails, IssueHit, PrHit, PrListState, TaskSourceInfo } from '../types';
 import ProviderIcon from './ProviderIcon.vue';
 
-const props = defineProps<{ projectId: number; sources: TaskSourceInfo[] }>();
+const props = defineProps<{ projectKey: string; sources: TaskSourceInfo[] }>();
+const project = computed(() => parseKey(props.projectKey));
+const api = () => apiFor(project.value.server);
 const kind = defineModel<'issue' | 'pr'>('kind', { required: true });
 const emit = defineEmits<{
   issue: [IssueDetails | null];
@@ -93,8 +96,8 @@ async function search() {
   failure.value = null;
   try {
     if (kind.value === 'pr') {
-      const result = await api.searchPullRequests(
-        props.projectId,
+      const result = await api().searchPullRequests(
+        project.value.id,
         query.value.trim(),
         prState.value,
       );
@@ -104,7 +107,12 @@ async function search() {
       forge.value = result.forge;
     } else if (source.value) {
       const p = searchParams(query.value);
-      const hits = await api.searchIssues(props.projectId, source.value, p.query, p.assigned_to_me);
+      const hits = await api().searchIssues(
+        project.value.id,
+        source.value,
+        p.query,
+        p.assigned_to_me,
+      );
       if (mine === seq) issueHits.value = hits;
     } else {
       issueHits.value = [];
@@ -140,7 +148,7 @@ function clear() {
 }
 
 function fetchIssue(key: string) {
-  return api.getIssue(props.projectId, source.value, key);
+  return api().getIssue(project.value.id, source.value, key);
 }
 
 function onSelect(value: string, details: IssueDetails | undefined) {
@@ -169,7 +177,7 @@ watch(kind, (now, before) => {
   if (now === 'pr') search();
 });
 watch(
-  () => props.projectId,
+  () => props.projectKey,
   () => {
     reset();
     repo.value = null;

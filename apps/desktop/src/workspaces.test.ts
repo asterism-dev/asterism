@@ -17,6 +17,7 @@ const ws_ = (id: number, position: number): Workspace => ({
   repos: '',
   worktrees: '',
   color: '',
+  server: 'home',
 });
 
 describe('resolveWorkspace', () => {
