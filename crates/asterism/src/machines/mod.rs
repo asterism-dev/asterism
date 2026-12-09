@@ -145,11 +145,12 @@ impl Machines {
 
     fn connect(&self, stored: StoredMachine) -> Machine {
         let hibernated = stored.provider.as_ref().is_some_and(|p| p.hibernated);
+        let home = stored.home.clone();
         let mut initial = machine(stored);
         if hibernated {
             initial.status.state = MachineState::Hibernated;
         }
-        let shared = Arc::new(Shared::new(self.settings.clone(), initial));
+        let shared = Arc::new(Shared::new(self.settings.clone(), initial, home));
         shared.publish();
         let task = if hibernated {
             tokio::spawn(std::future::pending())

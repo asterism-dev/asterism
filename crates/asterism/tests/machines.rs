@@ -50,6 +50,7 @@ fn options(fake: &FakeSsh, open_deadline: Duration) -> DaemonOptions {
         machine_health_timeout: Duration::from_secs(2),
         machine_backoff_max: Duration::from_millis(300),
         machine_open_deadline: open_deadline,
+        machine_service: false,
         ..Default::default()
     }
 }
@@ -87,7 +88,10 @@ async fn start(open_deadline: Duration) -> (D, FakeSsh) {
 }
 
 async fn start_with(fake: FakeSsh, options: DaemonOptions) -> (D, FakeSsh) {
-    let home = tempfile::tempdir().unwrap();
+    start_in(tempfile::tempdir().unwrap(), fake, options).await
+}
+
+async fn start_in(home: TempDir, fake: FakeSsh, options: DaemonOptions) -> (D, FakeSsh) {
     let paths = Paths {
         home: home.path().to_path_buf(),
     };
@@ -224,18 +228,23 @@ async fn install_uploads_binaries_once_into_a_home_with_spaces() {
     assert!(fake.home().to_string_lossy().contains(' '));
     let ssh = fake.ssh("vm");
     let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let first = install::ensure_installed(&ssh, &platform, &fake.bins_dir(), DEADLINE)
+    let first = install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
         .await
         .unwrap();
-    let dir = fake.home().join(".asterism-machine/bin").join(&first.key);
+    let dir = fake.home().join(".asterism/bin").join(&first.key);
     assert!(dir.join("asterismd").is_file() && dir.join("asterism").is_file());
+    assert_eq!(
+        std::fs::read_link(fake.home().join(".asterism/bin/current")).unwrap(),
+        PathBuf::from(&first.key)
+    );
     let mtime = std::fs::metadata(dir.join("asterismd"))
         .unwrap()
         .modified()
         .unwrap();
-    let second = install::ensure_installed(&ssh, &platform, &fake.bins_dir(), DEADLINE)
-        .await
-        .unwrap();
+    let second =
+        install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
+            .await
+            .unwrap();
     assert_eq!(first.key, second.key);
     assert_eq!(
         mtime,
@@ -251,7 +260,7 @@ async fn changed_cli_is_uploaded_again() {
     let fake = FakeSsh::new();
     let ssh = fake.ssh("vm");
     let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let first = install::ensure_installed(&ssh, &platform, &fake.bins_dir(), DEADLINE)
+    let first = install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
         .await
         .unwrap();
     let cli = fake.bins_dir().join(host_platform()).join("asterism");
@@ -259,11 +268,12 @@ async fn changed_cli_is_uploaded_again() {
     changed.push(0);
     std::fs::remove_file(&cli).unwrap();
     std::fs::write(&cli, &changed).unwrap();
-    let second = install::ensure_installed(&ssh, &platform, &fake.bins_dir(), DEADLINE)
-        .await
-        .unwrap();
+    let second =
+        install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
+            .await
+            .unwrap();
     assert_ne!(first.key, second.key);
-    let dir = fake.home().join(".asterism-machine/bin").join(&second.key);
+    let dir = fake.home().join(".asterism/bin").join(&second.key);
     assert_eq!(std::fs::read(dir.join("asterism")).unwrap(), changed);
 }
 
@@ -273,7 +283,7 @@ async fn install_fails_without_binaries_for_the_platform() {
     let empty = tempfile::tempdir().unwrap();
     let ssh = fake.ssh("vm");
     let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let err = install::ensure_installed(&ssh, &platform, empty.path(), DEADLINE)
+    let err = install::ensure_installed(&ssh, ".asterism", &platform, empty.path(), DEADLINE)
         .await
         .unwrap_err();
     assert!(matches!(err, InstallError::MissingBinaries(_)));
@@ -295,13 +305,13 @@ async fn interrupted_install_is_uploaded_again() {
     let fake = FakeSsh::new();
     let ssh = fake.ssh("vm");
     let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let first = install::ensure_installed(&ssh, &platform, &fake.bins_dir(), DEADLINE)
+    let first = install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
         .await
         .unwrap();
-    let dir = fake.home().join(".asterism-machine/bin").join(&first.key);
+    let dir = fake.home().join(".asterism/bin").join(&first.key);
     std::fs::remove_file(dir.join("ok")).unwrap();
     std::fs::write(dir.join("asterismd"), b"truncated").unwrap();
-    install::ensure_installed(&ssh, &platform, &fake.bins_dir(), DEADLINE)
+    install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
         .await
         .unwrap();
     assert!(dir.join("ok").is_file());
@@ -328,10 +338,7 @@ async fn added_machine_becomes_ready() {
         machine(&d, m.id).await.status.platform.as_deref(),
         Some(host_platform().as_str())
     );
-    assert!(fake
-        .home()
-        .join(".asterism-machine/asterismd.sock")
-        .exists());
+    assert!(fake.home().join(".asterism/asterismd.sock").exists());
 }
 
 #[tokio::test]
@@ -339,7 +346,7 @@ async fn machine_install_includes_the_cli() {
     let (d, fake) = start_with_fake_ssh().await;
     let m = add_machine(&d, "vm").await;
     assert!(eventually_state(&d, m.id, MachineState::Ready).await);
-    let key = std::fs::read_dir(fake.home().join(".asterism-machine/bin"))
+    let key = std::fs::read_dir(fake.home().join(".asterism/bin"))
         .unwrap()
         .next()
         .unwrap()
@@ -1008,6 +1015,7 @@ fn installed_keys(fake: &FakeSsh) -> Vec<String> {
     let mut keys: Vec<String> = std::fs::read_dir(fake.machine_home().join("bin"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name != "current")
         .collect();
     keys.sort();
     keys
@@ -1310,4 +1318,128 @@ async fn forget_host_key_removes_the_destination_host() {
     std::fs::set_permissions(&keygen, std::fs::Permissions::from_mode(0o755)).unwrap();
     install::forget_host_key(&fake.bin(), &keygen, "ubuntu@10.0.0.7").await;
     assert_eq!(std::fs::read_to_string(log).unwrap().trim(), "-R 10.0.0.7");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_machine_uses_dot_asterism_home() {
+    let (d, fake) = start_with_fake_ssh().await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    let home = fake.home().join(".asterism");
+    assert!(home.join("asterismd.sock").exists());
+    assert!(home.join("state.db").is_file());
+    assert!(!fake.old_machine_home().exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn migrated_machine_keeps_asterism_machine_home() {
+    let fake = FakeSsh::new();
+    let home = tempfile::tempdir().unwrap();
+    let db = Paths {
+        home: home.path().to_path_buf(),
+    }
+    .db();
+    drop(Store::open(&db).unwrap());
+    // Back to the schema before the `home` column, with a machine added then.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    conn.execute_batch(&format!(
+        "ALTER TABLE machines DROP COLUMN home;
+         PRAGMA user_version = {};
+         INSERT INTO machines (name, destination, created_at) VALUES ('vm', 'vm', 0);",
+        version - 1
+    ))
+    .unwrap();
+    drop(conn);
+    let options = options(&fake, DEADLINE);
+    let (d, fake) = start_in(home, fake, options).await;
+    let machines: Vec<Machine> = d.call(method::MACHINE_LIST, Value::Null).await;
+    assert!(eventually_state(&d, machines[0].id, MachineState::Ready).await);
+    assert!(fake.old_machine_home().join("asterismd.sock").exists());
+    assert!(!fake.machine_home().exists());
+}
+
+fn remote_config(fake: &FakeSsh) -> RemoteConfig {
+    let text = std::fs::read_to_string(fake.machine_home().join("config.toml")).unwrap();
+    let mut file: toml::Table = toml::from_str(&text).unwrap();
+    file.remove("remote").unwrap().try_into().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connect_enables_remote_access() {
+    let (d, fake) = start_with_fake_ssh().await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    let config = remote_config(&fake);
+    assert!(config.enabled);
+    assert_eq!(config.bind, "0.0.0.0");
+    assert_eq!(config.port, 7420);
+    let server: HelloResult = machine_client(&fake)
+        .await
+        .call(
+            method::HELLO,
+            HelloParams {
+                proto_version: PROTO_VERSION,
+                client_kind: ClientKind::Cli,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!server.server_id.is_empty());
+    assert_eq!(machine(&d, m.id).await.status.server_id, server.server_id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn user_changed_remote_config_is_kept() {
+    let (d, fake) = start_with_fake_ssh().await;
+    std::fs::create_dir_all(fake.machine_home()).unwrap();
+    std::fs::write(
+        fake.machine_home().join("config.toml"),
+        "[remote]\nenabled = true\nbind = \"127.0.0.1\"\nport = 7555\n",
+    )
+    .unwrap();
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    let config = remote_config(&fake);
+    assert_eq!(config.port, 7555);
+    assert_eq!(config.bind, "127.0.0.1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_machine_role_daemon_with_sessions_is_not_restarted() {
+    let (d, fake) = start_with_fake_ssh().await;
+    let ssh = fake.ssh("vm");
+    let platform = install::probe(&ssh, DEADLINE).await.unwrap();
+    let key = install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
+        .await
+        .unwrap()
+        .key;
+    // Like a daemon the previous `attach` started with the machine role, from the current install dir.
+    let exe = fake.machine_home().join("bin").join(&key).join("asterismd");
+    let mut old = std::process::Command::new(exe)
+        .env_clear()
+        .env("HOME", fake.home())
+        .env("ASTERISM_HOME", fake.machine_home())
+        .env("ASTERISM_ROLE", "machine")
+        .env("ASTERISM_TEST_ROLE", "machine")
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .spawn()
+        .unwrap();
+    let socket = fake.machine_home().join("asterismd.sock");
+    assert!(common::eventually_within(DEADLINE, || socket.exists()).await);
+    let dir = tempfile::tempdir().unwrap();
+    let (client, _, shell) = remote_shell(&fake, &bare_origin(dir.path())).await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_update_available(&d, m.id).await);
+    assert!(old.try_wait().unwrap().is_none());
+    let sessions: Vec<Session> = client
+        .call(method::SESSION_LIST, SessionListParams::default())
+        .await
+        .unwrap();
+    let shell = sessions.iter().find(|s| s.id == shell).unwrap();
+    assert_ne!(shell.status, SessionStatus::Exited);
+    fake.stop_daemon();
+    old.wait().unwrap();
 }

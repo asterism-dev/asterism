@@ -140,6 +140,7 @@ const MIGRATIONS: &[&str] = &[
      DELETE FROM sessions WHERE task_id IN (SELECT id FROM tasks WHERE machine_id IS NOT NULL);
      DELETE FROM tasks WHERE machine_id IS NOT NULL;
      UPDATE projects SET default_machine_id = NULL;",
+    "ALTER TABLE machines ADD COLUMN home TEXT NOT NULL DEFAULT '.asterism-machine';",
 ];
 
 const PROJECT_COLUMNS: &str = "id, name, path, created_at, default_base, workspace_id, origin_url";
@@ -183,6 +184,8 @@ pub struct StoredMachine {
     pub destination: String,
     pub created_at: i64,
     pub provider: Option<StoredProvider>,
+    /// The managed server's data dir, relative to `$HOME` on the machine.
+    pub home: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,8 +197,9 @@ pub struct StoredProvider {
     pub hibernated: bool,
 }
 
+pub const NEW_MACHINE_HOME: &str = ".asterism";
 const MACHINE_COLUMNS: &str =
-    "id, name, destination, created_at, provider, provider_ref, owned, delete_with_tasks, hibernated";
+    "id, name, destination, created_at, provider, provider_ref, owned, delete_with_tasks, hibernated, home";
 const REMOTE_DEVICE_COLUMNS: &str = "id, name, created_at, last_seen_at";
 const NOTIFICATION_COLUMNS: &str =
     "id, kind, created_at, task_id, session_id, task_title, project_name, resolved_at, read_at";
@@ -799,8 +803,8 @@ impl Store {
 
     pub fn add_machine(&self, name: &str, destination: &str) -> rusqlite::Result<StoredMachine> {
         self.conn.execute(
-            "INSERT INTO machines (name, destination, created_at) VALUES (?1, ?2, unixepoch())",
-            params![name, destination],
+            "INSERT INTO machines (name, destination, created_at, home) VALUES (?1, ?2, unixepoch(), ?3)",
+            params![name, destination, NEW_MACHINE_HOME],
         )?;
         self.conn.query_row(
             &format!("SELECT {MACHINE_COLUMNS} FROM machines WHERE id = ?1"),
@@ -816,8 +820,8 @@ impl Store {
         p: &StoredProvider,
     ) -> rusqlite::Result<StoredMachine> {
         self.conn.execute(
-            "INSERT INTO machines (name, destination, created_at, provider, provider_ref, owned, delete_with_tasks, hibernated)
-             VALUES (?1, ?2, unixepoch(), ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO machines (name, destination, created_at, provider, provider_ref, owned, delete_with_tasks, hibernated, home)
+             VALUES (?1, ?2, unixepoch(), ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 name,
                 destination,
@@ -825,7 +829,8 @@ impl Store {
                 p.vm_ref,
                 p.owned,
                 p.delete_with_tasks,
-                p.hibernated
+                p.hibernated,
+                NEW_MACHINE_HOME
             ],
         )?;
         self.conn.query_row(
@@ -1093,6 +1098,7 @@ fn machine_row(row: &Row) -> rusqlite::Result<StoredMachine> {
             }),
             None => None,
         },
+        home: row.get(9)?,
     })
 }
 

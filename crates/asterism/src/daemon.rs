@@ -84,6 +84,8 @@ pub struct DaemonOptions {
     pub machine_open_deadline: Duration,
     pub machine_call_timeout: Duration,
     pub machine_clone_timeout: Duration,
+    /// Installs managed servers as a systemd/launchd service; tests turn it off.
+    pub machine_service: bool,
 }
 
 impl Default for DaemonOptions {
@@ -109,6 +111,7 @@ impl Default for DaemonOptions {
             machine_open_deadline: Duration::from_secs(30),
             machine_call_timeout: Duration::from_secs(30),
             machine_clone_timeout: Duration::from_secs(600),
+            machine_service: true,
         }
     }
 }
@@ -175,6 +178,7 @@ pub struct Daemon {
     next_activity_id: AtomicI64,
     pub(crate) remote: crate::remote::Hub,
     machines: crate::machines::Machines,
+    exe: String,
 }
 
 #[derive(Default)]
@@ -218,6 +222,7 @@ impl Daemon {
                     backoff_max: options.machine_backoff_max,
                     open_deadline: options.machine_open_deadline,
                     call_timeout: options.machine_call_timeout,
+                    service: options.machine_service,
                     events: events.clone(),
                     installs: Mutex::default(),
                 },
@@ -238,6 +243,7 @@ impl Daemon {
                 review_cache: Mutex::new(review::ReviewCache::default()),
                 activities: Mutex::new(VecDeque::new()),
                 next_activity_id: AtomicI64::new(1),
+                exe: running_exe(),
                 remote: crate::remote::Hub::new(),
                 machines,
             }
@@ -410,10 +416,8 @@ impl Daemon {
                 .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned()),
             os: std::env::consts::OS.into(),
             agents: self.agent_infos(),
-            role: Role::Node,
-            exe: std::env::current_exe()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            role: role(),
+            exe: self.exe.clone(),
         })
     }
 
@@ -3485,6 +3489,27 @@ pub fn last_lines(text: &str, n: usize) -> String {
 fn same_path(a: &str, b: &str) -> bool {
     let canonical = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
     a == b || canonical(a) == canonical(b)
+}
+
+/// Resolved at start: a service runs the daemon through `bin/current`, which an update re-points later.
+fn running_exe() -> String {
+    std::env::current_exe()
+        .map(|p| {
+            std::fs::canonicalize(&p)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default()
+}
+
+/// Debug builds can report the old machine role, so tests can run a daemon as built before managed servers.
+fn role() -> Role {
+    #[cfg(debug_assertions)]
+    if std::env::var("ASTERISM_TEST_ROLE").as_deref() == Ok("machine") {
+        return Role::Machine;
+    }
+    Role::Node
 }
 
 /// Debug builds can pretend to be another version, so tests can run an older machine daemon.

@@ -1682,6 +1682,10 @@ pub struct MachineStatus {
     /// The protocol version the link speaks, once connected.
     #[serde(default)]
     pub protocol: Option<u32>,
+    #[serde(default)]
+    pub server_id: String,
+    #[serde(default)]
+    pub service: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

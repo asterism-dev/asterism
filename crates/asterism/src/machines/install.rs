@@ -21,7 +21,8 @@ const SSH_OPTIONS: &[&str] = &[
     "ServerAliveCountMax=2",
 ];
 const BINARIES: [&str; 2] = ["asterismd", "asterism"];
-const INSTALL_DIR: &str = r#"d="$HOME/.asterism-machine/bin/$1""#;
+const INSTALL_DIR: &str = r#"d="$HOME/$1/bin/$2""#;
+const SERVICE_LABEL: &str = "dev.asterism.asterismd";
 
 pub fn default_ssh_bin() -> PathBuf {
     std::env::var_os("ASTERISM_SSH").map_or_else(|| "ssh".into(), PathBuf::from)
@@ -226,6 +227,7 @@ pub async fn probe(ssh: &Ssh, deadline: Duration) -> Result<Platform, InstallErr
 
 pub async fn ensure_installed(
     ssh: &Ssh,
+    home: &str,
     platform: &Platform,
     bins_dir: &Path,
     deadline: Duration,
@@ -239,8 +241,10 @@ pub async fn ensure_installed(
     };
     let key = format!("{:x}", Sha256::digest(hashes.concat()))[..16].to_string();
 
-    let check = format!(r#"{INSTALL_DIR}; test -f "$d/ok" && echo installed || true"#);
-    if run(ssh, &check, &[&key], None, Some(deadline))
+    let check = format!(
+        r#"{INSTALL_DIR}; test -f "$d/ok" && ln -sfn "$2" "$HOME/$1/bin/current" && echo installed || true"#
+    );
+    if run(ssh, &check, &[home, &key], None, Some(deadline))
         .await?
         .trim()
         == "installed"
@@ -249,20 +253,20 @@ pub async fn ensure_installed(
     }
 
     let upload = format!(
-        r#"{INSTALL_DIR}; mkdir -p "$d" && cat > "$d/$2.part" && chmod 755 "$d/$2.part" && mv "$d/$2.part" "$d/$2""#
+        r#"{INSTALL_DIR}; mkdir -p "$d" && cat > "$d/$3.part" && chmod 755 "$d/$3.part" && mv "$d/$3.part" "$d/$3""#
     );
     for name in BINARIES {
         let file = std::fs::File::open(local.join(name))
             .map_err(|e| InstallError::MissingBinaries(e.to_string()))?;
         // A large upload over a slow link legitimately takes long.
-        run(ssh, &upload, &[&key, name], Some(file), None).await?;
+        run(ssh, &upload, &[home, &key, name], Some(file), None).await?;
     }
 
     let files = BINARIES.map(|name| format!(r#""$d/{name}""#)).join(" ");
     let verify = format!(
         r#"{INSTALL_DIR}; if command -v sha256sum >/dev/null 2>&1; then sha256sum {files}; else shasum -a 256 {files}; fi"#
     );
-    let sums = run(ssh, &verify, &[&key], None, Some(deadline)).await?;
+    let sums = run(ssh, &verify, &[home, &key], None, Some(deadline)).await?;
     let remote: Vec<&str> = sums
         .lines()
         .filter_map(|l| l.split_whitespace().next())
@@ -271,7 +275,7 @@ pub async fn ensure_installed(
         run(
             ssh,
             &format!(r#"{INSTALL_DIR}; rm -rf "$d""#),
-            &[&key],
+            &[home, &key],
             None,
             Some(deadline),
         )
@@ -281,8 +285,8 @@ pub async fn ensure_installed(
     // Written only after verification, so an interrupted upload never counts as installed.
     run(
         ssh,
-        &format!(r#"{INSTALL_DIR}; touch "$d/ok""#),
-        &[&key],
+        &format!(r#"{INSTALL_DIR}; touch "$d/ok" && ln -sfn "$2" "$HOME/$1/bin/current""#),
+        &[home, &key],
         None,
         Some(deadline),
     )
@@ -293,13 +297,106 @@ pub async fn ensure_installed(
 /// Removes every install under `bin/` except `key`; only safe once no daemon or session runs from them.
 pub async fn remove_other_installs(
     ssh: &Ssh,
+    home: &str,
     key: &str,
     deadline: Duration,
 ) -> Result<(), InstallError> {
-    let script = r#"cd "$HOME/.asterism-machine/bin" && for d in *; do [ "$d" = "$1" ] || rm -rf "./$d"; done"#;
-    run(ssh, script, &[key], None, Some(deadline))
+    let script = r#"cd "$HOME/$1/bin" && for d in *; do [ "$d" = "$2" ] || [ "$d" = current ] || rm -rf "./$d"; done"#;
+    run(ssh, script, &[home, key], None, Some(deadline))
         .await
         .map(drop)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceKind {
+    Systemd,
+    Launchd,
+    None,
+}
+
+impl ServiceKind {
+    pub fn name(self) -> Option<String> {
+        match self {
+            ServiceKind::Systemd => Some("systemd".into()),
+            ServiceKind::Launchd => Some("launchd".into()),
+            ServiceKind::None => None,
+        }
+    }
+}
+
+fn systemd_unit(home: &str) -> String {
+    format!(
+        "[Unit]\nDescription=Asterism server\n\n[Service]\nEnvironment=ASTERISM_HOME=%h/{home}\nExecStart=%h/{home}/bin/current/asterismd\nRestart=always\n\n[Install]\nWantedBy=default.target\n"
+    )
+}
+
+/// `$HOME` is expanded on the machine, by the unquoted heredoc that writes the plist.
+fn launchd_plist(home: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>Label</key><string>{SERVICE_LABEL}</string>
+<key>ProgramArguments</key><array><string>$HOME/{home}/bin/current/asterismd</string></array>
+<key>EnvironmentVariables</key><dict><key>ASTERISM_HOME</key><string>$HOME/{home}</string></dict>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+</dict>
+</plist>"#
+    )
+}
+
+/// Runs the server in `home` as a user service so it survives reboots; the note says why it may still stop.
+pub async fn install_service(
+    ssh: &Ssh,
+    home: &str,
+    deadline: Duration,
+) -> Result<(ServiceKind, Option<String>), InstallError> {
+    let unit = systemd_unit(home);
+    let plist = launchd_plist(home);
+    // Started only while no daemon listens (a second one would crash-loop on the lock); waits so `attach` cannot race it.
+    let script = format!(
+        r#"h="$HOME/$1"
+wait_socket() {{ i=0; while [ ! -S "$h/asterismd.sock" ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done; }}
+if [ "$(uname -s)" = Darwin ]; then
+  p="$HOME/Library/LaunchAgents/{SERVICE_LABEL}.plist"
+  mkdir -p "$HOME/Library/LaunchAgents"
+  cat > "$p" <<EOF
+{plist}
+EOF
+  u=$(id -u)
+  if ! launchctl print "gui/$u/{SERVICE_LABEL}" >/dev/null 2>&1 && ! launchctl print "user/$u/{SERVICE_LABEL}" >/dev/null 2>&1 && [ ! -S "$h/asterismd.sock" ]; then
+    launchctl bootstrap "gui/$u" "$p" 2>/dev/null || launchctl bootstrap "user/$u" "$p" || exit 1
+    wait_socket
+  fi
+  echo launchd
+elif systemctl --user show-environment >/dev/null 2>&1; then
+  mkdir -p "$HOME/.config/systemd/user"
+  cat > "$HOME/.config/systemd/user/asterismd.service" <<'EOF'
+{unit}EOF
+  systemctl --user daemon-reload && systemctl --user enable asterismd 2>/dev/null || exit 1
+  case "$(systemctl --user is-active asterismd)" in
+    active|activating|reloading) wait_socket ;;
+    *) [ -S "$h/asterismd.sock" ] || {{ systemctl --user start asterismd || exit 1; wait_socket; }} ;;
+  esac
+  echo systemd
+  [ "$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null)" = yes ] || loginctl enable-linger "$USER" >/dev/null 2>&1 || echo nolinger
+else
+  echo none
+fi"#
+    );
+    let out = run(ssh, &script, &[home], None, Some(deadline)).await?;
+    let mut lines = out.lines().map(str::trim);
+    let kind = match lines.next() {
+        Some("systemd") => ServiceKind::Systemd,
+        Some("launchd") => ServiceKind::Launchd,
+        _ => ServiceKind::None,
+    };
+    let note = lines.any(|l| l == "nolinger").then(|| {
+        "lingering is off: the server stops when your last session on the machine ends".to_string()
+    });
+    Ok((kind, note))
 }
 
 /// Hashes are cached per directory and recomputed only when a binary's size or mtime changes, e.g. after a dev rebuild.
@@ -378,7 +475,35 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{bins_dir_for, quote};
+    use super::{bins_dir_for, launchd_plist, quote, systemd_unit};
+
+    #[test]
+    fn systemd_unit_runs_current_with_home() {
+        let unit = systemd_unit(".asterism");
+        assert!(
+            unit.contains("ExecStart=%h/.asterism/bin/current/asterismd"),
+            "{unit}"
+        );
+        assert!(
+            unit.contains("Environment=ASTERISM_HOME=%h/.asterism"),
+            "{unit}"
+        );
+        assert!(unit.contains("Restart=always"), "{unit}");
+    }
+
+    #[test]
+    fn launchd_plist_keeps_alive() {
+        let plist = launchd_plist(".asterism");
+        assert!(plist.contains("<key>KeepAlive</key><true/>"), "{plist}");
+        assert!(
+            plist.contains("<key>ASTERISM_HOME</key><string>$HOME/.asterism</string>"),
+            "{plist}"
+        );
+        assert!(
+            plist.contains("<string>$HOME/.asterism/bin/current/asterismd</string>"),
+            "{plist}"
+        );
+    }
 
     #[test]
     fn default_bins_dir_finds_bundle_layout() {

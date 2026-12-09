@@ -122,6 +122,11 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
     }
 
     pub fn machine_home(&self) -> PathBuf {
+        self.home.join(".asterism")
+    }
+
+    /// Where machines added before managed servers keep their data.
+    pub fn old_machine_home(&self) -> PathBuf {
         self.home.join(".asterism-machine")
     }
 
@@ -140,7 +145,7 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
     }
 
     fn signal_link(&self, signal: &str) {
-        let pattern = format!("{}/bin/.*/asterism attach", self.machine_home().display());
+        let pattern = format!("{}/[^/]*/bin/.*/asterism attach", self.home.display());
         std::process::Command::new("pkill")
             .args([signal, "-f", &pattern])
             .status()
@@ -149,11 +154,15 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
 
     /// Sends `shutdown` to the machine daemon, if one is listening.
     pub fn stop_daemon(&self) {
-        let socket = self.machine_home().join("asterismd.sock");
-        if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) {
-            let _ = stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\"}\n");
-            let _ = stream.read(&mut [0; 512]);
-        }
+        stop_daemon_in(&self.machine_home());
+    }
+}
+
+fn stop_daemon_in(home: &Path) {
+    let socket = home.join("asterismd.sock");
+    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) {
+        let _ = stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\"}\n");
+        let _ = stream.read(&mut [0; 512]);
     }
 }
 
@@ -161,6 +170,7 @@ impl Drop for FakeSsh {
     fn drop(&mut self) {
         // The machine daemon runs detached and would outlive the test.
         self.stop_daemon();
+        stop_daemon_in(&self.old_machine_home());
     }
 }
 

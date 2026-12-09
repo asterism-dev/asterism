@@ -257,6 +257,7 @@ async fn hibernated_machine_survives_restart_without_connecting() {
         paths,
         DaemonOptions {
             ssh_bin: fake.bin(),
+            machine_service: false,
             ..Default::default()
         },
     )
@@ -398,6 +399,7 @@ fn provisioning_options(home: &Path, fake: &common::FakeSsh) -> DaemonOptions {
         integrations: integrations(vec![Arc::new(provisioning_vmfake(home))]),
         ssh_bin: fake.bin(),
         machine_bins_dir: Some(fake.bins_dir()),
+        machine_service: false,
         machine_health_interval: Duration::from_millis(200),
         machine_health_timeout: Duration::from_secs(2),
         machine_backoff_max: Duration::from_millis(300),

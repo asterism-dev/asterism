@@ -9,8 +9,8 @@ use std::time::Duration;
 use asterism_proto::client::{Client, ClientError};
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{
-    method, ClientKind, Event, HelloParams, HelloResult, Machine, MachineState, Session,
-    SessionListParams, SessionStatus,
+    method, ClientKind, Event, HelloParams, HelloResult, Machine, MachineState, RemoteConfig,
+    RemoteConfigSetParams, RemoteStatus, Role, Session, SessionListParams, SessionStatus,
 };
 use asterism_proto::{PROTO_VERSION, PROTO_VERSION_PREVIOUS};
 use serde::de::DeserializeOwned;
@@ -24,8 +24,9 @@ use tokio::task::JoinHandle;
 use super::install::{self, InstallError, Ssh};
 use crate::error::Error;
 use crate::lock;
+use crate::store::NEW_MACHINE_HOME;
 
-const ATTACH: &str = r#"ASTERISM_HOME="$HOME/.asterism-machine" ASTERISM_ROLE=machine exec "$HOME/.asterism-machine/bin/$1/asterism" attach"#;
+const ATTACH: &str = r#"ASTERISM_HOME="$HOME/$1" exec "$HOME/$1/bin/$2/asterism" attach"#;
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const STDERR_GRACE: Duration = Duration::from_secs(1);
 const AUTH_ERRORS: &[&str] = &[
@@ -44,6 +45,7 @@ pub(crate) struct Settings {
     pub backoff_max: Duration,
     pub open_deadline: Duration,
     pub call_timeout: Duration,
+    pub service: bool,
     pub events: broadcast::Sender<Event>,
     /// Per destination, so `machine.test` never uploads over a running install.
     pub installs: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -101,15 +103,17 @@ impl State {
 /// What the registry and the connection task share for one machine.
 pub(crate) struct Shared {
     pub(super) settings: Arc<Settings>,
+    home: String,
     state: Mutex<State>,
     retry: Notify,
     update_requested: Notify,
 }
 
 impl Shared {
-    pub fn new(settings: Arc<Settings>, machine: Machine) -> Self {
+    pub fn new(settings: Arc<Settings>, machine: Machine, home: String) -> Self {
         Self {
             settings,
+            home,
             state: Mutex::new(State {
                 machine,
                 client: None,
@@ -290,7 +294,7 @@ pub(crate) async fn call_without_hello<P: Serialize, T: DeserializeOwned>(
 ) -> Option<T> {
     let settings = &shared.settings;
     let key = lock(&shared.state).installed_key.clone()?;
-    let link = Link::spawn(settings, &shared.machine().destination, &key).ok()?;
+    let link = Link::spawn(settings, &shared.machine().destination, &shared.home, &key).ok()?;
     let result = tokio::time::timeout(
         settings.health_timeout,
         link.client.call(method_name, params),
@@ -302,7 +306,12 @@ pub(crate) async fn call_without_hello<P: Serialize, T: DeserializeOwned>(
 async fn stop_blocked(shared: &Shared) -> Result<(), Failure> {
     let key = install_current(shared).await?;
     // The daemon serves `shutdown` without a successful `hello`, so even an incompatible one stops.
-    let link = Link::spawn(&shared.settings, &shared.machine().destination, &key)?;
+    let link = Link::spawn(
+        &shared.settings,
+        &shared.machine().destination,
+        &shared.home,
+        &key,
+    )?;
     link.shutdown(&shared.settings).await;
     lock(&shared.state).cleanup_pending = true;
     Ok(())
@@ -315,13 +324,14 @@ async fn install_current(shared: &Shared) -> Result<String, Failure> {
     let platform = install::probe(&ssh, settings.open_deadline)
         .await
         .map_err(install_failure)?;
-    ensure_installed(settings, &ssh, &destination, &platform).await
+    ensure_installed(settings, &ssh, &destination, &shared.home, &platform).await
 }
 
 /// Runs until the connection is lost; resets `backoff` once the machine daemon answers.
 async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
     shared.set(MachineState::Connecting, None);
     let settings = &shared.settings;
+    let home = shared.home.as_str();
     let destination = shared.machine().destination;
     let ssh = Ssh::new(settings.ssh_bin.clone(), destination.clone());
     let platform = match install::probe(&ssh, settings.open_deadline).await {
@@ -329,19 +339,30 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
         Err(e) => return install_failure(e),
     };
     shared.update(|state| state.machine.status.platform = Some(platform.to_string()));
-    let mut key = match ensure_installed(settings, &ssh, &destination, &platform).await {
+    let mut key = match ensure_installed(settings, &ssh, &destination, home, &platform).await {
         Ok(key) => key,
         Err(failure) => return failure,
     };
     let mut upgraded = false;
     loop {
         lock(&shared.state).installed_key = Some(key.clone());
-        let (link, hello) = match Link::open(settings, &destination, &key).await {
+        let mut notes = Vec::new();
+        if settings.service {
+            match install::install_service(&ssh, home, settings.open_deadline).await {
+                Ok((kind, note)) => {
+                    shared.update(|state| state.machine.status.service = kind.name());
+                    notes.extend(note);
+                }
+                // The daemon still runs on demand through `attach`.
+                Err(e) => notes.push(format!("installing the service failed: {e}")),
+            }
+        }
+        let (link, hello) = match Link::open(settings, &destination, home, &key).await {
             Ok(opened) => opened,
             Err(failure) => return failure,
         };
         let mut update_available = link.protocol != PROTO_VERSION;
-        if !runs_from(&hello.exe, &key) {
+        if hello.role == Role::Machine || !runs_from(&hello.exe, &key) {
             let sessions = tokio::time::timeout(
                 settings.health_timeout,
                 link.client.call::<_, Vec<Session>>(
@@ -367,15 +388,21 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
         if (upgraded || cleanup_pending) && runs_from(&hello.exe, &key) {
             lock(&shared.state).cleanup_pending = false;
             // Best effort: a leftover install only costs disk space until the next restart.
-            let _ = install::remove_other_installs(&ssh, &key, settings.open_deadline).await;
+            let _ = install::remove_other_installs(&ssh, home, &key, settings.open_deadline).await;
+        }
+        if !update_available {
+            if let Err(e) = enable_remote_access(settings, &link.client).await {
+                notes.push(format!("enabling remote access failed: {e}"));
+            }
         }
         *backoff = INITIAL_BACKOFF.min(settings.backoff_max);
         let client = link.client.clone();
         shared.update(|state| {
             state.machine.status.state = MachineState::Ready;
-            state.machine.status.error = None;
+            state.machine.status.error = (!notes.is_empty()).then(|| notes.join("; "));
             state.machine.status.update_available = update_available;
             state.machine.status.agents = hello.agents;
+            state.machine.status.server_id = hello.server_id;
             state.machine.status.protocol = Some(link.protocol);
             state.client = Some(client.clone());
             state.finish_update(if update_available {
@@ -408,15 +435,39 @@ pub(crate) async fn test(settings: &Settings, destination: &str) -> Result<Strin
     let platform = install::probe(&ssh, settings.open_deadline)
         .await
         .map_err(install_failure)?;
-    let key = ensure_installed(settings, &ssh, destination, &platform).await?;
-    Link::open(settings, destination, &key).await?;
+    let key = ensure_installed(settings, &ssh, destination, NEW_MACHINE_HOME, &platform).await?;
+    Link::open(settings, destination, NEW_MACHINE_HOME, &key).await?;
     Ok(platform.to_string())
+}
+
+/// Opens the managed server to direct clients, unless its remote access was configured there.
+async fn enable_remote_access(settings: &Settings, client: &Client) -> Result<(), String> {
+    let enable = async {
+        let status: RemoteStatus = client.call(method::REMOTE_STATUS, Value::Null).await?;
+        if status.config == RemoteConfig::default() {
+            let config = RemoteConfig {
+                enabled: true,
+                bind: "0.0.0.0".into(),
+                port: 7420,
+                ..RemoteConfig::default()
+            };
+            client
+                .call::<_, Value>(method::REMOTE_CONFIG_SET, RemoteConfigSetParams { config })
+                .await?;
+        }
+        Ok::<_, ClientError>(())
+    };
+    match tokio::time::timeout(settings.health_timeout, enable).await {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(_) => Err("the machine daemon did not answer".into()),
+    }
 }
 
 async fn ensure_installed(
     settings: &Settings,
     ssh: &Ssh,
     destination: &str,
+    home: &str,
     platform: &install::Platform,
 ) -> Result<String, Failure> {
     let Some(bins_dir) = &settings.bins_dir else {
@@ -429,7 +480,7 @@ async fn ensure_installed(
         .or_default()
         .clone();
     let _installing = guard.lock().await;
-    install::ensure_installed(ssh, platform, bins_dir, settings.open_deadline)
+    install::ensure_installed(ssh, home, platform, bins_dir, settings.open_deadline)
         .await
         .map(|installed| installed.key)
         .map_err(install_failure)
@@ -450,9 +501,14 @@ struct Link {
 }
 
 impl Link {
-    fn spawn(settings: &Settings, destination: &str, key: &str) -> Result<Self, Failure> {
+    fn spawn(
+        settings: &Settings,
+        destination: &str,
+        home: &str,
+        key: &str,
+    ) -> Result<Self, Failure> {
         let mut child = Ssh::new(settings.ssh_bin.clone(), destination.to_string())
-            .command(ATTACH, &[key])
+            .command(ATTACH, &[home, key])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -474,9 +530,10 @@ impl Link {
     async fn open(
         settings: &Settings,
         destination: &str,
+        home: &str,
         key: &str,
     ) -> Result<(Self, HelloResult), Failure> {
-        let mut link = Self::spawn(settings, destination, key)?;
+        let mut link = Self::spawn(settings, destination, home, key)?;
         let opened = tokio::time::timeout(settings.open_deadline, async {
             match hello(&link.client, PROTO_VERSION).await {
                 Err(ClientError::Rpc(e)) if e.kind() == ErrorKind::IncompatibleVersion => {
