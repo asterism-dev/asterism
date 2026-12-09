@@ -458,7 +458,7 @@ fn task_new_rejects_agent_with_no_agent() {
 }
 
 #[test]
-fn machine_add_list_and_remove_needs_the_machine() {
+fn machine_add_list_remove_and_forget() {
     let node = Node::new();
     // The first call autostarts the daemon, which keeps this ssh so the machine stays unreachable.
     let out = node
@@ -477,4 +477,7 @@ fn machine_add_list_and_remove_needs_the_machine() {
     let offline = node.cmd(&["machine", "remove", "vm"]);
     assert!(!offline.status.success());
     assert_eq!(node.json(&["machine", "list"])[0]["name"], "vm");
+
+    assert!(node.cmd(&["machine", "forget", "vm"]).status.success());
+    assert_eq!(node.json(&["machine", "list"]), serde_json::json!([]));
 }

@@ -156,6 +156,10 @@ enum MachineCmd {
     Remove {
         machine: String,
     },
+    /// Remove a machine without contacting it, e.g. one that is gone for good.
+    Forget {
+        machine: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -551,6 +555,16 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
             let machine_id = resolve_machine(&client, &machine).await?;
             client
                 .call::<_, ()>(method::MACHINE_REMOVE, MachineIdParams { machine_id })
+                .await?;
+            print_ok(json);
+        }
+        Cmd::Machine(MachineCmd::Forget { machine }) => {
+            let machine_id = resolve_machine(&client, &machine).await?;
+            client
+                .call::<_, MachineForgetResult>(
+                    method::MACHINE_FORGET,
+                    MachineIdParams { machine_id },
+                )
                 .await?;
             print_ok(json);
         }

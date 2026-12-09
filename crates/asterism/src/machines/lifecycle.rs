@@ -22,10 +22,11 @@ impl Machines {
     pub async fn hibernate_if_idle(&self, id: i64) -> Result<()> {
         let lifecycle = self.lifecycle(id);
         let _held = lifecycle.lock().await;
-        self.hibernate_locked(id).await
+        self.hibernate_locked(id, true).await
     }
 
-    async fn hibernate_locked(&self, id: i64) -> Result<()> {
+    /// With `recount`, an active task on the managed server keeps the VM running.
+    async fn hibernate_locked(&self, id: i64, recount: bool) -> Result<()> {
         let daemon = self.daemon()?;
         let (stored, p) = {
             let store = daemon.store();
@@ -37,7 +38,7 @@ impl Machines {
             };
             (stored, p)
         };
-        if !self.managed_tasks(id, false).await?.is_empty() {
+        if recount && !self.managed_tasks(id, false).await?.is_empty() {
             return Ok(());
         }
         let _: Value = daemon
@@ -118,12 +119,10 @@ impl Machines {
         let lifecycle = self.lifecycle(id);
         let _held = lifecycle.lock().await;
         let daemon = self.daemon()?;
-        if !self
-            .managed_tasks(id, true)
-            .await
-            .is_ok_and(|tasks| tasks.is_empty())
-        {
-            return self.hibernate_locked(id).await;
+        match self.managed_tasks(id, true).await {
+            Ok(tasks) if tasks.is_empty() => {}
+            Ok(_) => return self.hibernate_locked(id, true).await,
+            Err(_) => return self.hibernate_locked(id, false).await,
         }
         let stored = daemon
             .store()
@@ -137,7 +136,7 @@ impl Machines {
         })?;
         if let Err(e) = daemon.delete_vm(&p.provider, &p.vm_ref).await {
             // Not left running: the caller only warns, and no task will hibernate it later.
-            if let Err(h) = self.hibernate_locked(id).await {
+            if let Err(h) = self.hibernate_locked(id, false).await {
                 eprintln!("asterismd: machine {id}: hibernating after a failed delete failed: {h}");
             }
             return Err(e);

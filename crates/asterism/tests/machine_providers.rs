@@ -749,6 +749,38 @@ async fn vm_without_tasks_is_deleted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn unreachable_vm_is_hibernated_not_deleted() {
+    let p = provisioning().await;
+    let id = p.provision(new_vm(json!({}))).await.unwrap();
+    p.fake
+        .fail_with("ssh: connect to host vm port 22: Connection refused", 255);
+    p.fake.drop_link();
+    assert!(
+        common::eventually_within(Duration::from_secs(10), || p.machine().status.state
+            == MachineState::Offline)
+        .await
+    );
+
+    p.d.machines().delete_vm(id).await.unwrap();
+
+    assert_eq!(p.count("machine_provider.delete"), 0);
+    assert_eq!(p.count("machine_provider.hibernate"), 1);
+    assert_eq!(p.machine().status.state, MachineState::Hibernated);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_hibernated_vm_does_not_wake_it() {
+    let p = provisioning().await;
+    let id = p.hibernated().await;
+
+    p.d.machines().remove(id).await.unwrap();
+
+    assert_eq!(p.count("machine_provider.resume"), 0);
+    assert!(p.d.machines().list().unwrap().is_empty());
+    assert!(p.store().machine(id).unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn failed_vm_delete_hibernates_it() {
     let p = provisioning_with(|_, f| f.fail = "machine_provider.delete".into()).await;
     let id = p.provision(new_vm(json!({}))).await.unwrap();
