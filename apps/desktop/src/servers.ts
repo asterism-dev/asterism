@@ -1,4 +1,4 @@
-import { reactive } from 'vue';
+import { reactive, watch } from 'vue';
 import { deleteFailures } from './activity';
 import {
   apiFor,
@@ -324,6 +324,27 @@ export function wakeServers(): void {
 export function serverOnline(id: string): boolean {
   const status = servers[id]?.status;
   return !!status && status.state !== 'revoked' && isConnected(status);
+}
+
+/** Resolves once `id` is connected, e.g. right after pairing or waking it. */
+export function whenOnline(id: string, timeoutMs = 30_000): Promise<void> {
+  if (serverOnline(id)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      stop();
+      reject(new Error(`${servers[id]?.entry.name || id} did not come online`));
+    }, timeoutMs);
+    const stop = watch(
+      () => serverOnline(id),
+      (online) => {
+        if (!online) return;
+        clearTimeout(timer);
+        stop();
+        resolve();
+      },
+      { flush: 'sync' },
+    );
+  });
 }
 
 export function serverStatusLabel({ entry, status }: ServerConn): string {

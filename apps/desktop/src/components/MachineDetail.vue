@@ -22,7 +22,6 @@ onMounted(() => {
     () => {},
   );
 });
-const agents = computed(() => status.value.agents ?? []);
 
 function menu(e: MouseEvent) {
   showMenu(e, [
@@ -61,6 +60,7 @@ function menu(e: MouseEvent) {
         >
       </div>
       <p v-if="status.error" class="error">{{ status.error }}</p>
+      <p v-if="status.server_id" class="muted">Server {{ status.server_id }}</p>
       <div v-if="machine.provider" class="line">
         <span class="grow muted"
           >Provider: {{ providerLabel(integrations, machine.provider.provider) }}</span
@@ -89,16 +89,7 @@ function menu(e: MouseEvent) {
         <span v-else-if="status.state === 'ready'">✓ Up to date</span>
         <span v-else class="muted">Known once connected</span>
       </div>
-    </section>
-    <section class="card">
-      <h4>Agents</h4>
-      <div v-if="agents.length" class="line agents">
-        <span v-for="a in agents" :key="a.name">
-          {{ a.display_name || a.name }} <template v-if="a.available">✓</template>
-          <span v-else class="muted">– not installed</span>
-        </span>
-      </div>
-      <span v-else class="muted">Shown once connected</span>
+      <p v-if="status.service" class="muted">Runs as a {{ status.service }} service</p>
     </section>
   </div>
 </template>
@@ -147,9 +138,6 @@ h3 {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.agents {
-  gap: 16px;
 }
 .grow {
   flex: 1;

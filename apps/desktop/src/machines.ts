@@ -62,13 +62,16 @@ export function forgetConfirmText(name: string): string {
 }
 
 export function machineSummary(m: Machine): string {
-  return (m.status.agents ?? [])
-    .filter((a) => a.available)
-    .map((a) => a.display_name || a.name)
+  const { service, server_id } = m.status;
+  return [service && `${service} service`, server_id && `server ${server_id}`]
+    .filter(Boolean)
     .join(' · ');
 }
 
-export function providerGroups(infos: MachineProviderInfo[]) {
+/** `machines` are the managing server's; a VM one of them already runs on is left out. */
+export function providerGroups(infos: MachineProviderInfo[], machines: Machine[]) {
+  const managed = (provider: string, ref: string) =>
+    machines.some((m) => m.provider?.provider === provider && m.provider.ref === ref);
   return infos
     .filter((info) => info.available)
     .map((info) => ({
@@ -76,10 +79,12 @@ export function providerGroups(infos: MachineProviderInfo[]) {
       label: info.display_name,
       error: info.error,
       options: [
-        ...info.vms.map((vm) => ({
-          value: `provider:${info.provider}:vm:${vm.ref}`,
-          label: vm.state === 'hibernated' ? `${vm.name} (hibernated)` : vm.name,
-        })),
+        ...info.vms
+          .filter((vm) => !managed(info.provider, vm.ref))
+          .map((vm) => ({
+            value: `provider:${info.provider}:vm:${vm.ref}`,
+            label: vm.state === 'hibernated' ? `${vm.name} (hibernated)` : vm.name,
+          })),
         { value: `provider:${info.provider}:new`, label: '+ New VM…' },
       ],
     }));

@@ -1706,6 +1706,8 @@ pub struct Machine {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MachineProvider {
     pub provider: String,
+    #[serde(rename = "ref", default)]
+    pub vm_ref: String,
     pub owned: bool,
     pub delete_with_tasks: bool,
 }

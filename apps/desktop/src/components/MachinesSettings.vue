@@ -2,7 +2,7 @@
 import { Button, Dialog, TextInput } from '@asterism-dev/lumen';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { computed, onMounted, ref } from 'vue';
-import { api, errorMessage } from '../api';
+import { api, errorMessage, RpcError } from '../api';
 import { forgetConfirmText, updateConfirmText } from '../machines';
 import { homeServer, withServer } from '../serverKey';
 import { state, toast } from '../store';
@@ -59,9 +59,17 @@ async function add() {
 }
 
 async function remove(m: Machine) {
-  const message = `Remove ${m.name}? Asterism disconnects from it.`;
+  const message = `Remove ${m.name}? Every client paired through this server loses access to it. On an SSH host, its Asterism service keeps running.`;
   if (!(await ask(message, { title: 'Remove machine', kind: 'warning' }))) return;
-  api.removeMachine(m.id).catch(report);
+  try {
+    await api.removeMachine(m.id);
+  } catch (e) {
+    // Remove asks the machine's server about active tasks; Forget does not need it.
+    if (!(e instanceof RpcError && e.kind === 'machine_offline')) return report(e);
+    const offer = `${errorMessage(e)}\n\n${forgetConfirmText(m.name)}`;
+    if (await ask(offer, { title: 'Forget machine', kind: 'warning' }))
+      await api.forgetMachine(m.id).catch(report);
+  }
 }
 
 async function update(m: Machine) {
@@ -107,7 +115,8 @@ async function forget(m: Machine) {
         <Button variant="accent" @click="adding = true">Add machine</Button>
       </header>
       <p class="hint">
-        Remote machines Asterism reaches over SSH. Key-based login must work without a prompt.
+        Machines this server manages over SSH. Each runs its own Asterism server, which your clients
+        pair with automatically. Key-based login must work without a prompt.
       </p>
       <MachineCard
         v-for="m in state.machines"

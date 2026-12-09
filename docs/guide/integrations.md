@@ -37,7 +37,7 @@ A custom agent runs any command-line coding agent in a session. Define one in **
 
 An existing agent has **Edit definition** and **Delete**. Custom agents appear next to the built-in ones wherever you pick an agent, and have **Parameters**, **Environment** and, with a `resume` template, **Hibernation** settings. They have no MCP or hooks settings.
 
-Custom agents are not offered for tasks on [machines](machines.md#what-does-not-work-yet).
+A [machine](machines.md) runs its own server, so it has its own custom agents. For a provider VM that is not a machine yet or is hibernated, only the built-in agents are offered.
 
 ### Definition
 

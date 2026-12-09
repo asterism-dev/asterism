@@ -1,6 +1,16 @@
 import { apiFor } from './api';
 import { normalizeOrigin } from './projects';
-import type { PrHit, Project, TaskCreateRequest, TaskCreateResult, TaskIssue } from './types';
+import { withServer } from './serverKey';
+import { managedFailures, removeServer, servers, syncManaged, whenOnline } from './servers';
+import { state } from './store';
+import type {
+  PrHit,
+  Project,
+  ProviderVmChoice,
+  TaskCreateRequest,
+  TaskCreateResult,
+  TaskIssue,
+} from './types';
 import type { ConflictChoice } from './worktreeConflict';
 
 const ADJECTIVES = [
@@ -156,4 +166,41 @@ export async function createTaskOn(
     projectId = (await api.ensureProject(origin)).id;
   }
   return { server, result: await api.createTask({ ...req, project_id: projectId }) };
+}
+
+/** Provisions a VM on `home`, pairs with its new server and creates the task there. */
+export async function provisionAndCreate(
+  home: string,
+  provider: string,
+  vm: ProviderVmChoice,
+  origin: string | null,
+  req: TaskCreateRequest,
+  projects: Project[],
+): Promise<{ server: string; result: TaskCreateResult }> {
+  const machine = withServer(home, await apiFor(home).provisionMachine(provider, vm));
+  let server: string | undefined;
+  try {
+    // Pairing goes through syncManaged's queue, so its own run on machine.changed cannot pair twice.
+    await syncManaged(home, [
+      ...state.machines.filter((m) => !(m.server === home && m.id === machine.id)),
+      machine,
+    ]);
+    server = Object.values(servers).find(
+      (c) => c.entry.managedBy?.server === home && c.entry.managedBy.machine === machine.id,
+    )?.entry.id;
+    if (!server)
+      throw new Error(
+        managedFailures[machine.status.server_id]?.error ?? `Could not pair with ${machine.name}`,
+      );
+    await whenOnline(server);
+    return await createTaskOn(server, origin, projects, req);
+  } catch (e) {
+    if (vm.kind === 'new') {
+      await apiFor(home)
+        .discardMachine(machine.id)
+        .catch(() => {});
+      if (server) await removeServer(server).catch(() => {});
+    }
+    throw e;
+  }
 }

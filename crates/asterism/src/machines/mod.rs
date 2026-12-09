@@ -538,6 +538,7 @@ fn machine(stored: StoredMachine) -> Machine {
         status: MachineStatus::default(),
         provider: stored.provider.map(|p| MachineProvider {
             provider: p.provider,
+            vm_ref: p.vm_ref,
             owned: p.owned,
             delete_with_tasks: p.delete_with_tasks,
         }),

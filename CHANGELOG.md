@@ -1,3 +1,19 @@
+## Unreleased
+
+### BREAKING CHANGE
+
+- machines are now Asterism servers of their own. Tasks on a machine live
+on the machine's server, and the desktop app pairs with it automatically;
+the mirrored machine tasks on your Mac are removed on upgrade (the tasks
+themselves stay on the machine). Removed: the per-project default machine,
+"Environment on machines" in the agent settings and `asterism task new
+--machine`; pick the machine under "Run on" in New task instead. New:
+`asterism machine forget`.
+
+### Feat
+
+- **machines**: create tasks on new or existing VMs through the managing server
+
 ## v0.37.0 (2026-11-23)
 
 ### Feat

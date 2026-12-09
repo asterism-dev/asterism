@@ -566,6 +566,7 @@ export interface Machine {
 }
 export interface MachineProviderRef {
   provider: string;
+  ref: string;
   owned: boolean;
   delete_with_tasks: boolean;
 }

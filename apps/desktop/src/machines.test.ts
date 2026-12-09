@@ -118,15 +118,11 @@ it('says sessions may end when the preview is not exact', () => {
   expect(text).not.toContain('Will end:');
 });
 
-const agents = (...a: [string, boolean][]): Machine => {
+it('machineSummary shows the service and the server id', () => {
   const m = machine('ready');
-  m.status.agents = a.map(
-    ([name, available]) => ({ name, available, display_name: name }) as AgentInfo,
-  );
-  return m;
-};
-it('machineSummary lists installed agents', () => {
-  expect(machineSummary(agents(['claude', true], ['codex', false]))).toBe('claude');
+  m.status.service = 'systemd';
+  m.status.server_id = 'S1';
+  expect(machineSummary(m)).toBe('systemd service · server S1');
   expect(machineSummary(machine('offline'))).toBe('');
 });
 
@@ -163,7 +159,7 @@ it('groups provider VMs with a new entry and carries the error', () => {
       available: true,
     },
   ];
-  const [obs, bad] = providerGroups(infos);
+  const [obs, bad] = providerGroups(infos, []);
   expect(obs.label).toBe('Observatory');
   expect(obs.options).toEqual([
     { value: 'provider:obs:vm:a', label: 'api' },
@@ -171,6 +167,30 @@ it('groups provider VMs with a new entry and carries the error', () => {
     { value: 'provider:obs:new', label: '+ New VM…' },
   ]);
   expect(bad.error).toBe('no token');
+});
+
+it('providerGroups lists only unmanaged VMs', () => {
+  const infos = [
+    {
+      provider: 'obs',
+      display_name: 'Observatory',
+      vms: [
+        { ref: 'a', name: 'api', state: 'running', destination: 'x' },
+        { ref: 'b', name: 'db', state: 'running', destination: 'y' },
+      ],
+      create_options: [],
+      error: null,
+      available: true,
+    },
+  ] as MachineProviderInfo[];
+  const managed = machine('ready');
+  managed.provider = { provider: 'obs', ref: 'a', owned: false, delete_with_tasks: false };
+  const otherProvider = machine('ready');
+  otherProvider.provider = { provider: 'zzz', ref: 'b', owned: true, delete_with_tasks: false };
+  expect(providerGroups(infos, [managed, otherProvider])[0].options.map((o) => o.value)).toEqual([
+    'provider:obs:vm:b',
+    'provider:obs:new',
+  ]);
 });
 
 it('leaves unavailable providers out of the picker', () => {
@@ -192,7 +212,7 @@ it('leaves unavailable providers out of the picker', () => {
       available: true,
     },
   ] as MachineProviderInfo[];
-  expect(providerGroups(infos).map((g) => g.provider)).toEqual(['fake']);
+  expect(providerGroups(infos, []).map((g) => g.provider)).toEqual(['fake']);
 });
 
 it('parses provider picker values', () => {
