@@ -216,6 +216,13 @@ async fn upgrade(
         .on_upgrade(move |socket| serve_socket(daemon, socket, closing))
 }
 
+/// Webview origins of the paired apps; the token is still required.
+const APP_ORIGINS: &[&str] = &[
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+];
+
 /// Browsers always send `Origin` on WebSocket requests; non-browser clients may omit it.
 fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
@@ -224,9 +231,9 @@ fn same_origin(headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
         return false;
     };
-    origin
-        .to_str()
-        .is_ok_and(|o| o == format!("http://{host}") || o == format!("https://{host}"))
+    origin.to_str().is_ok_and(|o| {
+        o == format!("http://{host}") || o == format!("https://{host}") || APP_ORIGINS.contains(&o)
+    })
 }
 
 #[derive(Deserialize)]
@@ -356,5 +363,12 @@ mod tests {
             Some("http://100.1.2.3:7421"),
             "100.1.2.3:7420"
         )));
+        for app in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ] {
+            assert!(same_origin(&headers(Some(app), "100.1.2.3:7420")), "{app}");
+        }
     }
 }

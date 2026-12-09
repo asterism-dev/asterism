@@ -133,10 +133,11 @@ const MIGRATIONS: &[&str] = &[
         created_at INTEGER NOT NULL
      );",
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    "ALTER TABLE projects ADD COLUMN origin_url TEXT;",
 ];
 
 const PROJECT_COLUMNS: &str =
-    "id, name, path, created_at, default_base, workspace_id, default_machine_id";
+    "id, name, path, created_at, default_base, workspace_id, default_machine_id, origin_url";
 const WORKSPACE_COLUMNS: &str = "id, name, label, position, repos, worktrees, color";
 const TASK_COLUMNS: &str =
     "id, project_id, title, slug, branch, base_branch, worktree_path, prompt, archived, created_at, last_activity_at, issue_source, issue_key, issue_url, machine_id";
@@ -350,6 +351,14 @@ impl Store {
                 project_row,
             )
             .optional()
+    }
+
+    pub fn set_project_origin(&self, id: i64, origin: Option<&str>) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE projects SET origin_url = ?2 WHERE id = ?1",
+            params![id, origin],
+        )?;
+        Ok(())
     }
 
     pub fn remove_project(&self, id: i64) -> rusqlite::Result<()> {
@@ -1116,6 +1125,7 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
         default_base: row.get(4)?,
         workspace_id: row.get(5)?,
         default_machine_id: row.get(6)?,
+        origin_url: row.get(7)?,
     })
 }
 

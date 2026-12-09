@@ -41,7 +41,6 @@ const REMOTE_DENIED: &[&str] = &[
     method::SHUTDOWN,
     method::SESSION_HOOK,
     method::SESSION_OPEN_URL,
-    method::PROJECT_ENSURE,
 ];
 
 /// A leaked device token must not be able to stop the daemon, rotate itself or reach other hosts.

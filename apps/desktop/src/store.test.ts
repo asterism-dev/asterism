@@ -107,6 +107,7 @@ describe('applyEvent', () => {
         created_at: 0,
         default_base: null,
         workspace_id: 1,
+        origin_url: null,
       },
     });
     expect(s.sessions).toEqual([session(10, 1, 'idle')]);
@@ -147,8 +148,24 @@ describe('applyEvent', () => {
   it('removes a project and its tasks', () => {
     const s = initialState();
     s.projects = [
-      { id: 1, name: 'a', path: '/a', created_at: 0, default_base: null, workspace_id: 1 },
-      { id: 2, name: 'b', path: '/b', created_at: 0, default_base: null, workspace_id: 1 },
+      {
+        id: 1,
+        name: 'a',
+        path: '/a',
+        created_at: 0,
+        default_base: null,
+        workspace_id: 1,
+        origin_url: null,
+      },
+      {
+        id: 2,
+        name: 'b',
+        path: '/b',
+        created_at: 0,
+        default_base: null,
+        workspace_id: 1,
+        origin_url: null,
+      },
     ];
     s.tasks = [task(1, 1), task(2, 2)];
     applyEvent(s, { method: 'project.removed', params: { project_id: 1 } });
@@ -341,6 +358,7 @@ const project = (id: number, workspaceId: number): Project => ({
   created_at: 0,
   default_base: null,
   workspace_id: workspaceId,
+  origin_url: null,
 });
 const wsState = () => {
   const s = initialState();

@@ -207,6 +207,9 @@ pub struct Project {
     /// Machine preselected for new tasks; `None` means local.
     #[serde(default)]
     pub default_machine_id: Option<i64>,
+    /// Raw `git remote get-url origin`; clients normalize it to group projects across servers.
+    #[serde(default)]
+    pub origin_url: Option<String>,
 }
 
 /// Empty `repos`/`worktrees` mean the global `[paths]` from config.toml.

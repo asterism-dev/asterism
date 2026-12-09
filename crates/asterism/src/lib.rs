@@ -72,6 +72,10 @@ pub async fn run_with_options(paths: Paths, options: DaemonOptions) -> io::Resul
             eprintln!("asterismd: session recovery failed: {e}");
         }
     });
+    tokio::spawn({
+        let daemon = daemon.clone();
+        async move { daemon.backfill_origins().await }
+    });
     if role == Role::Node {
         tokio::spawn(daemon.clone().pr_poll_loop());
         tokio::spawn(daemon.clone().hibernate_loop());

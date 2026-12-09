@@ -464,13 +464,44 @@ impl Daemon {
         let name = root
             .file_name()
             .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+        let origin = git::remote_url(&root, "origin");
         let project = {
             let store = self.store();
             let workspace = Self::resolve_workspace_in(&store, workspace_id)?;
-            store.add_project_in(&name, &root.to_string_lossy(), workspace.id)?
+            let mut project = store.add_project_in(&name, &root.to_string_lossy(), workspace.id)?;
+            if project.origin_url != origin {
+                store.set_project_origin(project.id, origin.as_deref())?;
+                project.origin_url = origin;
+            }
+            project
         };
         self.emit(Event::ProjectChanged(project.clone()));
         Ok(project)
+    }
+
+    pub async fn backfill_origins(self: &Arc<Self>) {
+        let missing: Vec<(i64, String)> = match self.projects() {
+            Ok(p) => p
+                .into_iter()
+                .filter(|p| p.origin_url.is_none())
+                .map(|p| (p.id, p.path))
+                .collect(),
+            Err(e) => return eprintln!("asterismd: origin backfill failed: {e}"),
+        };
+        let found = tokio::task::spawn_blocking(move || {
+            missing
+                .into_iter()
+                .filter_map(|(id, path)| Some((id, git::remote_url(Path::new(&path), "origin")?)))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let store = self.store();
+        for (id, origin) in found {
+            if let Err(e) = store.set_project_origin(id, Some(&origin)) {
+                eprintln!("asterismd: origin backfill failed: {e}");
+            }
+        }
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
@@ -1176,7 +1207,7 @@ impl Daemon {
         Ok(self
             .projects()?
             .into_iter()
-            .find(|p| git::remote_url(Path::new(&p.path), "origin").as_deref() == Some(url)))
+            .find(|p| p.origin_url.as_deref() == Some(url)))
     }
 
     pub async fn ensure_project(self: &Arc<Self>, url: &str) -> Result<Project> {
@@ -1200,7 +1231,7 @@ impl Daemon {
                 project.name
             )));
         }
-        let origin = git::remote_url(Path::new(&project.path), "origin").ok_or_else(|| {
+        let origin = project.origin_url.clone().ok_or_else(|| {
             invalid_params(format!(
                 "{} has no origin remote to clone from",
                 project.name

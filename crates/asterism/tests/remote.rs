@@ -390,6 +390,32 @@ async fn remote_peers_get_forbidden_for_local_only_methods() {
 }
 
 #[tokio::test]
+async fn remote_peer_may_ensure_project() {
+    let d = start().await;
+    let addr = enable(&d).await;
+    let token = token_of(&pair(&d, "phone").await);
+    let mut ws = connect(addr, &token).await;
+    let work = d.home.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    common::init_repo(&work);
+    let bare = d.home.path().join("remotes/acme/demo.git");
+    std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+    common::run_git(
+        d.home.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            &work.display().to_string(),
+            &bare.display().to_string(),
+        ],
+    );
+    let url = format!("file://{}", bare.display());
+    let reply = request(&mut ws, 1, "project.ensure", json!({ "url": url })).await;
+    assert_eq!(reply["result"]["origin_url"], url, "{reply}");
+}
+
+#[tokio::test]
 async fn rotate_closes_only_that_device() {
     let d = start().await;
     let addr = enable(&d).await;

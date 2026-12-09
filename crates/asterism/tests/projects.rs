@@ -106,6 +106,51 @@ async fn clone_places_repo_under_owner_and_registers_it() {
 }
 
 #[tokio::test]
+async fn project_list_carries_origin_url() {
+    let env = setup(false);
+    let repo = env.home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    run_git(
+        &repo,
+        &["remote", "add", "origin", "https://example.invalid/o/r.git"],
+    );
+    env.daemon.add_project(&repo.display().to_string()).unwrap();
+    let projects = env.daemon.projects().unwrap();
+    assert_eq!(
+        projects[0].origin_url.as_deref(),
+        Some("https://example.invalid/o/r.git")
+    );
+}
+
+#[tokio::test]
+async fn origin_is_backfilled_for_existing_projects() {
+    let env = setup(false);
+    let repo = env.home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    run_git(
+        &repo,
+        &["remote", "add", "origin", "https://example.invalid/o/r.git"],
+    );
+    env.daemon.add_project(&repo.display().to_string()).unwrap();
+    let db = Paths {
+        home: env.home.path().join("h"),
+    }
+    .db();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE projects SET origin_url = NULL", [])
+        .unwrap();
+    assert_eq!(env.daemon.projects().unwrap()[0].origin_url, None);
+    env.daemon.backfill_origins().await;
+    assert_eq!(
+        env.daemon.projects().unwrap()[0].origin_url.as_deref(),
+        Some("https://example.invalid/o/r.git")
+    );
+}
+
+#[tokio::test]
 async fn ensure_clones_once_and_reuses() {
     let env = setup(false);
     let url = bare_origin(env.home.path());
