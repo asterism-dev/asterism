@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use asterism_proto::client::{Client, ClientError};
@@ -18,10 +18,12 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Child;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{broadcast, oneshot, Notify};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::install::{self, InstallError, Ssh};
+use crate::daemon::Daemon;
 use crate::error::Error;
 use crate::lock;
 use crate::store::NEW_MACHINE_HOME;
@@ -46,6 +48,8 @@ pub(crate) struct Settings {
     pub open_deadline: Duration,
     pub call_timeout: Duration,
     pub service: bool,
+    pub managed_remote: RemoteConfig,
+    pub daemon: Weak<Daemon>,
     pub events: broadcast::Sender<Event>,
     /// Per destination, so `machine.test` never uploads over a running install.
     pub installs: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -90,6 +94,8 @@ struct State {
     cleanup_pending: bool,
     /// The caller of a running Update now, answered once the machine is ready again or the update failed.
     update: Option<oneshot::Sender<Result<(), String>>>,
+    /// Off for the first connect after adding or waking, which happens for a task about to be created.
+    recount_when_ready: bool,
 }
 
 impl State {
@@ -110,7 +116,12 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    pub fn new(settings: Arc<Settings>, machine: Machine, home: String) -> Self {
+    pub fn new(
+        settings: Arc<Settings>,
+        machine: Machine,
+        home: String,
+        recount_when_ready: bool,
+    ) -> Self {
         Self {
             settings,
             home,
@@ -121,6 +132,7 @@ impl Shared {
                 installed_key: None,
                 cleanup_pending: false,
                 update: None,
+                recount_when_ready,
             }),
             retry: Notify::new(),
             update_requested: Notify::new(),
@@ -318,13 +330,25 @@ async fn stop_blocked(shared: &Shared) -> Result<(), Failure> {
 }
 
 async fn install_current(shared: &Shared) -> Result<String, Failure> {
-    let settings = &shared.settings;
-    let destination = shared.machine().destination;
-    let ssh = Ssh::new(settings.ssh_bin.clone(), destination.clone());
+    install_on(
+        &shared.settings,
+        &shared.machine().destination,
+        &shared.home,
+    )
+    .await
+}
+
+/// Probes and installs the current build; returns its key.
+pub(crate) async fn install_on(
+    settings: &Settings,
+    destination: &str,
+    home: &str,
+) -> Result<String, Failure> {
+    let ssh = Ssh::new(settings.ssh_bin.clone(), destination.to_string());
     let platform = install::probe(&ssh, settings.open_deadline)
         .await
         .map_err(install_failure)?;
-    ensure_installed(settings, &ssh, &destination, &shared.home, &platform).await
+    ensure_installed(settings, &ssh, destination, home, &platform).await
 }
 
 /// Runs until the connection is lost; resets `backoff` once the machine daemon answers.
@@ -395,6 +419,19 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
                 notes.push(format!("enabling remote access failed: {e}"));
             }
         }
+        let subscribed = tokio::time::timeout(
+            settings.health_timeout,
+            link.client.call::<_, Value>(method::SUBSCRIBE, Value::Null),
+        )
+        .await;
+        match subscribed {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => return link.failure(e).await,
+            Err(_) => return Failure::Offline("the machine daemon did not answer".into()),
+        }
+        let Some(events) = link.client.take_events() else {
+            return Failure::Offline("the machine's event stream is gone".into());
+        };
         *backoff = INITIAL_BACKOFF.min(settings.backoff_max);
         let client = link.client.clone();
         shared.update(|state| {
@@ -411,6 +448,13 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
                 Ok(())
             });
         });
+        let id = shared.machine().id;
+        // Dropped with this connection, which stops the pump.
+        let mut pump = JoinSet::new();
+        pump.spawn(lifecycle_events(settings.clone(), id, events));
+        if std::mem::replace(&mut lock(&shared.state).recount_when_ready, true) {
+            recount(settings, id, false);
+        }
         match link.supervise(shared).await {
             Supervised::Lost(failure) => return failure,
             Supervised::Restarting(installed) => {
@@ -445,12 +489,7 @@ async fn enable_remote_access(settings: &Settings, client: &Client) -> Result<()
     let enable = async {
         let status: RemoteStatus = client.call(method::REMOTE_STATUS, Value::Null).await?;
         if status.config == RemoteConfig::default() {
-            let config = RemoteConfig {
-                enabled: true,
-                bind: "0.0.0.0".into(),
-                port: 7420,
-                ..RemoteConfig::default()
-            };
+            let config = settings.managed_remote.clone();
             client
                 .call::<_, Value>(method::REMOTE_CONFIG_SET, RemoteConfigSetParams { config })
                 .await?;
@@ -461,6 +500,30 @@ async fn enable_remote_access(settings: &Settings, client: &Client) -> Result<()
         Ok(result) => result.map_err(|e| e.to_string()),
         Err(_) => Err("the machine daemon did not answer".into()),
     }
+}
+
+/// Applies the lifecycle rules after the managed server archived or removed a task.
+async fn lifecycle_events(settings: Arc<Settings>, id: i64, mut events: UnboundedReceiver<Event>) {
+    while let Some(event) = events.recv().await {
+        match event {
+            Event::TaskChanged(task) if task.archived => recount(&settings, id, false),
+            Event::TaskRemoved { .. } => recount(&settings, id, true),
+            _ => {}
+        }
+    }
+}
+
+/// Detached: hibernating or deleting replaces the connection task that asked for it.
+fn recount(settings: &Settings, id: i64, removed: bool) {
+    let daemon = settings.daemon.clone();
+    tokio::spawn(async move {
+        let Some(daemon) = daemon.upgrade() else {
+            return;
+        };
+        if let Err(e) = daemon.machines().recount(id, removed).await {
+            eprintln!("asterismd: machine {id}: applying the lifecycle rules failed: {e}");
+        }
+    });
 }
 
 async fn ensure_installed(

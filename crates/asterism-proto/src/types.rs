@@ -108,6 +108,10 @@ pub mod method {
     pub const MACHINE_TEST: &str = "machine.test";
     pub const MACHINE_UPDATE: &str = "machine.update";
     pub const MACHINE_UPDATE_PREVIEW: &str = "machine.update_preview";
+    pub const MACHINE_PAIR: &str = "machine.pair";
+    pub const MACHINE_WAKE: &str = "machine.wake";
+    pub const MACHINE_PROVISION: &str = "machine.provision";
+    pub const MACHINE_DISCARD: &str = "machine.discard";
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1721,6 +1725,26 @@ pub struct MachineAddParams {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MachineIdParams {
     pub machine_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachinePairParams {
+    pub machine_id: i64,
+    /// The device name the managed server shows.
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachinePairResult {
+    /// Carries the device token; shown once.
+    pub url: String,
+    pub server_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachineProvisionParams {
+    pub provider: String,
+    pub vm: ProviderVmChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

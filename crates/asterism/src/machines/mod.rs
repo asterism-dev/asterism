@@ -5,29 +5,34 @@ mod link;
 pub mod provider;
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use asterism_proto::client::Client;
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{
-    method, Event, Machine, MachineForgetResult, MachineProvider, MachineSessionRef, MachineState,
-    MachineStatus, MachineTestResult, MachineUpdatePreview, Session, SessionListParams,
-    SessionStatus, Task, TaskListParams,
+    method, Event, Machine, MachineForgetResult, MachinePairResult, MachineProvider,
+    MachineSessionRef, MachineState, MachineStatus, MachineTestResult, MachineUpdatePreview,
+    RemoteDeviceAddParams, RemoteDeviceIdParams, RemotePairing, RemoteStatus, Session,
+    SessionListParams, SessionStatus, Task, TaskListParams,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use crate::daemon::Daemon;
 use crate::error::{Error, Result};
 use crate::lock;
-use crate::store::{StoredMachine, StoredProvider};
+use crate::store::{StoredMachine, StoredProvider, NEW_MACHINE_HOME};
 use conn::{Settings, Shared};
 
 /// How long a newly provided VM may take to accept ssh and finish the machine install.
 pub const PROVISION_READY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long pairing waits for a managed server's remote listener that was just enabled.
+const LISTEN_WAIT: Duration = Duration::from_secs(5);
 
 struct Live {
     shared: Arc<Shared>,
@@ -108,15 +113,28 @@ impl Machines {
                 None => store.add_machine(name, destination)?,
             }
         };
-        Ok(self.connect(stored))
+        Ok(self.connect(stored, false))
     }
 
+    /// After a restart each machine recounts its tasks once connected.
     pub fn start_stored(&self) -> Result<()> {
         let stored = self.daemon()?.store().machines()?;
         for m in stored {
-            self.connect(m);
+            self.connect(m, true);
         }
         Ok(())
+    }
+
+    pub fn get(&self, id: i64) -> Result<Machine> {
+        Ok(self.shared(id)?.machine())
+    }
+
+    /// Installs the current build on a new managed host before it is added.
+    pub async fn install(&self, destination: &str) -> Result<()> {
+        conn::install_on(&self.settings, destination, NEW_MACHINE_HOME)
+            .await
+            .map(drop)
+            .map_err(|failure| Error::new(ErrorKind::MachineOffline, failure.message()))
     }
 
     pub fn set_delete_with_tasks(&self, id: i64, on: bool) -> Result<Machine> {
@@ -143,14 +161,14 @@ impl Machines {
         }
     }
 
-    fn connect(&self, stored: StoredMachine) -> Machine {
+    fn connect(&self, stored: StoredMachine, recount: bool) -> Machine {
         let hibernated = stored.provider.as_ref().is_some_and(|p| p.hibernated);
         let home = stored.home.clone();
         let mut initial = machine(stored);
         if hibernated {
             initial.status.state = MachineState::Hibernated;
         }
-        let shared = Arc::new(Shared::new(self.settings.clone(), initial, home));
+        let shared = Arc::new(Shared::new(self.settings.clone(), initial, home, recount));
         shared.publish();
         let task = if hibernated {
             tokio::spawn(std::future::pending())
@@ -204,6 +222,7 @@ impl Machines {
                 ));
             }
         }
+        self.revoke_devices(id).await;
         self.remove_row_and_connection(id)?;
         let _ = self
             .settings
@@ -212,11 +231,12 @@ impl Machines {
         Ok(())
     }
 
-    /// Removes a machine that is gone for good, without contacting it.
+    /// Removes a machine that is gone for good; only revokes its devices if it is still connected.
     pub async fn forget(&self, id: i64) -> Result<MachineForgetResult> {
         {
             let lifecycle = self.lifecycle(id);
             let _held = lifecycle.lock().await;
+            self.revoke_devices(id).await;
             self.remove_row_and_connection(id)?;
         }
         let _ = self
@@ -226,6 +246,82 @@ impl Machines {
         Ok(MachineForgetResult {
             archived_task_ids: Vec::new(),
         })
+    }
+
+    /// Mints a device on the managed server; returns the URL a client pairs with directly.
+    pub async fn pair(&self, id: i64, name: &str) -> Result<MachinePairResult> {
+        let shared = self.shared(id)?;
+        let timeout = shared.settings.call_timeout;
+        let deadline = Instant::now() + LISTEN_WAIT;
+        let port = loop {
+            let status: RemoteStatus = self
+                .call_awake(id, timeout, method::REMOTE_STATUS, Value::Null)
+                .await?;
+            let bound = status.address.as_deref().map(str::parse::<SocketAddr>);
+            if let Some(Ok(address)) = bound {
+                break address.port();
+            }
+            if !status.config.enabled || Instant::now() >= deadline {
+                let reason = status.error.map(|e| format!(": {e}")).unwrap_or_default();
+                return Err(Error::new(
+                    ErrorKind::MachineOffline,
+                    format!(
+                        "remote access on machine {} is not listening{reason}",
+                        shared.machine().name
+                    ),
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let pairing: RemotePairing = self
+            .call_awake(
+                id,
+                timeout,
+                method::REMOTE_DEVICE_ADD,
+                RemoteDeviceAddParams { name: name.into() },
+            )
+            .await?;
+        self.daemon()?
+            .store()
+            .add_machine_device(id, pairing.device.id)?;
+        let token = pairing
+            .pairing_url
+            .split_once("#token=")
+            .map(|(_, token)| token)
+            .ok_or_else(|| Error::new(ErrorKind::Internal, "the pairing URL has no token"))?;
+        let machine = shared.machine();
+        Ok(MachinePairResult {
+            url: format!(
+                "http://{}:{port}/#token={token}",
+                pairing_host(&machine.destination)
+            ),
+            server_id: machine.status.server_id,
+        })
+    }
+
+    /// Best effort: an unreachable server keeps the devices, whose rows go with the machine anyway.
+    async fn revoke_devices(&self, id: i64) {
+        let Ok(daemon) = self.daemon() else {
+            return;
+        };
+        if self.client(id).is_none() {
+            return;
+        }
+        let devices = daemon.store().machine_devices(id).unwrap_or_default();
+        let timeout = self.settings.health_timeout;
+        for device_id in devices {
+            let revoked = self
+                .call_awake::<_, Value>(
+                    id,
+                    timeout,
+                    method::REMOTE_DEVICE_REMOVE,
+                    RemoteDeviceIdParams { device_id },
+                )
+                .await;
+            if let Err(e) = revoked {
+                eprintln!("asterismd: machine {id}: revoking device {device_id} failed: {e}");
+            }
+        }
     }
 
     pub async fn retry(&self, id: i64) -> Result<()> {
@@ -415,6 +511,25 @@ fn machine(stored: StoredMachine) -> Machine {
     }
 }
 
+/// The host part of an ssh destination, bracketed when it is an IPv6 address.
+fn pairing_host(destination: &str) -> String {
+    let rest = destination.strip_prefix("ssh://").unwrap_or(destination);
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    let host = match host.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or(bracketed),
+        // A single colon only separates a port, which only the `ssh://` form allows.
+        None => match host.rsplit_once(':') {
+            Some((name, _)) if !name.contains(':') => name,
+            _ => host,
+        },
+    };
+    if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
 /// ssh would read a leading `-` as an option, e.g. `-oProxyCommand=…`.
 pub(crate) fn check_destination(destination: &str) -> Result<()> {
     if destination.is_empty()
@@ -435,7 +550,17 @@ pub(crate) fn check_destination(destination: &str) -> Result<()> {
 mod tests {
     use asterism_proto::types::{MachineSessionRef, SessionKind};
 
-    use super::split_preview;
+    use super::{pairing_host, split_preview};
+
+    #[test]
+    fn pairing_host_is_the_destination_host() {
+        assert_eq!(pairing_host("vm"), "vm");
+        assert_eq!(pairing_host("dev@vm.internal"), "vm.internal");
+        assert_eq!(pairing_host("ssh://dev@10.0.0.5:2222"), "10.0.0.5");
+        assert_eq!(pairing_host("dev@[fe80::1]"), "[fe80::1]");
+        assert_eq!(pairing_host("ssh://dev@[fe80::1]:22"), "[fe80::1]");
+        assert_eq!(pairing_host("fe80::1"), "[fe80::1]");
+    }
 
     fn entry(session_id: i64) -> MachineSessionRef {
         MachineSessionRef {

@@ -326,7 +326,7 @@ impl ServiceKind {
 
 fn systemd_unit(home: &str) -> String {
     format!(
-        "[Unit]\nDescription=Asterism server\n\n[Service]\nEnvironment=ASTERISM_HOME=%h/{home}\nExecStart=%h/{home}/bin/current/asterismd\nRestart=always\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=Asterism server\n\n[Service]\nEnvironment=ASTERISM_HOME=%h/{home}\nExecStart=\"%h/{home}/bin/current/asterismd\"\nRestart=always\n\n[Install]\nWantedBy=default.target\n"
     )
 }
 
@@ -481,7 +481,7 @@ mod tests {
     fn systemd_unit_runs_current_with_home() {
         let unit = systemd_unit(".asterism");
         assert!(
-            unit.contains("ExecStart=%h/.asterism/bin/current/asterismd"),
+            unit.contains("ExecStart=\"%h/.asterism/bin/current/asterismd\""),
             "{unit}"
         );
         assert!(

@@ -141,6 +141,12 @@ const MIGRATIONS: &[&str] = &[
      DELETE FROM tasks WHERE machine_id IS NOT NULL;
      UPDATE projects SET default_machine_id = NULL;",
     "ALTER TABLE machines ADD COLUMN home TEXT NOT NULL DEFAULT '.asterism-machine';",
+    // Devices this server paired with a managed server, so removing the machine can revoke them.
+    "CREATE TABLE machine_devices (
+        machine_id INTEGER NOT NULL,
+        device_id INTEGER NOT NULL,
+        PRIMARY KEY (machine_id, device_id)
+     );",
 ];
 
 const PROJECT_COLUMNS: &str = "id, name, path, created_at, default_base, workspace_id, origin_url";
@@ -923,11 +929,30 @@ impl Store {
             .optional()
     }
 
+    /// Also drops the machine's recorded devices.
     pub fn remove_machine(&self, id: i64) -> rusqlite::Result<bool> {
+        self.conn
+            .execute("DELETE FROM machine_devices WHERE machine_id = ?1", [id])?;
         Ok(self
             .conn
             .execute("DELETE FROM machines WHERE id = ?1", [id])?
             > 0)
+    }
+
+    pub fn add_machine_device(&self, machine_id: i64, device_id: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO machine_devices (machine_id, device_id) VALUES (?1, ?2)",
+            [machine_id, device_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn machine_devices(&self, machine_id: i64) -> rusqlite::Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT device_id FROM machine_devices WHERE machine_id = ?1 ORDER BY device_id",
+        )?;
+        let rows = stmt.query_map([machine_id], |row| row.get(0))?;
+        rows.collect()
     }
 
     pub fn add_remote_device(

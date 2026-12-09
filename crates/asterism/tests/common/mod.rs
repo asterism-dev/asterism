@@ -219,4 +219,4 @@ pub fn call(node: &Node, method: &str, params: serde_json::Value) -> serde_json:
 
 mod fake_ssh;
 #[allow(unused_imports)]
-pub use fake_ssh::{host_platform, FakeSsh};
+pub use fake_ssh::{host_platform, managed_remote, FakeSsh};

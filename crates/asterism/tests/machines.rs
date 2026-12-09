@@ -51,6 +51,7 @@ fn options(fake: &FakeSsh, open_deadline: Duration) -> DaemonOptions {
         machine_backoff_max: Duration::from_millis(300),
         machine_open_deadline: open_deadline,
         machine_service: false,
+        managed_remote: common::managed_remote(),
         ..Default::default()
     }
 }
@@ -1340,16 +1341,17 @@ async fn migrated_machine_keeps_asterism_machine_home() {
     }
     .db();
     drop(Store::open(&db).unwrap());
-    // Back to the schema before the `home` column, with a machine added then.
+    // Back to the schema before the `home` column (and the later `machine_devices`), with a machine added then.
     let conn = rusqlite::Connection::open(&db).unwrap();
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     conn.execute_batch(&format!(
-        "ALTER TABLE machines DROP COLUMN home;
+        "DROP TABLE machine_devices;
+         ALTER TABLE machines DROP COLUMN home;
          PRAGMA user_version = {};
          INSERT INTO machines (name, destination, created_at) VALUES ('vm', 'vm', 0);",
-        version - 1
+        version - 2
     ))
     .unwrap();
     drop(conn);
@@ -1372,10 +1374,7 @@ async fn connect_enables_remote_access() {
     let (d, fake) = start_with_fake_ssh().await;
     let m = add_machine(&d, "vm").await;
     assert!(eventually_state(&d, m.id, MachineState::Ready).await);
-    let config = remote_config(&fake);
-    assert!(config.enabled);
-    assert_eq!(config.bind, "0.0.0.0");
-    assert_eq!(config.port, 7420);
+    assert_eq!(remote_config(&fake), common::managed_remote());
     let server: HelloResult = machine_client(&fake)
         .await
         .call(
@@ -1442,4 +1441,87 @@ async fn old_machine_role_daemon_with_sessions_is_not_restarted() {
     assert_ne!(shell.status, SessionStatus::Exited);
     fake.stop_daemon();
     old.wait().unwrap();
+}
+
+async fn pair(d: &D, machine_id: i64) -> MachinePairResult {
+    d.call(
+        method::MACHINE_PAIR,
+        MachinePairParams {
+            machine_id,
+            name: "phone".into(),
+        },
+    )
+    .await
+}
+
+async fn managed_devices(fake: &FakeSsh) -> Vec<RemoteDevice> {
+    machine_client(fake)
+        .await
+        .call(method::REMOTE_DEVICE_LIST, Value::Null)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_mints_a_device_on_the_managed_server() {
+    let (d, fake) = start_with_fake_ssh().await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+
+    let paired = pair(&d, m.id).await;
+
+    let devices = managed_devices(&fake).await;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, "phone");
+    let status: RemoteStatus = machine_client(&fake)
+        .await
+        .call(method::REMOTE_STATUS, Value::Null)
+        .await
+        .unwrap();
+    let port = status
+        .address
+        .unwrap()
+        .parse::<std::net::SocketAddr>()
+        .unwrap()
+        .port();
+    let prefix = format!("http://vm:{port}/#token=");
+    assert!(paired.url.starts_with(&prefix), "{}", paired.url);
+    assert!(paired.url.len() > prefix.len());
+    assert_eq!(paired.server_id, machine(&d, m.id).await.status.server_id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remove_revokes_minted_devices() {
+    let (d, fake) = start_with_fake_ssh().await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    pair(&d, m.id).await;
+    assert_eq!(managed_devices(&fake).await.len(), 1);
+
+    let _: Value = d
+        .call(method::MACHINE_REMOVE, MachineIdParams { machine_id: m.id })
+        .await;
+
+    assert!(managed_devices(&fake).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_fails_while_offline() {
+    let (d, fake) = start_with_fake_ssh().await;
+    fake.fail_with("ssh: Could not resolve hostname vm", 255);
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Offline).await);
+
+    let err = d
+        .client
+        .call::<_, MachinePairResult>(
+            method::MACHINE_PAIR,
+            MachinePairParams {
+                machine_id: m.id,
+                name: "phone".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(ref e) if e.kind() == ErrorKind::MachineOffline));
 }

@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
 use asterism_proto::rpc::ErrorKind;
-use asterism_proto::types::{ProviderVm, ProviderVmChoice, ProviderVmState, SettingType};
+use asterism_proto::types::{
+    ActivityKind, Machine, ProviderVm, ProviderVmChoice, ProviderVmState, SettingType,
+};
 use serde_json::Value;
 
-use super::Daemon;
+use super::{activity, Daemon};
 use crate::error::{Error, Result};
 use crate::integration_settings as settings;
 use crate::machines::provider::CreatedVm;
@@ -21,6 +23,43 @@ struct Undo {
 }
 
 impl Daemon {
+    /// Runs detached, so a client that goes away cannot cancel provisioning or its undo halfway.
+    pub async fn provision_detached(
+        self: &Arc<Self>,
+        provider: String,
+        vm: ProviderVmChoice,
+    ) -> Result<Machine> {
+        let daemon = self.clone();
+        tokio::spawn(async move {
+            let (first, title) = match &vm {
+                ProviderVmChoice::New { name, .. } => ("Create VM", name.trim().to_string()),
+                ProviderVmChoice::Existing { vm_ref } => ("Start VM", vm_ref.clone()),
+            };
+            let activity = daemon.start_activity(
+                ActivityKind::CreateTask,
+                title,
+                None,
+                &[first, "Accept host key", "Install", "Connect"],
+            );
+            let _guard = activity::ActivityGuard {
+                daemon: &daemon,
+                id: activity,
+            };
+            match daemon
+                .provision_machine(&provider, &vm, Some(activity))
+                .await
+            {
+                Ok(id) => daemon.machines().get(id),
+                Err(e) => {
+                    daemon.fail_activity_step(activity, e.message.clone(), true);
+                    Err(e)
+                }
+            }
+        })
+        .await
+        .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?
+    }
+
     /// Adds the chosen provider VM as a machine and waits until it is ready; returns the machine id.
     pub async fn provision_machine(
         self: &Arc<Self>,
@@ -111,6 +150,9 @@ impl Daemon {
         install::trust_host_key(&self.options.ssh_bin, &destination, PROVISION_READY_TIMEOUT)
             .await
             .map_err(|e| Error::new(ErrorKind::MachineOffline, e.to_string()))?;
+        step();
+        // Before the machine exists, so a failed install fails here instead of retrying offline.
+        self.machines().install(&destination).await?;
         step();
         let machine = self.machines().add_provided(&name, &destination, stored)?;
         undo.machine_id = Some(machine.id);

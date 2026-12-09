@@ -3,6 +3,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use asterism_core::machines::install::Ssh;
+use asterism_proto::types::RemoteConfig;
 use tempfile::TempDir;
 
 /// A stand-in `ssh` that runs the remote command locally with `HOME` set to a temp dir.
@@ -31,6 +32,9 @@ if [ -f "$root/fail" ]; then
   {{ read -r code; read -r line; }} < "$root/fail"
   echo "$line" >&2
   exit "$code"
+fi
+if [ -f "$root/fail_on" ]; then
+  case "$*" in *"$(cat "$root/fail_on")"*) echo "fake ssh: forced failure" >&2; exit 1 ;; esac
 fi
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -85,6 +89,11 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
             format!("{code}\n{stderr_line}\n"),
         )
         .unwrap();
+    }
+
+    /// Every later invocation whose command line contains `pattern` fails.
+    pub fn fail_on(&self, pattern: &str) {
+        std::fs::write(self.root.path().join("fail_on"), pattern).unwrap();
     }
 
     pub fn recover(&self) {
@@ -171,6 +180,16 @@ impl Drop for FakeSsh {
         // The machine daemon runs detached and would outlive the test.
         self.stop_daemon();
         stop_daemon_in(&self.old_machine_home());
+    }
+}
+
+/// Managed servers listen on loopback with a free port, so parallel tests never fight over 0.0.0.0:7420.
+pub fn managed_remote() -> RemoteConfig {
+    RemoteConfig {
+        enabled: true,
+        bind: "127.0.0.1".into(),
+        port: 0,
+        ..RemoteConfig::default()
     }
 }
 

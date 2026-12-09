@@ -39,11 +39,18 @@ const REMOTE_DENIED: &[&str] = &[
     method::SESSION_OPEN_URL,
 ];
 
+/// Machine methods a paired client needs to reach the managed servers directly.
+const REMOTE_MACHINE_ALLOWED: &[&str] = &[
+    method::MACHINE_LIST,
+    method::MACHINE_PAIR,
+    method::MACHINE_WAKE,
+];
+
 /// A leaked device token must not be able to stop the daemon, rotate itself or reach other hosts.
 fn remote_denied(method_name: &str) -> bool {
     REMOTE_DENIED.contains(&method_name)
         || method_name.starts_with("remote.")
-        || method_name.starts_with("machine.")
+        || (method_name.starts_with("machine.") && !REMOTE_MACHINE_ALLOWED.contains(&method_name))
         || method_name.starts_with("machine_provider.")
 }
 
@@ -288,6 +295,30 @@ async fn dispatch(daemon: &Arc<Daemon>, conn: &Conn, request: Request) -> Result
             daemon
                 .machines()
                 .update(params::<MachineIdParams>(raw)?.machine_id)
+                .await?;
+            Ok(Value::Null)
+        }
+        method::MACHINE_PAIR => {
+            let p: MachinePairParams = params(raw)?;
+            to_value(daemon.machines().pair(p.machine_id, &p.name).await?)
+        }
+        method::MACHINE_WAKE => {
+            let id = params::<MachineIdParams>(raw)?.machine_id;
+            let machines = daemon.machines();
+            machines.wake(id).await?;
+            machines
+                .wait_ready(id, crate::machines::PROVISION_READY_TIMEOUT)
+                .await?;
+            to_value(machines.get(id)?)
+        }
+        method::MACHINE_PROVISION => {
+            let p: MachineProvisionParams = params(raw)?;
+            to_value(daemon.provision_detached(p.provider, p.vm).await?)
+        }
+        method::MACHINE_DISCARD => {
+            daemon
+                .machines()
+                .discard(params::<MachineIdParams>(raw)?.machine_id)
                 .await?;
             Ok(Value::Null)
         }
@@ -679,6 +710,9 @@ mod tests {
             method::MACHINE_UPDATE,
             method::MACHINE_UPDATE_PREVIEW,
             method::MACHINE_PROVIDER_LIST,
+            method::MACHINE_PROVISION,
+            method::MACHINE_DISCARD,
+            method::MACHINE_REMOVE,
         ] {
             assert!(remote_denied(name), "{name}");
         }
@@ -687,6 +721,9 @@ mod tests {
             method::SUBSCRIBE,
             method::SESSION_SEND,
             method::TASK_CREATE,
+            method::MACHINE_LIST,
+            method::MACHINE_PAIR,
+            method::MACHINE_WAKE,
         ] {
             assert!(!remote_denied(name), "{name}");
         }

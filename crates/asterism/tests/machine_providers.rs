@@ -14,7 +14,7 @@ use asterism_core::integrations::observatory::Observatory;
 use asterism_core::integrations::{Integration, Integrations};
 use asterism_core::paths::Paths;
 use asterism_core::store::StoredProvider;
-use asterism_proto::client::Client;
+use asterism_proto::client::{Client, ClientError};
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{method, *};
 use asterism_proto::PROTO_VERSION;
@@ -273,6 +273,8 @@ struct Provisioning {
     d: Arc<Daemon>,
     home: tempfile::TempDir,
     fake: common::FakeSsh,
+    /// A client of `d` over its socket.
+    rpc: Client,
 }
 
 impl Provisioning {
@@ -312,6 +314,29 @@ impl Provisioning {
 
     async fn provision(&self, vm: ProviderVmChoice) -> asterism_core::error::Result<i64> {
         self.d.provision_machine("vmfake", &vm, None).await
+    }
+
+    async fn call<P: serde::Serialize, T: serde::de::DeserializeOwned>(
+        &self,
+        name: &str,
+        params: P,
+    ) -> Result<T, ClientError> {
+        self.rpc.call(name, params).await
+    }
+
+    async fn provision_rpc(&self, vm: ProviderVmChoice) -> Result<Machine, ClientError> {
+        self.call(
+            method::MACHINE_PROVISION,
+            MachineProvisionParams {
+                provider: "vmfake".into(),
+                vm,
+            },
+        )
+        .await
+    }
+
+    async fn eventually_count(&self, method: &str, n: usize) -> bool {
+        common::eventually_within(Duration::from_secs(20), || self.count(method) >= n).await
     }
 
     /// A client of the provisioned machine's own server.
@@ -400,6 +425,7 @@ fn provisioning_options(home: &Path, fake: &common::FakeSsh) -> DaemonOptions {
         ssh_bin: fake.bin(),
         machine_bins_dir: Some(fake.bins_dir()),
         machine_service: false,
+        managed_remote: common::managed_remote(),
         machine_health_interval: Duration::from_millis(200),
         machine_health_timeout: Duration::from_secs(2),
         machine_backoff_max: Duration::from_millis(300),
@@ -430,7 +456,36 @@ async fn provisioning_with(
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
     common::init_repo(&work);
-    Provisioning { d, home, fake }
+    let socket = home.path().join("h").join("asterismd.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(asterism_core::rpc::serve(d.clone(), listener));
+    let rpc = Client::connect_unix(&socket).await.unwrap();
+    let _: HelloResult = rpc
+        .call(
+            method::HELLO,
+            HelloParams {
+                proto_version: PROTO_VERSION,
+                client_kind: ClientKind::Cli,
+            },
+        )
+        .await
+        .unwrap();
+    Provisioning { d, home, fake, rpc }
+}
+
+fn kind(err: ClientError) -> ErrorKind {
+    match err {
+        ClientError::Rpc(e) => e.kind(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn new_vm_without_flag() -> ProviderVmChoice {
+    ProviderVmChoice::New {
+        name: "vm-1".into(),
+        options: Default::default(),
+        delete_with_tasks: false,
+    }
 }
 
 fn new_vm(options: Value) -> ProviderVmChoice {
@@ -687,8 +742,12 @@ async fn wake_resumes_hibernated_vm() {
     let p = provisioning().await;
     let id = p.hibernated().await;
 
-    p.d.machines().wake(id).await.unwrap();
+    let woken: Machine = p
+        .call(method::MACHINE_WAKE, MachineIdParams { machine_id: id })
+        .await
+        .unwrap();
 
+    assert_eq!(woken.status.state, MachineState::Ready);
     let calls = p.calls();
     let hibernated = calls.iter().position(|c| c == "machine_provider.hibernate");
     let resumed = calls.iter().position(|c| c == "machine_provider.resume");
@@ -902,4 +961,157 @@ async fn existing_vm_named_like_a_machine_is_not_resumed() {
 
     assert_eq!(err.kind, ErrorKind::InvalidParams);
     assert_eq!(p.count("machine_provider.resume"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_last_task_deletes_owned_vm() {
+    let p = provisioning().await;
+    let m = p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    assert_eq!(m.status.state, MachineState::Ready);
+    let mut events = p.d.subscribe();
+    let (client, task) = p.managed_task().await;
+
+    let _: TaskDeleteResult = client
+        .call(
+            method::TASK_DELETE,
+            TaskDeleteParams {
+                task_id: task.id,
+                delete_branch: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    let removed = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(Event::MachineRemoved { machine_id }) = events.recv().await {
+                break machine_id;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(removed, m.id);
+    assert_eq!(p.count("machine_provider.delete"), 1);
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+    assert!(p.d.machines().list().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_last_task_hibernates_without_flag() {
+    let p = provisioning().await;
+    p.provision_rpc(new_vm_without_flag()).await.unwrap();
+    let (client, task) = p.managed_task().await;
+
+    let _: TaskDeleteResult = client
+        .call(
+            method::TASK_DELETE,
+            TaskDeleteParams {
+                task_id: task.id,
+                delete_branch: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(p.eventually_count("machine_provider.hibernate", 1).await);
+    assert!(common::eventually(|| p.machine().status.state == MachineState::Hibernated).await);
+    assert_eq!(p.count("machine_provider.delete"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_last_active_task_hibernates_vm() {
+    let p = provisioning().await;
+    p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    let (client, task) = p.managed_task().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+
+    let _: Task = client
+        .call(
+            method::TASK_ARCHIVE,
+            TaskArchiveParams {
+                task_id: task.id,
+                force: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(p.eventually_count("machine_provider.hibernate", 1).await);
+    assert!(common::eventually(|| p.machine().status.state == MachineState::Hibernated).await);
+    assert_eq!(p.count("machine_provider.delete"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_recounts_and_hibernates_idle_vm_once() {
+    let mut p = provisioning().await;
+    let m = p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+
+    // A second daemon on the same home, as after a restart.
+    let paths = Paths {
+        home: p.home.path().join("h"),
+    };
+    p.d = Daemon::with_options(paths, provisioning_options(p.home.path(), &p.fake)).unwrap();
+    p.d.machines().start_stored().unwrap();
+
+    assert!(p.eventually_count("machine_provider.hibernate", 1).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(p.count("machine_provider.hibernate"), 1);
+    let machine = p.machine();
+    assert_eq!(machine.id, m.id);
+    assert_eq!(machine.status.state, MachineState::Hibernated);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_provision_after_create_deletes_vm() {
+    let p = provisioning().await;
+    p.fake.fail_on(".part");
+
+    let err = p.provision_rpc(new_vm(json!({}))).await.unwrap_err();
+
+    assert_eq!(kind(err), ErrorKind::MachineOffline);
+    assert_eq!(p.count("machine_provider.create"), 1);
+    assert_eq!(p.count("machine_provider.delete"), 1);
+    let machines: Vec<Machine> = p.call(method::MACHINE_LIST, Value::Null).await.unwrap();
+    assert!(machines.is_empty());
+    assert!(p.store().pending_vms().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discard_refuses_vm_with_tasks() {
+    let p = provisioning().await;
+    let m = p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    p.managed_task().await;
+
+    let err = p
+        .call::<_, Value>(
+            method::MACHINE_DISCARD,
+            MachineIdParams { machine_id: m.id },
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(kind(err), ErrorKind::InvalidParams);
+    assert_eq!(p.count("machine_provider.delete"), 0);
+    assert_eq!(p.machine().status.state, MachineState::Ready);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discard_deletes_vm_without_tasks() {
+    let p = provisioning().await;
+    let m = p.provision_rpc(new_vm(json!({}))).await.unwrap();
+
+    let _: Value = p
+        .call(
+            method::MACHINE_DISCARD,
+            MachineIdParams { machine_id: m.id },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(p.count("machine_provider.delete"), 1);
+    assert!(p.d.machines().list().unwrap().is_empty());
 }

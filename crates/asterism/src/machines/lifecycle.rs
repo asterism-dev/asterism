@@ -40,14 +40,40 @@ impl Machines {
         daemon.hibernate_vm(&p.provider, &p.vm_ref).await?;
         daemon.store().set_machine_hibernated(id, true)?;
         // Replaces the live connection with an idle entry shown as `Hibernated`.
-        self.connect(StoredMachine {
-            provider: Some(StoredProvider {
-                hibernated: true,
-                ..p
-            }),
-            ..stored
-        });
+        self.connect(
+            StoredMachine {
+                provider: Some(StoredProvider {
+                    hibernated: true,
+                    ..p
+                }),
+                ..stored
+            },
+            false,
+        );
         Ok(())
+    }
+
+    /// Applies the lifecycle rules once the managed server archived (`removed: false`) or removed a task.
+    pub(super) async fn recount(&self, id: i64, removed: bool) -> Result<()> {
+        let lifecycle = self.lifecycle(id);
+        let _held = lifecycle.lock().await;
+        let Some(p) = self
+            .daemon()?
+            .store()
+            .machine(id)?
+            .and_then(|m| m.provider)
+            .filter(|p| p.owned && !p.hibernated)
+        else {
+            return Ok(());
+        };
+        let tasks = self.managed_tasks(id, true).await?;
+        if tasks.iter().any(|t| !t.archived) {
+            return Ok(());
+        }
+        if removed && tasks.is_empty() && p.delete_with_tasks {
+            return self.delete_locked(id).await;
+        }
+        self.hibernate_locked(id, false).await
     }
 
     /// Resumes a hibernated VM and returns once its machine is ready again.
@@ -81,14 +107,17 @@ impl Machines {
             daemon.store().set_machine_destination(id, &resumed)?;
         }
         daemon.store().set_machine_hibernated(id, false)?;
-        self.connect(StoredMachine {
-            destination: resumed,
-            provider: Some(StoredProvider {
-                hibernated: false,
-                ..p
-            }),
-            ..stored
-        });
+        self.connect(
+            StoredMachine {
+                destination: resumed,
+                provider: Some(StoredProvider {
+                    hibernated: false,
+                    ..p
+                }),
+                ..stored
+            },
+            false,
+        );
         self.wait_ready(id, PROVISION_READY_TIMEOUT).await
     }
 
@@ -96,12 +125,29 @@ impl Machines {
     pub async fn delete_vm(&self, id: i64) -> Result<()> {
         let lifecycle = self.lifecycle(id);
         let _held = lifecycle.lock().await;
-        let daemon = self.daemon()?;
         match self.managed_tasks(id, true).await {
-            Ok(tasks) if tasks.is_empty() => {}
-            Ok(_) => return self.hibernate_locked(id, true).await,
-            Err(_) => return self.hibernate_locked(id, false).await,
+            Ok(tasks) if tasks.is_empty() => self.delete_locked(id).await,
+            Ok(_) => self.hibernate_locked(id, true).await,
+            Err(_) => self.hibernate_locked(id, false).await,
         }
+    }
+
+    /// Deletes an owned VM whose managed server has no task at all; anything else is refused.
+    pub async fn discard(&self, id: i64) -> Result<()> {
+        let lifecycle = self.lifecycle(id);
+        let _held = lifecycle.lock().await;
+        let tasks = self.managed_tasks(id, true).await?;
+        if !tasks.is_empty() {
+            return Err(Error::new(
+                ErrorKind::InvalidParams,
+                format!("machine {id} still has {} tasks", tasks.len()),
+            ));
+        }
+        self.delete_locked(id).await
+    }
+
+    async fn delete_locked(&self, id: i64) -> Result<()> {
+        let daemon = self.daemon()?;
         let stored = daemon
             .store()
             .machine(id)?

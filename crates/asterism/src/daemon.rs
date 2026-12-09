@@ -86,6 +86,8 @@ pub struct DaemonOptions {
     pub machine_clone_timeout: Duration,
     /// Installs managed servers as a systemd/launchd service; tests turn it off.
     pub machine_service: bool,
+    /// Remote access a managed server gets when its own is unconfigured; tests keep it on loopback.
+    pub managed_remote: RemoteConfig,
 }
 
 impl Default for DaemonOptions {
@@ -112,6 +114,12 @@ impl Default for DaemonOptions {
             machine_call_timeout: Duration::from_secs(30),
             machine_clone_timeout: Duration::from_secs(600),
             machine_service: true,
+            managed_remote: RemoteConfig {
+                enabled: true,
+                bind: "0.0.0.0".into(),
+                port: 7420,
+                ..RemoteConfig::default()
+            },
         }
     }
 }
@@ -223,6 +231,8 @@ impl Daemon {
                     open_deadline: options.machine_open_deadline,
                     call_timeout: options.machine_call_timeout,
                     service: options.machine_service,
+                    managed_remote: options.managed_remote.clone(),
+                    daemon: daemon.clone(),
                     events: events.clone(),
                     installs: Mutex::default(),
                 },

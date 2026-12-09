@@ -379,7 +379,6 @@ async fn remote_peers_get_forbidden_for_local_only_methods() {
         "session.hook",
         "remote.device_list",
         "remote.config_set",
-        "machine.list",
         "machine.add",
         "machine.remove",
         "machine.forget",
@@ -391,6 +390,36 @@ async fn remote_peers_get_forbidden_for_local_only_methods() {
         assert_eq!(reply["error"]["data"]["kind"], "forbidden", "{name}");
     }
     assert_eq!(status(&d).await.state, RemoteState::Listening);
+}
+
+#[tokio::test]
+async fn remote_peer_may_pair_and_wake_but_not_manage() {
+    let d = start().await;
+    let addr = enable(&d).await;
+    let token = token_of(&pair(&d, "phone").await);
+    let mut ws = connect(addr, &token).await;
+    let missing = json!({ "machine_id": 999, "name": "laptop" });
+    for (id, name, params) in [
+        (1, "machine.list", json!({})),
+        (2, "machine.pair", missing.clone()),
+        (3, "machine.wake", missing),
+    ] {
+        let reply = request(&mut ws, id, name, params).await;
+        assert_ne!(
+            reply["error"]["data"]["kind"], "forbidden",
+            "{name}: {reply}"
+        );
+    }
+    let provision = json!({ "provider": "vmfake", "vm": { "kind": "existing", "ref": "a" } });
+    for (id, name, params) in [
+        (4, "machine.add", json!({ "name": "x", "destination": "x" })),
+        (5, "machine.provision", provision),
+        (6, "machine.discard", json!({ "machine_id": 1 })),
+        (7, "machine_provider.list", json!({})),
+    ] {
+        let reply = request(&mut ws, id, name, params).await;
+        assert_eq!(reply["error"]["data"]["kind"], "forbidden", "{name}");
+    }
 }
 
 #[tokio::test]

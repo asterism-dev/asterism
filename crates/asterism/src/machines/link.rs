@@ -79,7 +79,7 @@ impl Machines {
             .await
     }
 
-    async fn call_awake<P: Serialize, T: DeserializeOwned>(
+    pub(super) async fn call_awake<P: Serialize, T: DeserializeOwned>(
         &self,
         machine_id: i64,
         timeout: Duration,
