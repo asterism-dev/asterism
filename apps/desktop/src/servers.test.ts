@@ -10,11 +10,14 @@ import {
   setHomeStatus,
   servers,
   startServers,
+  syncManaged,
+  wakeManaged,
   type SecretStore,
   type ServerEntry,
 } from './servers';
 import { homeServer } from './serverKey';
-import { refresh, state } from './store';
+import { applyEvent, refresh, state } from './store';
+import type { Machine, MachineState } from './types';
 
 interface FakeServer {
   serverId: string;
@@ -62,8 +65,14 @@ function answer(server: FakeServer, method: string): unknown {
   return [];
 }
 
+let homeCalls: { method: string; params: unknown }[];
+
 const homeTransport: Transport = {
-  call: async <T>(method: string) => answer(fakes['home'], method) as T,
+  call: async <T>(method: string, params?: unknown) => {
+    homeCalls.push({ method, params });
+    if (method === 'machine.pair') return { url: 'http://m1:7420/#token=mt', server_id: 'M1' } as T;
+    return answer(fakes['home'], method) as T;
+  },
   attach: () => Promise.reject(new Error('unused')),
   detach: async () => {},
 };
@@ -107,6 +116,7 @@ beforeEach(() => {
   vi.stubGlobal('window', new EventTarget());
   fakes = {};
   sockets = {};
+  homeCalls = [];
   const secretData: Record<string, string> = {};
   secrets = {
     data: secretData,
@@ -120,6 +130,7 @@ beforeEach(() => {
   state.tasks = [];
   state.sessions = [];
   state.projects = [];
+  state.machines = [];
 });
 
 afterEach(() => {
@@ -252,6 +263,85 @@ describe('servers', () => {
     expect(catalog()).toEqual([]);
     expect(secrets.data).toEqual({});
     await expect(apiFor('r1').tasks()).rejects.toMatchObject({ kind: 'disconnected' });
+  });
+});
+
+describe('managed servers', () => {
+  const machine = (state: MachineState): Machine => ({
+    id: 5,
+    server: 'home',
+    name: 'vm',
+    destination: 'vm',
+    created_at: 0,
+    status: {
+      state,
+      platform: null,
+      error: null,
+      update_available: false,
+      protocol: null,
+      server_id: 'M1',
+      service: null,
+    },
+  });
+  const calls = (method: string) => homeCalls.filter((c) => c.method === method);
+
+  beforeEach(() => {
+    setHomeStatus({
+      state: 'connected',
+      hello: { hostname: 'laptop', server_id: 'home' } as never,
+    });
+    fake('ws://m1:7420/ws', 'M1', true, [{ id: 3, project_id: 1, archived: false }]);
+  });
+
+  afterEach(async () => {
+    if (servers.M1) await removeServer('M1');
+  });
+
+  it('syncManaged pairs a ready machine once', async () => {
+    start([]);
+    await syncManaged('home', [machine('ready')]);
+    await syncManaged('home', [machine('ready')]);
+    expect(calls('machine.pair')).toEqual([
+      { method: 'machine.pair', params: { machine_id: 5, name: 'laptop' } },
+    ]);
+    expect(catalog()).toEqual([
+      {
+        id: 'M1',
+        name: 'M1-host',
+        url: 'ws://m1:7420/ws',
+        managedBy: { server: 'home', machine: 5 },
+      },
+    ]);
+  });
+
+  it('syncManaged skips machines that are not ready', async () => {
+    start([]);
+    await syncManaged('home', [machine('hibernated')]);
+    await syncManaged('home', [machine('connecting')]);
+    expect(calls('machine.pair')).toEqual([]);
+    expect(catalog()).toEqual([]);
+  });
+
+  it('machine.removed drops the managed catalog entry', async () => {
+    start([]);
+    state.machines = [machine('ready')];
+    await syncManaged('home', state.machines);
+    await flush();
+    expect(taskKeys()).toEqual(['M1/3']);
+    applyEvent(state, 'home', { method: 'machine.removed', params: { machine_id: 5 } } as never);
+    await syncManaged('home', state.machines);
+    expect(servers.M1).toBeUndefined();
+    expect(catalog()).toEqual([]);
+    expect(secrets.data).toEqual({});
+    expect(taskKeys()).toEqual([]);
+  });
+
+  it('wakeManaged asks the managing server', async () => {
+    start([{ ...entry('M1', 'ws://m1:7420/ws'), managedBy: { server: 'home', machine: 5 } }], {
+      M1: 't',
+    });
+    await wakeManaged('M1');
+    expect(calls('machine.wake')).toEqual([{ method: 'machine.wake', params: { machine_id: 5 } }]);
   });
 });
 

@@ -41,7 +41,7 @@ import {
   toast,
 } from './store';
 import { entityKey, homeServer, keyOf, withServer } from './serverKey';
-import { eventEffects, setHomeStatus, startServers } from './servers';
+import { eventEffects, setHomeStatus, startServers, syncManaged } from './servers';
 import { rowProject, sidebarGroups } from './projects';
 import { colorVar } from './workspaces';
 import { matchAction, type GlobalActionId } from './shortcuts';
@@ -59,6 +59,9 @@ const selectedTask = computed(() =>
   state.selectedTask === null ? null : (findTask(state, state.selectedTask) ?? null),
 );
 const quitRunning = ref<number | null>(null);
+// Until the list loads, a machine event would make syncManaged drop every managed server.
+// A browser cannot keep tokens, so pairing there would only mint devices on every visit.
+let syncsManaged = false;
 const columns = computed(() =>
   sidebar.open ? `${sidebar.width}px 0 minmax(0, 1fr)` : 'minmax(0, 1fr)',
 );
@@ -86,7 +89,11 @@ function onStatus(status: NodeStatus) {
     // Archived tasks keep their layout for a later restore, so only deleted tasks are pruned.
     api
       .machines()
-      .then((machines) => (state.machines = machines.map((m) => withServer(server, m))))
+      .then((machines) => {
+        state.machines = machines.map((m) => withServer(server, m));
+        syncsManaged = inTauri;
+        if (syncsManaged) void syncManaged(server, state.machines);
+      })
       .catch(() => {});
     refresh()
       .then(() => api.allTasks())
@@ -155,6 +162,8 @@ function onEvent(event: NodeEvent) {
   if (inTauri && event.method === 'session.open_url')
     openUrl(event.params.url).catch((err) => toast(errorMessage(err)));
   const waiting = applyEvent(state, server, event);
+  if (syncsManaged && (event.method === 'machine.changed' || event.method === 'machine.removed'))
+    void syncManaged(server, state.machines);
   // Archiving dropped the task's sessions from the store; a restore needs them back.
   if (restored) refresh().catch(() => {});
   if (waiting) notify(waiting).catch(() => {});

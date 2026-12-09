@@ -5,13 +5,22 @@ import { ref } from 'vue';
 import { errorMessage } from '../api';
 import { inTauri } from '../platform';
 import { homeServer } from '../serverKey';
-import { pairServer, removeServer, serverList, serverStatusLabel } from '../servers';
+import {
+  managedFailures,
+  managedState,
+  pairServer,
+  removeServer,
+  serverList,
+  serverStatusLabel,
+  wakeManaged,
+} from '../servers';
 import { toast } from '../store';
 import type { ServerConn } from '../servers';
 
 const pairingUrl = ref('');
 const error = ref<string | null>(null);
 const adding = ref(false);
+const waking = ref<string | null>(null);
 
 const hello = (c: ServerConn) => ('hello' in c.status ? c.status.hello : null);
 
@@ -26,6 +35,17 @@ async function add() {
     error.value = errorMessage(e);
   } finally {
     adding.value = false;
+  }
+}
+
+async function wake(id: string) {
+  waking.value = id;
+  try {
+    await wakeManaged(id);
+  } catch (e) {
+    toast(errorMessage(e));
+  } finally {
+    waking.value = null;
   }
 }
 
@@ -59,13 +79,27 @@ async function remove(c: ServerConn) {
       </p>
       <div v-if="c.entry.id !== homeServer()" class="actions">
         <Button
-          v-if="c.status.state === 'revoked' || c.status.state === 'disconnected'"
+          v-if="managedState(c.entry.id) === 'hibernated'"
+          :disabled="waking === c.entry.id"
+          @click="wake(c.entry.id)"
+        >
+          Wake
+        </Button>
+        <Button
+          v-if="
+            (c.status.state === 'revoked' || c.status.state === 'disconnected') &&
+            managedState(c.entry.id) !== 'hibernated'
+          "
           @click="focusAdd"
         >
           Pair again
         </Button>
         <Button variant="danger" @click="remove(c)">Remove</Button>
       </div>
+    </section>
+    <section v-for="(f, id) in managedFailures" :key="id" class="server">
+      <h3>{{ f.name }}</h3>
+      <p class="error">Could not pair: {{ f.error }}</p>
     </section>
     <section v-if="inTauri">
       <h3>Add server</h3>

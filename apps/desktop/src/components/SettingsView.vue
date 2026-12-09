@@ -317,8 +317,8 @@ async function open(next: Section) {
           <h3>{{ editing.existing ? 'Edit definition' : 'New agent' }}</h3>
           <CustomAgentForm
             :id="editing.id"
-            :server="server"
             :key="editing.key"
+            :server="server"
             :agent="editing.agent"
             :existing="editing.existing"
             @saved="agentSaved"

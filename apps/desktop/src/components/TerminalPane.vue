@@ -5,17 +5,40 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { Button } from '@asterism-dev/lumen';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { apiFor, decodeBase64, errorMessage, RpcError } from '../api';
 import { entityKey } from '../serverKey';
 import { openFile } from '../dock/main';
 import { findFileLinks } from '../fileLinks';
 import { matchAction } from '../shortcuts';
-import { isConnected, refreshServer, state, toast } from '../store';
+import { managedState, serverOnline, servers, serverStatusLabel, wakeManaged } from '../servers';
+import { refreshServer, toast } from '../store';
 
 const props = defineProps<{ server: string; sessionId: number; taskId: number; live: boolean }>();
 const taskKey = entityKey(props.server, props.taskId);
 const api = () => apiFor(props.server);
+
+const online = computed(() => serverOnline(props.server));
+const hibernated = computed(() => managedState(props.server) === 'hibernated');
+const offlineDetail = computed(() => {
+  const conn = servers[props.server];
+  const label = conn ? serverStatusLabel(conn) : '';
+  return label.length <= 80 ? label : '';
+});
+const connecting = computed(() => servers[props.server]?.status.state === 'connecting');
+const waking = ref(false);
+
+async function wake() {
+  waking.value = true;
+  try {
+    await wakeManaged(props.server);
+  } catch (e) {
+    toast(errorMessage(e));
+  } finally {
+    waking.value = false;
+  }
+}
 
 const RESIZE_DEBOUNCE_MS = 50;
 const FINAL_SCREEN_LINES = 2000;
@@ -98,7 +121,7 @@ onMounted(() => {
     fontSize: 13,
     scrollback: 2000,
     cursorBlink: props.live,
-    disableStdin: !props.live,
+    disableStdin: !props.live || !online.value,
   });
   fit = new FitAddon();
   term.loadAddon(fit);
@@ -138,22 +161,20 @@ onMounted(() => {
   fit.fit();
   if (props.live) {
     term.onData((data) => {
-      if (!replaying) void api().send(props.sessionId, data);
+      if (!replaying && online.value) void api().send(props.sessionId, data);
     });
-    if (isConnected(state.node)) attach();
+    if (online.value) attach();
   } else {
     showFinalScreen();
   }
   term.focus();
 });
 
-watch(
-  () => isConnected(state.node),
-  (connected) => {
-    if (connected && props.live) attach();
-    else attached = false;
-  },
-);
+watch(online, (connected) => {
+  if (term) term.options.disableStdin = !props.live || !connected;
+  if (connected && props.live) attach();
+  else attached = false;
+});
 
 onBeforeUnmount(() => {
   disposed = true;
@@ -172,6 +193,16 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="el" class="terminal"></div>
+  <div v-if="live && !online" class="blocked">
+    <template v-if="hibernated">
+      <p>Hibernated</p>
+      <Button :disabled="waking" @click="wake">Wake VM</Button>
+    </template>
+    <template v-else>
+      <p>{{ connecting ? 'Connecting…' : 'Server offline' }}</p>
+      <p v-if="!connecting && offlineDetail" class="muted">{{ offlineDetail }}</p>
+    </template>
+  </div>
 </template>
 
 <style scoped>
@@ -180,5 +211,19 @@ onBeforeUnmount(() => {
   inset: 0;
   padding: 6px;
   background: #111217;
+}
+.blocked {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgb(17 18 23 / 80%);
+  color: #e6e6e6;
+}
+.muted {
+  opacity: 0.7;
 }
 </style>

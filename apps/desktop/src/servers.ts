@@ -1,6 +1,7 @@
 import { reactive } from 'vue';
 import { deleteFailures } from './activity';
 import {
+  apiFor,
   createApi,
   errorMessage,
   registerServer,
@@ -22,13 +23,15 @@ import {
   state,
   toast,
 } from './store';
-import type { HelloResult, NodeEvent, NodeStatus, Session } from './types';
+import type { HelloResult, Machine, MachineState, NodeEvent, NodeStatus, Session } from './types';
 
 /** `url` is the server's socket, `ws(s)://host[:port]/ws`. */
 export interface ServerEntry {
   id: string;
   name: string;
   url: string;
+  /** Set for a server another server manages as a machine; `machine` is its id there. */
+  managedBy?: { server: string; machine: number };
 }
 export type ServerConn = { entry: ServerEntry; status: NodeStatus | { state: 'revoked' } };
 export interface SecretStore {
@@ -50,6 +53,8 @@ const CATALOG_KEY = 'asterism.servers';
 
 /** Home and paired servers by id. */
 export const servers = reactive<Record<string, ServerConn>>({});
+/** Why pairing with a managed server failed, by its server id. */
+export const managedFailures = reactive<Record<string, { name: string; error: string }>>({});
 
 const transports = new Map<string, WsTransport>();
 let options: StartOptions | null = null;
@@ -220,7 +225,12 @@ export async function pairServer(input: string): Promise<ServerEntry> {
   // Protocol-2 servers have no id; their socket url stands in.
   const id = hello.server_id || target.url;
   if (id === homeServer()) throw new Error('This is the home server');
-  const entry: ServerEntry = { id, name: hello.hostname, url: target.url };
+  const entry: ServerEntry = {
+    id,
+    name: hello.hostname,
+    url: target.url,
+    managedBy: servers[id]?.entry.managedBy,
+  };
   await secrets.set(id, target.token);
   disconnect(id);
   servers[id] = { entry, status: { state: 'connecting' } };
@@ -237,6 +247,52 @@ export async function removeServer(id: string): Promise<void> {
   await started().secrets.delete(id);
 }
 
+let syncing = Promise.resolve();
+
+/** Pairs with the ready machines `home` manages and drops entries for machines it no longer has; never rejects. */
+export function syncManaged(home: string, machines: Machine[]): Promise<void> {
+  syncing = syncing.then(() => syncNow(home, machines));
+  return syncing;
+}
+
+async function syncNow(home: string, machines: Machine[]) {
+  const owned = machines.filter((m) => m.server === home);
+  for (const c of Object.values(servers)) {
+    const by = c.entry.managedBy;
+    if (by?.server === home && !owned.some((m) => m.id === by.machine))
+      await removeServer(c.entry.id).catch(() => {});
+  }
+  for (const id of Object.keys(managedFailures))
+    if (!owned.some((m) => m.status.server_id === id)) delete managedFailures[id];
+  for (const m of owned) {
+    const id = m.status.server_id;
+    if (m.status.state !== 'ready' || !id || servers[id]) continue;
+    try {
+      const paired = await apiFor(home).pairMachine(m.id, servers[home]?.entry.name ?? '');
+      const entry = await pairServer(paired.url);
+      servers[entry.id].entry.managedBy = { server: home, machine: m.id };
+      saveCatalog();
+      delete managedFailures[id];
+    } catch (e) {
+      managedFailures[id] = { name: m.name, error: errorMessage(e) };
+    }
+  }
+}
+
+export function managedState(id: string): MachineState | null {
+  const by = servers[id]?.entry.managedBy;
+  if (!by) return null;
+  const m = state.machines.find((m) => m.server === by.server && m.id === by.machine);
+  return m?.status.state ?? null;
+}
+
+export async function wakeManaged(id: string): Promise<void> {
+  const by = servers[id]?.entry.managedBy;
+  if (!by) throw new Error(`${id} is not a managed server`);
+  await apiFor(by.server).wakeMachine(by.machine);
+  wakeServers();
+}
+
 export function wakeServers(): void {
   for (const transport of transports.values()) transport.wake();
   options?.home?.wake?.();
@@ -247,7 +303,9 @@ export function serverOnline(id: string): boolean {
   return !!status && status.state !== 'revoked' && isConnected(status);
 }
 
-export function serverStatusLabel({ status }: ServerConn): string {
+export function serverStatusLabel({ entry, status }: ServerConn): string {
+  const online = status.state !== 'revoked' && isConnected(status);
+  if (!online && managedState(entry.id) === 'hibernated') return 'Hibernated';
   switch (status.state) {
     case 'connected':
     case 'update_available':
