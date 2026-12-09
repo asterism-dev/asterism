@@ -3,24 +3,25 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use asterism_proto::client::{Client, ClientError};
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{
-    method, ClientKind, Event, HelloParams, HelloResult, Machine, MachineState, Role, Session,
+    method, ClientKind, Event, HelloParams, HelloResult, Machine, MachineState, Session,
     SessionListParams, SessionStatus,
 };
 use asterism_proto::{PROTO_VERSION, PROTO_VERSION_PREVIOUS};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Child;
-use tokio::sync::{broadcast, mpsc, oneshot, Notify};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::sync::{broadcast, oneshot, Notify};
+use tokio::task::JoinHandle;
 
 use super::install::{self, InstallError, Ssh};
-use crate::daemon::Daemon;
 use crate::error::Error;
 use crate::lock;
 
@@ -33,17 +34,7 @@ const AUTH_ERRORS: &[&str] = &[
     "REMOTE HOST IDENTIFICATION HAS CHANGED",
 ];
 const SSH_FAILED: i32 = 255;
-const NOT_A_MACHINE: &str = "not an asterism machine daemon";
 const INCOMPATIBLE: &str = "incompatible version";
-
-/// Methods with the protocol version that added them; extend on each protocol bump.
-const ADDED_IN: &[(&str, u32)] = &[];
-
-fn link_supports(protocol: u32, method_name: &str) -> bool {
-    ADDED_IN
-        .iter()
-        .all(|&(added, since)| added != method_name || protocol >= since)
-}
 
 pub(crate) struct Settings {
     pub ssh_bin: PathBuf,
@@ -54,7 +45,6 @@ pub(crate) struct Settings {
     pub open_deadline: Duration,
     pub call_timeout: Duration,
     pub events: broadcast::Sender<Event>,
-    pub daemon: Weak<Daemon>,
     /// Per destination, so `machine.test` never uploads over a running install.
     pub installs: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -114,8 +104,6 @@ pub(crate) struct Shared {
     state: Mutex<State>,
     retry: Notify,
     update_requested: Notify,
-    /// `attach_output` subscribers per remote session id; kept across reconnects.
-    pub(super) outputs: Mutex<HashMap<i64, Vec<mpsc::Sender<Vec<u8>>>>>,
 }
 
 impl Shared {
@@ -132,7 +120,6 @@ impl Shared {
             }),
             retry: Notify::new(),
             update_requested: Notify::new(),
-            outputs: Mutex::default(),
         }
     }
 
@@ -295,18 +282,21 @@ async fn wait_blocked(shared: &Shared) {
     }
 }
 
-/// `session.list` from the machine daemon while there is no ready link; it answers without `hello`.
-pub(crate) async fn sessions_without_hello(shared: &Shared) -> Option<Vec<Session>> {
+/// One call to the machine daemon while there is no ready link; it answers without `hello`.
+pub(crate) async fn call_without_hello<P: Serialize, T: DeserializeOwned>(
+    shared: &Shared,
+    method_name: &str,
+    params: P,
+) -> Option<T> {
     let settings = &shared.settings;
     let key = lock(&shared.state).installed_key.clone()?;
     let link = Link::spawn(settings, &shared.machine().destination, &key).ok()?;
-    let sessions = tokio::time::timeout(
+    let result = tokio::time::timeout(
         settings.health_timeout,
-        link.client
-            .call(method::SESSION_LIST, SessionListParams { task_id: None }),
+        link.client.call(method_name, params),
     )
     .await;
-    sessions.ok()?.ok()
+    result.ok()?.ok()
 }
 
 async fn stop_blocked(shared: &Shared) -> Result<(), Failure> {
@@ -350,9 +340,6 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
             Ok(opened) => opened,
             Err(failure) => return failure,
         };
-        if hello.role != Role::Machine {
-            return Failure::Blocked(NOT_A_MACHINE.into());
-        }
         let mut update_available = link.protocol != PROTO_VERSION;
         if !runs_from(&hello.exe, &key) {
             let sessions = tokio::time::timeout(
@@ -384,40 +371,6 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
         }
         *backoff = INITIAL_BACKOFF.min(settings.backoff_max);
         let client = link.client.clone();
-        let Some(events) = client.take_events() else {
-            return Failure::Offline("the machine's event stream is gone".into());
-        };
-        let Some(requests) = client.take_requests() else {
-            return Failure::Offline("the machine's request stream is gone".into());
-        };
-        // Calls the machine forwards before `peer::serve` starts wait in the client's request queue.
-        if link_supports(link.protocol, method::UPLINK_REGISTER) {
-            match tokio::time::timeout(
-                settings.health_timeout,
-                client.call::<_, Value>(method::UPLINK_REGISTER, Value::Null),
-            )
-            .await
-            {
-                Ok(Ok(_)) => {}
-                // An older daemon kept for its sessions does not forward, so it needs no uplink.
-                Ok(Err(ClientError::Rpc(e))) if e.kind() == ErrorKind::MethodNotFound => {}
-                Ok(Err(e)) => return link.failure(e).await,
-                Err(_) => return Failure::Offline("the machine daemon did not answer".into()),
-            }
-        }
-        match tokio::time::timeout(
-            settings.health_timeout,
-            client.call::<_, Value>(method::SUBSCRIBE, Value::Null),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => return link.failure(e).await,
-            Err(_) => return Failure::Offline("the machine daemon did not answer".into()),
-        }
-        // Dropped with this connection, which aborts the pump.
-        let mut pump = JoinSet::new();
-        pump.spawn(super::link::pump(shared.clone(), client.clone(), events));
         shared.update(|state| {
             state.machine.status.state = MachineState::Ready;
             state.machine.status.error = None;
@@ -431,8 +384,6 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
                 Ok(())
             });
         });
-        // After Ready, so a queued forwarded call that calls back down the pipe finds the client.
-        pump.spawn(super::peer::serve(shared.clone(), client, requests));
         match link.supervise(shared).await {
             Supervised::Lost(failure) => return failure,
             Supervised::Restarting(installed) => {
@@ -458,10 +409,7 @@ pub(crate) async fn test(settings: &Settings, destination: &str) -> Result<Strin
         .await
         .map_err(install_failure)?;
     let key = ensure_installed(settings, &ssh, destination, &platform).await?;
-    let (_link, hello) = Link::open(settings, destination, &key).await?;
-    if hello.role != Role::Machine {
-        return Err(Failure::Blocked(NOT_A_MACHINE.into()));
-    }
+    Link::open(settings, destination, &key).await?;
     Ok(platform.to_string())
 }
 

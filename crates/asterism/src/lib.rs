@@ -27,7 +27,6 @@ pub mod session;
 pub mod status;
 pub mod store;
 
-use asterism_proto::types::Role;
 use daemon::{Daemon, DaemonOptions};
 use paths::Paths;
 
@@ -63,7 +62,6 @@ pub async fn run_with_options(paths: Paths, options: DaemonOptions) -> io::Resul
         }
         std::fs::remove_file(&socket)?;
     }
-    let role = options.role;
     let daemon = Daemon::with_options(paths, options).map_err(io::Error::other)?;
     let listener = UnixListener::bind(&socket)?;
     let recovering = daemon.clone();
@@ -76,15 +74,13 @@ pub async fn run_with_options(paths: Paths, options: DaemonOptions) -> io::Resul
         let daemon = daemon.clone();
         async move { daemon.backfill_origins().await }
     });
-    if role == Role::Node {
-        tokio::spawn(daemon.clone().pr_poll_loop());
-        tokio::spawn(daemon.clone().hibernate_loop());
-        tokio::spawn(daemon.clone().archive_cleanup_loop());
-        tokio::spawn(remote::server::run(daemon.clone()));
-        tokio::spawn(daemon.clone().cleanup_pending_vms());
-        if let Err(e) = daemon.machines().start_stored() {
-            eprintln!("asterismd: starting machine connections failed: {e}");
-        }
+    tokio::spawn(daemon.clone().pr_poll_loop());
+    tokio::spawn(daemon.clone().hibernate_loop());
+    tokio::spawn(daemon.clone().archive_cleanup_loop());
+    tokio::spawn(remote::server::run(daemon.clone()));
+    tokio::spawn(daemon.clone().cleanup_pending_vms());
+    if let Err(e) = daemon.machines().start_stored() {
+        eprintln!("asterismd: starting machine connections failed: {e}");
     }
     tokio::select! {
         _ = rpc::serve(daemon.clone(), listener) => {}

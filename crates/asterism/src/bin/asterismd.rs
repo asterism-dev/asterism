@@ -4,13 +4,9 @@ use std::time::Duration;
 use asterism_core::daemon::DaemonOptions;
 use asterism_core::login_path::{merge_path, probe_login_path};
 use asterism_core::paths::Paths;
-use asterism_proto::types::Role;
 
 fn main() {
-    let role = Role::from_env();
-    if role == Role::Machine {
-        adopt_login_path();
-    }
+    adopt_login_path();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -23,7 +19,6 @@ fn main() {
     };
     let paths = Paths::from_env();
     let options = DaemonOptions {
-        role,
         #[cfg(feature = "test-fixtures")]
         integrations: Some(
             asterism_core::integrations::Integrations::builtin(

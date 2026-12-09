@@ -57,12 +57,13 @@ pub struct AgentConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: EnvPolicy,
-    #[serde(default, skip_serializing_if = "EnvPolicy::is_empty")]
-    pub machine_env: EnvPolicy,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub machine_env_from_local: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hibernate_after_min: Option<u32>,
+    /// Removed with machine task mirroring; still accepted so older files load, and dropped on save.
+    #[serde(default, skip_serializing, rename = "machine_env")]
+    removed_machine_env: Option<EnvPolicy>,
+    #[serde(default, skip_serializing, rename = "machine_env_from_local")]
+    removed_machine_env_from_local: bool,
 }
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -162,6 +163,22 @@ mod tests {
         toml::from_str::<Config>(toml_text)
             .unwrap()
             .env_policy(agent)
+    }
+
+    #[test]
+    fn removed_machine_env_keys_still_load() {
+        let policy = policy(
+            r#"
+            [agents.claude]
+            machine_env_from_local = true
+            [agents.claude.env]
+            remove = ["AWS_*"]
+            [agents.claude.machine_env]
+            set = { A = "1" }
+            "#,
+            "claude",
+        );
+        assert_eq!(policy.remove, ["AWS_*"]);
     }
 
     #[test]

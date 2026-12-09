@@ -85,43 +85,6 @@ pub fn resolved(paths: &Paths, name: &str, schema: &[SettingSpec]) -> Result<Map
     Ok(values)
 }
 
-/// Like `resolved`, but never reads or returns a `Secret` setting.
-pub fn non_secret_values(
-    paths: &Paths,
-    name: &str,
-    schema: &[SettingSpec],
-) -> Result<Map<String, Value>> {
-    let open: Vec<SettingSpec> = schema
-        .iter()
-        .filter(|s| s.kind != SettingType::Secret)
-        .cloned()
-        .collect();
-    resolved(paths, name, &open)
-}
-
-/// What to push to a machine: the hub's value or `null` (reset) for each non-secret key the machine knows.
-pub fn settings_update(
-    hub: &Map<String, Value>,
-    hub_schema: &[SettingSpec],
-    machine_schema: &[SettingSpec],
-) -> Map<String, Value> {
-    let hub_secret = |key: &str| {
-        hub_schema
-            .iter()
-            .any(|s| s.key == key && s.kind == SettingType::Secret)
-    };
-    machine_schema
-        .iter()
-        .filter(|s| s.kind != SettingType::Secret && !hub_secret(&s.key))
-        .map(|s| {
-            (
-                s.key.clone(),
-                hub.get(&s.key).cloned().unwrap_or(Value::Null),
-            )
-        })
-        .collect()
-}
-
 pub fn view(paths: &Paths, name: &str, schema: &[SettingSpec]) -> Result<IntegrationSettings> {
     let is_secret = |key: &str| {
         schema
@@ -255,38 +218,6 @@ mod tests {
 
     fn updates(value: serde_json::Value) -> BTreeMap<String, Value> {
         serde_json::from_value(value).unwrap()
-    }
-
-    #[test]
-    fn non_secret_values_drop_secrets() {
-        let (_dir, paths) = temp_paths();
-        save(
-            &paths,
-            "echo",
-            &schema(),
-            &updates(json!({"token": "hunter2", "verbose": true})),
-        )
-        .unwrap();
-        let values = non_secret_values(&paths, "echo", &schema()).unwrap();
-        assert!(!values.contains_key("token"));
-        assert_eq!(values.get("verbose"), Some(&json!(true)));
-    }
-
-    #[test]
-    fn settings_update_resets_cleared_and_skips_unknown() {
-        let spec = |key: &str, kind: &str| -> SettingSpec {
-            serde_json::from_value(json!({"key": key, "title": key, "type": kind})).unwrap()
-        };
-        let hub_schema = [
-            spec("a", "bool"),
-            spec("b", "bool"),
-            spec("s", "secret"),
-            spec("n", "bool"),
-        ];
-        let machine_schema = [spec("a", "bool"), spec("b", "bool"), spec("s", "secret")];
-        let hub = json!({"a": true, "s": "x", "n": true});
-        let update = settings_update(hub.as_object().unwrap(), &hub_schema, &machine_schema);
-        assert_eq!(Value::Object(update), json!({"a": true, "b": null}));
     }
 
     #[test]

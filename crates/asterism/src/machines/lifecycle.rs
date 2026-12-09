@@ -35,11 +35,11 @@ impl Machines {
             let Some(p) = stored.provider.clone().filter(|p| p.owned && !p.hibernated) else {
                 return Ok(());
             };
-            if !store.machine_active_tasks(id)?.is_empty() {
-                return Ok(());
-            }
             (stored, p)
         };
+        if !self.managed_tasks(id, false).await?.is_empty() {
+            return Ok(());
+        }
         let _: Value = daemon
             .provider_call(
                 &p.provider,
@@ -113,12 +113,16 @@ impl Machines {
         self.wait_ready(id, PROVISION_READY_TIMEOUT).await
     }
 
-    /// Deletes an owned VM, its `known_hosts` entry and its machine row; a task created meanwhile only hibernates it.
+    /// Deletes an owned VM, its `known_hosts` entry and its machine row; a task left, or a server that cannot be asked, only hibernates it.
     pub async fn delete_vm(&self, id: i64) -> Result<()> {
         let lifecycle = self.lifecycle(id);
         let _held = lifecycle.lock().await;
         let daemon = self.daemon()?;
-        if daemon.store().machine_task_count(id)? != 0 {
+        if !self
+            .managed_tasks(id, true)
+            .await
+            .is_ok_and(|tasks| tasks.is_empty())
+        {
             return self.hibernate_locked(id).await;
         }
         let stored = daemon

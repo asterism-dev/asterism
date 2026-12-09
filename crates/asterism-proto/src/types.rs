@@ -97,7 +97,6 @@ pub mod method {
     pub const PR_REFRESH: &str = "pr.refresh";
     pub const PROJECT_BRANCHES: &str = "project.branches";
     pub const PROJECT_UPDATE: &str = "project.update";
-    pub const PROJECT_SET_DEFAULT_MACHINE: &str = "project.set_default_machine";
     pub const PR_SEARCH: &str = "pr.search";
     pub const SESSION_SUBAGENTS: &str = "session.subagents";
     pub const MACHINE_LIST: &str = "machine.list";
@@ -105,12 +104,10 @@ pub mod method {
     pub const MACHINE_REMOVE: &str = "machine.remove";
     pub const MACHINE_FORGET: &str = "machine.forget";
     pub const MACHINE_SET_DELETE_WITH_TASKS: &str = "machine.set_delete_with_tasks";
-    pub const MACHINE_TASKS: &str = "machine.tasks";
     pub const MACHINE_RETRY: &str = "machine.retry";
     pub const MACHINE_TEST: &str = "machine.test";
     pub const MACHINE_UPDATE: &str = "machine.update";
     pub const MACHINE_UPDATE_PREVIEW: &str = "machine.update_preview";
-    pub const UPLINK_REGISTER: &str = "uplink.register";
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -154,21 +151,13 @@ pub struct AgentInfo {
     pub custom_agent: Option<CustomAgent>,
 }
 
+/// `Machine` only marks an old machine daemon; current daemons always report `Node`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     #[default]
     Node,
     Machine,
-}
-
-impl Role {
-    pub fn from_env() -> Self {
-        match std::env::var("ASTERISM_ROLE").as_deref() {
-            Ok("machine") => Self::Machine,
-            _ => Self::Node,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -204,9 +193,6 @@ pub struct Project {
     pub default_base: Option<String>,
     #[serde(default)]
     pub workspace_id: i64,
-    /// Machine preselected for new tasks; `None` means local.
-    #[serde(default)]
-    pub default_machine_id: Option<i64>,
     /// Raw `git remote get-url origin`; clients normalize it to group projects across servers.
     #[serde(default)]
     pub origin_url: Option<String>,
@@ -296,13 +282,6 @@ pub struct ProjectUpdateParams {
     pub project_id: i64,
     #[serde(default)]
     pub default_base: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProjectSetDefaultMachineParams {
-    pub project_id: i64,
-    #[serde(default)]
-    pub machine_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -715,8 +694,6 @@ pub struct Task {
     pub last_activity_at: i64,
     #[serde(default)]
     pub issue: Option<IssueRef>,
-    #[serde(default)]
-    pub machine_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -762,18 +739,6 @@ pub struct TaskCreateParams {
     pub on_conflict: Option<OnConflict>,
     #[serde(default)]
     pub activity_token: Option<String>,
-    #[serde(default)]
-    pub machine_id: Option<i64>,
-    /// Provision a provider VM as the task's machine; excludes `machine_id`.
-    #[serde(default)]
-    pub provider_machine: Option<ProviderMachineChoice>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProviderMachineChoice {
-    pub provider: String,
-    #[serde(flatten)]
-    pub vm: ProviderVmChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1590,10 +1555,6 @@ pub struct AgentConfig {
     #[serde(default)]
     pub env: EnvSettings,
     #[serde(default)]
-    pub machine_env: EnvSettings,
-    #[serde(default)]
-    pub machine_env_from_local: bool,
-    #[serde(default)]
     pub mcp: Option<Value>,
     #[serde(default)]
     pub hooks: Option<Value>,
@@ -1608,10 +1569,6 @@ pub struct AgentConfigRaw {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: EnvSettings,
-    #[serde(default)]
-    pub machine_env: EnvSettings,
-    #[serde(default)]
-    pub machine_env_from_local: bool,
     pub mcp_text: Option<String>,
     pub hooks_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -458,7 +458,7 @@ fn task_new_rejects_agent_with_no_agent() {
 }
 
 #[test]
-fn machine_add_list_remove_and_task_new_on_a_machine() {
+fn machine_add_list_and_remove_needs_the_machine() {
     let node = Node::new();
     // The first call autostarts the daemon, which keeps this ssh so the machine stays unreachable.
     let out = node
@@ -471,16 +471,10 @@ fn machine_add_list_remove_and_task_new_on_a_machine() {
     assert_eq!(added["destination"], "vm.invalid");
     assert_eq!(node.json(&["machine", "list"])[0]["name"], "vm");
 
-    let unknown = node.cmd(&["task", "new", "--no-agent", "x", "--machine", "nope"]);
+    let unknown = node.cmd(&["machine", "remove", "nope"]);
     assert!(stderr(&unknown).contains("no machine with id or name nope"));
-    // Only the remote-task path needs an origin, so this shows the task was routed to the machine.
-    let remote = node.cmd(&["task", "new", "--no-agent", "x", "--machine", "vm"]);
-    assert!(
-        stderr(&remote).contains("project has no origin remote"),
-        "{}",
-        stderr(&remote)
-    );
-
-    assert!(node.cmd(&["machine", "remove", "vm"]).status.success());
-    assert_eq!(node.json(&["machine", "list"]), serde_json::json!([]));
+    // Removing asks the machine's own server for active tasks, which an unreachable machine cannot answer.
+    let offline = node.cmd(&["machine", "remove", "vm"]);
+    assert!(!offline.status.success());
+    assert_eq!(node.json(&["machine", "list"])[0]["name"], "vm");
 }

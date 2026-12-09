@@ -75,7 +75,7 @@ enum Cmd {
     },
     /// Bridge stdin/stdout to the local daemon socket.
     Attach,
-    /// Open a URL in the browser of the computer running the Asterism app; `BROWSER` in machine sessions.
+    /// Open a URL in the browser of the computer running the Asterism app.
     OpenUrl { url: String },
     /// Report a normalized agent hook event for the current session; never fails.
     Hook {
@@ -228,9 +228,6 @@ enum TaskCmd {
         /// Create the task from an issue, e.g. linear:TRA-1343 or github-issues:#42.
         #[arg(long)]
         issue: Option<String>,
-        /// Run the task on this machine (id or name) instead of locally.
-        #[arg(long)]
-        machine: Option<String>,
     },
     List {
         #[arg(long)]
@@ -461,15 +458,10 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
             prompt,
             base,
             issue,
-            machine,
         }) => {
             let title = title.or(title_flag);
             let agent = (!no_agent).then(|| agent.unwrap_or_else(|| "claude".into()));
             let project_id = resolve_project(&client, project).await?;
-            let machine_id = match machine {
-                Some(m) => Some(resolve_machine(&client, &m).await?),
-                None => None,
-            };
             // Also fetches origin, so the default and `--base origin/…` see the remote's current state.
             let branches: ProjectBranches = client
                 .call(method::PROJECT_BRANCHES, ProjectIdParams { project_id })
@@ -506,7 +498,6 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
                             url: details.url,
                             branch: Some(details.branch).filter(|b| !b.is_empty()),
                         }),
-                        machine_id,
                         ..Default::default()
                     }
                 }
@@ -521,7 +512,6 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
                         agent,
                         base,
                         issue: None,
-                        machine_id,
                         ..Default::default()
                     }
                 }

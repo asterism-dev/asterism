@@ -80,11 +80,6 @@ pub fn load(paths: &Paths, integrations: &Integrations, agent: &str) -> Result<A
             remove: entry.env.remove,
             set: entry.env.set,
         },
-        machine_env: EnvSettings {
-            remove: entry.machine_env.remove,
-            set: entry.machine_env.set,
-        },
-        machine_env_from_local: entry.machine_env_from_local,
         mcp: read_json(&paths.agent_mcp(agent))?,
         hooks: read_json(&paths.agent_hooks(agent))?,
         hibernate_after_min: entry.hibernate_after_min,
@@ -101,11 +96,6 @@ pub fn load_raw(paths: &Paths, integrations: &Integrations, agent: &str) -> Resu
             remove: entry.env.remove,
             set: entry.env.set,
         },
-        machine_env: EnvSettings {
-            remove: entry.machine_env.remove,
-            set: entry.machine_env.set,
-        },
-        machine_env_from_local: entry.machine_env_from_local,
         mcp_text: read_text(&paths.agent_mcp(agent))?,
         hooks_text: read_text(&paths.agent_hooks(agent))?,
         hibernate_after_min: entry.hibernate_after_min,
@@ -171,7 +161,6 @@ pub fn validate(
         }
     }
     validate_env(&config.env)?;
-    validate_env(&config.machine_env)?;
     if let Some(mcp) = &config.mcp {
         if !mcp.get("mcpServers").is_some_and(Value::is_object) {
             return Err(invalid(
@@ -240,11 +229,6 @@ pub fn save(
         remove: config.env.remove.clone(),
         set: config.env.set.clone(),
     };
-    entry.machine_env = EnvPolicy {
-        remove: config.machine_env.remove.clone(),
-        set: config.machine_env.set.clone(),
-    };
-    entry.machine_env_from_local = config.machine_env_from_local;
     entry.hibernate_after_min = config.hibernate_after_min;
     write_config(paths, &file)?;
     write_or_remove(&paths.agent_mcp(agent), config.mcp.as_ref())?;
@@ -428,11 +412,6 @@ mod tests {
                 remove: vec!["AWS_*".into()],
                 set: [("FOO".to_string(), "bar".to_string())].into(),
             },
-            machine_env: EnvSettings {
-                remove: vec!["GH_*".into()],
-                set: [("ON_MACHINE".to_string(), "1".to_string())].into(),
-            },
-            machine_env_from_local: true,
             mcp: Some(json!({"mcpServers": {"fs": {"command": "npx", "args": ["fs-mcp"]}}})),
             hooks: Some(
                 json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}),
@@ -534,13 +513,6 @@ mod tests {
             AgentConfig {
                 env: EnvSettings {
                     remove: vec!["A\0".into()],
-                    ..Default::default()
-                },
-                ..claude_config()
-            },
-            AgentConfig {
-                machine_env: EnvSettings {
-                    set: [("A=B".to_string(), "x".to_string())].into(),
                     ..Default::default()
                 },
                 ..claude_config()
@@ -724,8 +696,6 @@ mod tests {
         let raw = load_raw(&paths, &integrations(), "claude").unwrap();
         assert_eq!(raw.args, claude_config().args);
         assert_eq!(raw.env, claude_config().env);
-        assert_eq!(raw.machine_env, claude_config().machine_env);
-        assert!(raw.machine_env_from_local);
         assert_eq!(raw.hooks_text.as_deref(), Some("{ not json"));
     }
 

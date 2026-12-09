@@ -2,7 +2,6 @@ pub mod conn;
 pub mod install;
 mod lifecycle;
 mod link;
-pub(crate) mod peer;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -12,9 +11,11 @@ use asterism_proto::client::Client;
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{
     method, Event, Machine, MachineForgetResult, MachineProvider, MachineSessionRef, MachineState,
-    MachineStatus, MachineTestResult, MachineUpdatePreview, Role, Session, SessionListParams,
-    SessionStatus, Task,
+    MachineStatus, MachineTestResult, MachineUpdatePreview, Session, SessionListParams,
+    SessionStatus, Task, TaskListParams,
 };
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
@@ -35,17 +36,15 @@ struct Live {
 /// Registered machines and one supervised connection task per machine.
 pub struct Machines {
     daemon: Weak<Daemon>,
-    role: Role,
     settings: Arc<Settings>,
     live: Mutex<HashMap<i64, Live>>,
     lifecycle: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Machines {
-    pub(crate) fn new(daemon: Weak<Daemon>, role: Role, settings: Settings) -> Self {
+    pub(crate) fn new(daemon: Weak<Daemon>, settings: Settings) -> Self {
         Self {
             daemon,
-            role,
             settings: Arc::new(settings),
             live: Mutex::new(HashMap::new()),
             lifecycle: Mutex::new(HashMap::new()),
@@ -56,17 +55,6 @@ impl Machines {
         self.daemon
             .upgrade()
             .ok_or_else(|| Error::new(ErrorKind::Internal, "the daemon is shutting down"))
-    }
-
-    /// Only a node opens ssh connections; a machine daemon must never reach further hosts.
-    fn require_node(&self) -> Result<()> {
-        if self.role != Role::Node {
-            return Err(Error::new(
-                ErrorKind::Forbidden,
-                "machines can only be managed from a node",
-            ));
-        }
-        Ok(())
     }
 
     pub fn list(&self) -> Result<Vec<Machine>> {
@@ -100,7 +88,6 @@ impl Machines {
         destination: &str,
         provider: Option<StoredProvider>,
     ) -> Result<Machine> {
-        self.require_node()?;
         let name = name.trim();
         if name.is_empty() {
             return Err(Error::new(ErrorKind::InvalidParams, "name is empty"));
@@ -124,7 +111,6 @@ impl Machines {
     }
 
     pub fn start_stored(&self) -> Result<()> {
-        self.require_node()?;
         let stored = self.daemon()?.store().machines()?;
         for m in stored {
             self.connect(m);
@@ -133,7 +119,6 @@ impl Machines {
     }
 
     pub fn set_delete_with_tasks(&self, id: i64, on: bool) -> Result<Machine> {
-        self.require_node()?;
         let daemon = self.daemon()?;
         let store = daemon.store();
         let owned = store
@@ -179,28 +164,11 @@ impl Machines {
     }
 
     fn remove_row_and_connection(&self, id: i64) -> Result<()> {
-        let daemon = self.daemon()?;
-        let cleared = {
-            let store = daemon.store();
-            let pointing: Vec<i64> = store
-                .projects()?
-                .into_iter()
-                .filter(|p| p.default_machine_id == Some(id))
-                .map(|p| p.id)
-                .collect();
-            if !store.remove_machine(id)? {
-                return Err(Error::new(
-                    ErrorKind::NotFound,
-                    format!("no machine with id {id}"),
-                ));
-            }
-            pointing
-                .into_iter()
-                .filter_map(|p| store.project(p).transpose())
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        for project in cleared {
-            daemon.emit(Event::ProjectChanged(project));
+        if !self.daemon()?.store().remove_machine(id)? {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                format!("no machine with id {id}"),
+            ));
         }
         // Aborting drops the task's ssh children, which are killed on drop.
         if let Some(live) = lock(&self.live).remove(&id) {
@@ -210,22 +178,29 @@ impl Machines {
         Ok(())
     }
 
+    /// Refuses while the machine's own server still has active tasks; a hibernated VM has none by construction.
     pub async fn remove(&self, id: i64) -> Result<()> {
         let lifecycle = self.lifecycle(id);
         let _held = lifecycle.lock().await;
-        let (active, name) = {
-            let daemon = self.daemon()?;
-            let store = daemon.store();
-            let name = store
-                .machine(id)?
-                .map_or_else(|| id.to_string(), |m| m.name);
-            (store.machine_active_tasks(id)?, name)
-        };
-        if !active.is_empty() {
-            return Err(Error::new(
-                ErrorKind::InvalidParams,
-                format!("machine {name} still has {} active tasks", active.len()),
-            ));
+        let stored =
+            self.daemon()?.store().machine(id)?.ok_or_else(|| {
+                Error::new(ErrorKind::NotFound, format!("no machine with id {id}"))
+            })?;
+        if !stored.provider.is_some_and(|p| p.hibernated) {
+            let active = self
+                .managed_tasks(id, false)
+                .await
+                .map_err(|e| Error::new(ErrorKind::MachineOffline, e.message))?;
+            if !active.is_empty() {
+                return Err(Error::new(
+                    ErrorKind::InvalidParams,
+                    format!(
+                        "machine {} still has {} active tasks",
+                        stored.name,
+                        active.len()
+                    ),
+                ));
+            }
         }
         self.remove_row_and_connection(id)?;
         let _ = self
@@ -235,21 +210,9 @@ impl Machines {
         Ok(())
     }
 
-    /// Removes a machine that is gone for good: its active tasks are archived on the hub without asking it.
+    /// Removes a machine that is gone for good, without contacting it.
     pub async fn forget(&self, id: i64) -> Result<MachineForgetResult> {
-        let daemon = self.daemon()?;
-        let active = {
-            let store = daemon.store();
-            if store.machine(id)?.is_none() {
-                return Err(Error::new(
-                    ErrorKind::NotFound,
-                    format!("no machine with id {id}"),
-                ));
-            }
-            store.machine_active_tasks(id)?
-        };
         {
-            // Held only here: archiving below takes it again to hibernate.
             let lifecycle = self.lifecycle(id);
             let _held = lifecycle.lock().await;
             self.remove_row_and_connection(id)?;
@@ -258,28 +221,12 @@ impl Machines {
             .settings
             .events
             .send(Event::MachineRemoved { machine_id: id });
-        // With the row gone, archiving finds no machine to ask and archives locally.
-        for task_id in &active {
-            daemon.archive_task(*task_id).await?;
-        }
         Ok(MachineForgetResult {
-            archived_task_ids: active,
+            archived_task_ids: Vec::new(),
         })
     }
 
-    pub fn tasks(&self, id: i64) -> Result<Vec<Task>> {
-        let daemon = self.daemon()?;
-        let store = daemon.store();
-        store
-            .machine_active_tasks(id)?
-            .into_iter()
-            .filter_map(|task_id| store.task(task_id).transpose())
-            .collect::<std::result::Result<_, _>>()
-            .map_err(Into::into)
-    }
-
     pub async fn retry(&self, id: i64) -> Result<()> {
-        self.require_node()?;
         self.wake(id).await?;
         match lock(&self.live).get(&id) {
             Some(live) => {
@@ -294,7 +241,6 @@ impl Machines {
     }
 
     pub async fn test(&self, destination: &str) -> Result<MachineTestResult> {
-        self.require_node()?;
         check_destination(destination)?;
         let platform = conn::test(&self.settings, destination)
             .await
@@ -304,65 +250,71 @@ impl Machines {
 
     /// Which of the machine's running sessions an update resumes and which it ends.
     pub async fn update_preview(&self, id: i64) -> Result<MachineUpdatePreview> {
-        self.require_node()?;
         self.wake(id).await?;
         let shared = self.shared(id)?;
-        let listed = match self
-            .call::<_, Vec<Session>>(
+        let sessions: Vec<Session> = self
+            .call_or_without_hello(
+                &shared,
                 id,
                 method::SESSION_LIST,
                 SessionListParams { task_id: None },
             )
             .await
-        {
-            Ok(sessions) => Some(sessions),
-            Err(_) => conn::sessions_without_hello(&shared).await,
-        };
-        let daemon = self.daemon()?;
-        let store = daemon.store();
-        let mut entries = Vec::new();
-        let Some(sessions) = listed else {
-            // Unreachable: the hub's own mirrors, with unknown resumability.
-            for task_id in store.machine_active_tasks(id)? {
-                let Some(task) = store.task(task_id)? else {
-                    continue;
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::MachineOffline,
+                    format!("machine {} is offline", shared.machine().name),
+                )
+            })?;
+        let tasks: Vec<Task> = self
+            .call_or_without_hello(
+                &shared,
+                id,
+                method::TASK_LIST,
+                TaskListParams {
+                    project_id: None,
+                    include_archived: true,
+                },
+            )
+            .await
+            .unwrap_or_default();
+        let entries = sessions
+            .into_iter()
+            .filter(|session| running(session.status))
+            .map(|session| {
+                let task_title = tasks
+                    .iter()
+                    .find(|t| t.id == session.task_id)
+                    .map(|t| t.title.clone())
+                    .unwrap_or_default();
+                let entry = MachineSessionRef {
+                    session_id: session.id,
+                    task_id: session.task_id,
+                    task_title,
+                    kind: session.kind,
                 };
-                for stored in store.sessions(Some(task_id))? {
-                    if running(stored.session.status) {
-                        let entry = MachineSessionRef {
-                            session_id: stored.session.id,
-                            task_id,
-                            task_title: task.title.clone(),
-                            kind: stored.session.kind,
-                        };
-                        entries.push((entry, None));
-                    }
-                }
-            }
-            return Ok(split_preview(entries, false));
-        };
-        for session in sessions {
-            if !running(session.status) {
-                continue;
-            }
-            let task = match store.task_by_remote(id, session.task_id)? {
-                Some(task_id) => store.task(task_id)?,
-                None => None,
-            };
-            let entry = MachineSessionRef {
-                session_id: store.session_by_remote(id, session.id)?.unwrap_or(0),
-                task_id: task.as_ref().map_or(0, |t| t.id),
-                task_title: task.map(|t| t.title).unwrap_or_default(),
-                kind: session.kind,
-            };
-            entries.push((entry, session.resumable));
+                (entry, session.resumable)
+            })
+            .collect();
+        Ok(split_preview(entries))
+    }
+
+    /// Falls back to a connection without `hello`, which a blocked machine daemon still answers.
+    async fn call_or_without_hello<P: Serialize + Clone, T: DeserializeOwned>(
+        &self,
+        shared: &Shared,
+        id: i64,
+        method: &str,
+        params: P,
+    ) -> Option<T> {
+        match self.call(id, method, params.clone()).await {
+            Ok(result) => Some(result),
+            Err(_) => conn::call_without_hello(shared, method, params).await,
         }
-        Ok(split_preview(entries, true))
     }
 
     /// Restarts the machine daemon on the current build; returns once the machine is ready on it.
     pub async fn update(&self, id: i64) -> Result<()> {
-        self.require_node()?;
         self.wake(id).await?;
         self.shared(id)?.request_update().await
     }
@@ -428,12 +380,9 @@ fn running(status: SessionStatus) -> bool {
 }
 
 /// Sessions of unknown resumability are listed under `end`, which makes the preview inexact.
-fn split_preview(
-    entries: Vec<(MachineSessionRef, Option<bool>)>,
-    from_machine: bool,
-) -> MachineUpdatePreview {
+fn split_preview(entries: Vec<(MachineSessionRef, Option<bool>)>) -> MachineUpdatePreview {
     let mut preview = MachineUpdatePreview {
-        exact: from_machine,
+        exact: true,
         ..Default::default()
     };
     for (entry, resumable) in entries {
@@ -499,19 +448,15 @@ mod tests {
 
     #[test]
     fn unknown_resumability_ends_and_is_not_exact() {
-        let preview = split_preview(
-            vec![
-                (entry(1), Some(true)),
-                (entry(2), None),
-                (entry(3), Some(false)),
-            ],
-            true,
-        );
+        let preview = split_preview(vec![
+            (entry(1), Some(true)),
+            (entry(2), None),
+            (entry(3), Some(false)),
+        ]);
         assert_eq!(preview.resume, vec![entry(1)]);
         assert_eq!(preview.end, vec![entry(2), entry(3)]);
         assert!(!preview.exact);
-        let known = split_preview(vec![(entry(1), Some(true)), (entry(3), Some(false))], true);
+        let known = split_preview(vec![(entry(1), Some(true)), (entry(3), Some(false))]);
         assert!(known.exact);
-        assert!(!split_preview(vec![(entry(1), Some(true))], false).exact);
     }
 }

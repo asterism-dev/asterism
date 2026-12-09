@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::integrations::protocol::{
@@ -36,7 +35,6 @@ use crate::{git, hibernate, lock, node_settings, repo_source, status};
 
 mod activity;
 mod provision;
-mod remote_task;
 mod review;
 mod worktree_conflict;
 
@@ -76,7 +74,6 @@ pub struct DaemonOptions {
     pub remote_retry: Duration,
     /// The Tailscale CLI used for `tailscale serve`; tests inject a fake.
     pub tailscale_bin: Option<PathBuf>,
-    pub role: Role,
     pub ssh_bin: PathBuf,
     pub keygen_bin: PathBuf,
     pub machine_bins_dir: Option<PathBuf>,
@@ -86,7 +83,6 @@ pub struct DaemonOptions {
     pub machine_open_deadline: Duration,
     pub machine_call_timeout: Duration,
     pub machine_clone_timeout: Duration,
-    pub uplink_timeout: Duration,
 }
 
 impl Default for DaemonOptions {
@@ -102,7 +98,6 @@ impl Default for DaemonOptions {
             mobile_dir: default_mobile_dir(),
             remote_retry: Duration::from_secs(30),
             tailscale_bin: Some(crate::remote::tailscale::default_bin()),
-            role: Role::default(),
             ssh_bin: crate::machines::install::default_ssh_bin(),
             keygen_bin: crate::machines::install::default_keygen_bin(),
             machine_bins_dir: crate::machines::install::default_bins_dir(),
@@ -113,7 +108,6 @@ impl Default for DaemonOptions {
             machine_open_deadline: Duration::from_secs(30),
             machine_call_timeout: Duration::from_secs(30),
             machine_clone_timeout: Duration::from_secs(600),
-            uplink_timeout: Duration::from_secs(45),
         }
     }
 }
@@ -142,7 +136,6 @@ fn tool_path() -> Result<(PathBuf, String)> {
 }
 
 // `BROWSER` must name one executable: agents exec it with the URL as its only argument.
-const BROWSER_HELPER: &str = "#!/bin/sh\nexec \"$ASTERISM_CLI\" open-url \"$1\"\n";
 
 pub fn default_cli() -> PathBuf {
     tool_path()
@@ -181,8 +174,6 @@ pub struct Daemon {
     next_activity_id: AtomicI64,
     pub(crate) remote: crate::remote::Hub,
     machines: crate::machines::Machines,
-    /// On a machine, the hub's connection; weak so a closed connection never lingers here.
-    uplink: Mutex<Weak<crate::rpc::Uplink>>,
 }
 
 #[derive(Default)]
@@ -215,16 +206,9 @@ impl Daemon {
             .integrations
             .take()
             .unwrap_or_else(|| Integrations::builtin(default_cli(), &paths));
-        // A machine only runs agents; the hub serves forges, task sources and providers.
-        let integrations = if options.role == Role::Machine {
-            integrations.agents_only()
-        } else {
-            integrations
-        };
         Ok(Arc::new_cyclic(move |daemon| {
             let machines = crate::machines::Machines::new(
                 daemon.clone(),
-                options.role,
                 crate::machines::conn::Settings {
                     ssh_bin: options.ssh_bin.clone(),
                     bins_dir: options.machine_bins_dir.clone(),
@@ -233,7 +217,6 @@ impl Daemon {
                     backoff_max: options.machine_backoff_max,
                     open_deadline: options.machine_open_deadline,
                     call_timeout: options.machine_call_timeout,
-                    daemon: daemon.clone(),
                     events: events.clone(),
                     installs: Mutex::default(),
                 },
@@ -256,7 +239,6 @@ impl Daemon {
                 next_activity_id: AtomicI64::new(1),
                 remote: crate::remote::Hub::new(),
                 machines,
-                uplink: Mutex::new(Weak::new()),
             }
         }))
     }
@@ -328,27 +310,6 @@ impl Daemon {
 
     pub fn machines(&self) -> &crate::machines::Machines {
         &self.machines
-    }
-
-    pub(crate) fn role(&self) -> Role {
-        self.options.role
-    }
-
-    pub(crate) fn uplink_timeout(&self) -> Duration {
-        self.options.uplink_timeout
-    }
-
-    /// Fails the calls still waiting on a replaced uplink, which may be half-open.
-    pub(crate) fn set_uplink(&self, uplink: &Arc<crate::rpc::Uplink>) {
-        let mut current = crate::lock(&self.uplink);
-        if let Some(previous) = current.upgrade().filter(|p| !Arc::ptr_eq(p, uplink)) {
-            previous.close();
-        }
-        *current = Arc::downgrade(uplink);
-    }
-
-    pub(crate) fn uplink(&self) -> Option<Arc<crate::rpc::Uplink>> {
-        crate::lock(&self.uplink).upgrade()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -448,7 +409,7 @@ impl Daemon {
                 .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned()),
             os: std::env::consts::OS.into(),
             agents: self.agent_infos(),
-            role: self.options.role,
+            role: Role::Node,
             exe: std::env::current_exe()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default(),
@@ -610,27 +571,6 @@ impl Daemon {
         let project = {
             let store = self.store();
             store.set_project_default_base(params.project_id, base)?;
-            store
-                .project(params.project_id)?
-                .ok_or_else(|| not_found("project", params.project_id))?
-        };
-        self.emit(Event::ProjectChanged(project.clone()));
-        Ok(project)
-    }
-
-    pub fn set_project_default_machine(
-        &self,
-        params: ProjectSetDefaultMachineParams,
-    ) -> Result<Project> {
-        let project = {
-            let store = self.store();
-            if let Some(id) = params.machine_id {
-                store.machine(id)?.ok_or_else(|| not_found("machine", id))?;
-            }
-            store
-                .project(params.project_id)?
-                .ok_or_else(|| not_found("project", params.project_id))?;
-            store.set_project_default_machine(params.project_id, params.machine_id)?;
             store
                 .project(params.project_id)?
                 .ok_or_else(|| not_found("project", params.project_id))?
@@ -1389,22 +1329,6 @@ impl Daemon {
         self: &Arc<Self>,
         params: TaskCreateParams,
     ) -> Result<TaskCreateResult> {
-        if let Some(choice) = params.provider_machine.clone() {
-            if params.machine_id.is_some() {
-                return Err(Error::new(
-                    ErrorKind::InvalidParams,
-                    "machine_id cannot be combined with provider_machine",
-                ));
-            }
-            // Detached, so a dropped call cannot stop provisioning halfway and leave a VM behind.
-            let daemon = self.clone();
-            return tokio::spawn(async move { daemon.create_provider_task(choice, params).await })
-                .await
-                .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
-        }
-        if let Some(machine_id) = params.machine_id {
-            return self.create_remote_task(machine_id, params).await;
-        }
         // Its git calls block; on a runtime worker they stall this daemon's connections, e.g. a machine's health check.
         let daemon = self.clone();
         let runtime = tokio::runtime::Handle::current();
@@ -1970,62 +1894,25 @@ impl Daemon {
         if task.archived {
             return Ok(task);
         }
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            let params = TaskArchiveParams {
-                task_id: remote,
-                force: false,
-            };
-            match self
-                .machines()
-                .call::<_, Task>(machine, method::TASK_ARCHIVE, params)
-                .await
-            {
-                // The machine was forgotten or no longer has the task, so only the hub's side is left.
-                Err(e) if e.kind != ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-            // The machine's exit events may never arrive if the link drops now, and reconcile skips archived tasks.
-            let mirrors = self.store().sessions(Some(task_id))?;
-            for stored in mirrors {
-                if stored.session.status != SessionStatus::Exited {
-                    self.apply_session_status(stored.session.id, SessionStatus::Exited);
-                }
-            }
-        } else {
-            let sessions = self.store().sessions(Some(task_id))?;
-            for stored in sessions {
-                if let Ok(live) = self.live(stored.session.id) {
-                    live.stopping.store(true, Ordering::Relaxed);
-                    let _ = live.pty.kill();
-                } else if stored.session.status == SessionStatus::Hibernated {
-                    self.store()
-                        .set_session_status(stored.session.id, SessionStatus::Exited)?;
-                    self.emit(Event::SessionStatusChanged {
-                        session_id: stored.session.id,
-                        status: SessionStatus::Exited,
-                    });
-                }
+        let sessions = self.store().sessions(Some(task_id))?;
+        for stored in sessions {
+            if let Ok(live) = self.live(stored.session.id) {
+                live.stopping.store(true, Ordering::Relaxed);
+                let _ = live.pty.kill();
+            } else if stored.session.status == SessionStatus::Hibernated {
+                self.store()
+                    .set_session_status(stored.session.id, SessionStatus::Exited)?;
+                self.emit(Event::SessionStatusChanged {
+                    session_id: stored.session.id,
+                    status: SessionStatus::Exited,
+                });
             }
         }
         self.store().set_task_archived(task_id)?;
         self.drop_pr(task_id);
         let task = self.task(task_id)?;
         self.emit(Event::TaskChanged(task.clone()));
-        if let Some(machine) = task.machine_id {
-            // The VM stays running and the next archive retries.
-            if let Err(e) = self.machines().hibernate_if_idle(machine).await {
-                let name = self.machine_name(machine);
-                eprintln!("asterismd: hibernating machine {name}: {e}");
-            }
-        }
         Ok(task)
-    }
-
-    fn machine_name(&self, id: i64) -> String {
-        match self.store().machine(id) {
-            Ok(Some(m)) => m.name,
-            _ => id.to_string(),
-        }
     }
 
     pub async fn archive_cleanup_loop(self: Arc<Self>) {
@@ -2044,10 +1931,6 @@ impl Daemon {
             return Ok(());
         };
         let due = self.store().archived_due(now - i64::from(hours) * 3600)?;
-        // The delete check wakes hibernated VMs, and skipped tasks leave them running.
-        let mut machines: Vec<i64> = due.iter().filter_map(|t| t.machine_id).collect();
-        machines.sort_unstable();
-        machines.dedup();
         for task in due {
             let check = match self.delete_check(task.id).await {
                 Ok(check) => check,
@@ -2077,12 +1960,6 @@ impl Daemon {
                 Err(e) => eprintln!("asterismd: archive cleanup of task {} failed: {e}", task.id),
             }
         }
-        for machine in machines {
-            if let Err(e) = self.machines().hibernate_if_idle(machine).await {
-                let name = self.machine_name(machine);
-                eprintln!("asterismd: hibernating machine {name}: {e}");
-            }
-        }
         Ok(())
     }
 
@@ -2091,18 +1968,7 @@ impl Daemon {
         if !task.archived {
             return Ok(task);
         }
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            if self.store().machine(machine)?.is_none() {
-                return Err(Error::new(ErrorKind::NotFound, "machine is gone"));
-            }
-            let params = TaskIdParams { task_id: remote };
-            let _: Task = self
-                .machines()
-                .call(machine, method::TASK_RESTORE, params)
-                .await?;
-        } else {
-            self.off_runtime(move |d| d.restore_worktree(&task)).await?;
-        }
+        self.off_runtime(move |d| d.restore_worktree(&task)).await?;
         self.store().set_task_active(task_id)?;
         let task = self.task(task_id)?;
         self.emit(Event::TaskChanged(task.clone()));
@@ -2143,13 +2009,6 @@ impl Daemon {
     }
 
     pub async fn delete_check(self: &Arc<Self>, task_id: i64) -> Result<TaskDeleteCheck> {
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            let params = TaskIdParams { task_id: remote };
-            return self
-                .machines()
-                .call(machine, method::TASK_DELETE_CHECK, params)
-                .await;
-        }
         self.off_runtime(move |d| d.local_delete_check(task_id))
             .await
     }
@@ -2178,55 +2037,8 @@ impl Daemon {
         task_id: i64,
         delete_branch: bool,
     ) -> Result<TaskDeleteResult> {
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            if self.deletes_vm_with_task(machine)? {
-                // The worktree goes with the VM, so the machine is not asked.
-                self.forget_task(task_id)?;
-                let warning = self.machines().delete_vm(machine).await.err().map(|e| {
-                    let name = self.machine_name(machine);
-                    format!("task deleted, but deleting VM {name} failed: {}", e.message)
-                });
-                return Ok(TaskDeleteResult { warning });
-            }
-            let params = TaskDeleteParams {
-                task_id: remote,
-                delete_branch,
-            };
-            let mut result = match self
-                .machines()
-                .call(machine, method::TASK_DELETE, params)
-                .await
-            {
-                // The machine was removed or no longer has the task, so nothing is left to delete there.
-                Err(e) if e.kind == ErrorKind::NotFound => TaskDeleteResult { warning: None },
-                other => other?,
-            };
-            self.forget_task(task_id)?;
-            if let Err(e) = self.machines().hibernate_if_idle(machine).await {
-                let name = self.machine_name(machine);
-                let failed = format!(
-                    "task deleted, but hibernating VM {name} failed: {}",
-                    e.message
-                );
-                result.warning = Some(match result.warning {
-                    Some(w) => format!("{w}; {failed}"),
-                    None => failed,
-                });
-            }
-            return Ok(result);
-        }
         self.off_runtime(move |d| d.delete_local_task(task_id, delete_branch))
             .await
-    }
-
-    /// Whether the task about to be deleted is the last one on an owned VM that goes with its tasks.
-    fn deletes_vm_with_task(&self, machine: i64) -> Result<bool> {
-        let store = self.store();
-        let flagged = store
-            .machine(machine)?
-            .and_then(|m| m.provider)
-            .is_some_and(|p| p.owned && p.delete_with_tasks);
-        Ok(flagged && store.machine_task_count(machine)? == 1)
     }
 
     fn delete_local_task(&self, task_id: i64, delete_branch: bool) -> Result<TaskDeleteResult> {
@@ -2418,13 +2230,6 @@ impl Daemon {
     }
 
     pub async fn diff(self: &Arc<Self>, task_id: i64) -> Result<TaskDiffResult> {
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            let params = TaskIdParams { task_id: remote };
-            return self
-                .machines()
-                .call(machine, method::TASK_DIFF, params)
-                .await;
-        }
         self.off_runtime(move |d| {
             let task = d.task(task_id)?;
             let base = d.effective_base(&d.project_path(task.project_id)?, &task);
@@ -2436,16 +2241,6 @@ impl Daemon {
     }
 
     pub async fn list_dir(self: &Arc<Self>, params: TaskListDirParams) -> Result<Vec<DirEntry>> {
-        if let Some((machine, remote)) = self.remote_task(params.task_id)? {
-            let params = TaskListDirParams {
-                task_id: remote,
-                ..params
-            };
-            return self
-                .machines()
-                .call(machine, method::TASK_LIST_DIR, params)
-                .await;
-        }
         self.off_runtime(move |d| {
             let task = d.task(params.task_id)?;
             let worktree = Path::new(&task.worktree_path);
@@ -2457,13 +2252,6 @@ impl Daemon {
     }
 
     pub async fn diff_stat(self: &Arc<Self>, task_id: i64) -> Result<DiffStat> {
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            let params = TaskIdParams { task_id: remote };
-            return self
-                .machines()
-                .call(machine, method::TASK_DIFF_STAT, params)
-                .await;
-        }
         self.off_runtime(move |d| {
             let task = d.task(task_id)?;
             let base = d.effective_base(&d.project_path(task.project_id)?, &task);
@@ -2484,16 +2272,6 @@ impl Daemon {
     }
 
     pub async fn file(self: &Arc<Self>, params: TaskFileParams) -> Result<TaskFileResult> {
-        if let Some((machine, remote)) = self.remote_task(params.task_id)? {
-            let params = TaskFileParams {
-                task_id: remote,
-                ..params
-            };
-            return self
-                .machines()
-                .call(machine, method::TASK_FILE, params)
-                .await;
-        }
         self.off_runtime(move |d| {
             let task = d.task(params.task_id)?;
             let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -2642,11 +2420,6 @@ impl Daemon {
                 format!("task {} is archived", task.id),
             ));
         }
-        if let Some((machine, remote)) = self.remote_task(task.id)? {
-            return self
-                .start_remote_session(machine, remote, task.id, params)
-                .await;
-        }
         let (argv, extra_env) = match &params.kind {
             SessionKind::Agent { name } => {
                 self.ensure_agent_available(name)?;
@@ -2689,14 +2462,11 @@ impl Daemon {
         let session = self.session(id)?;
         self.emit(Event::SessionChanged(session.clone()));
         self.touch_task(task.id);
-        // A machine has no forges; the hub tracks PRs.
-        if self.options.role != Role::Machine {
-            let daemon = self.clone();
-            let project_id = task.project_id;
-            tokio::spawn(async move {
-                let _ = daemon.refresh_prs(project_id).await;
-            });
-        }
+        let daemon = self.clone();
+        let project_id = task.project_id;
+        tokio::spawn(async move {
+            let _ = daemon.refresh_prs(project_id).await;
+        });
         Ok(session)
     }
 
@@ -2710,11 +2480,6 @@ impl Daemon {
     ) -> Result<()> {
         let mut policy = Config::load(&self.paths.config())?.env_policy(config::agent_key(kind));
         policy.set.extend(extra_env);
-        // A machine has no browser of its own, so URLs opened there go to the hub's app.
-        if self.options.role == Role::Machine {
-            let helper = self.browser_helper()?;
-            policy.set.entry("BROWSER".into()).or_insert(helper);
-        }
         let (bin_dir, path) = tool_path()?;
         let fixed = [
             ("PATH".to_string(), path),
@@ -2950,17 +2715,13 @@ impl Daemon {
             agent_ref,
         } in store.sessions(task_id)?
         {
-            // What `recover()` resumes; a mirror resumes on its machine, which knows better.
-            session.resumable = if store.session_remote(session.id)?.is_some() {
-                None
-            } else {
-                let archived = store.task(session.task_id)?.is_none_or(|t| t.archived);
-                Some(
-                    matches!(session.kind, SessionKind::Agent { .. })
-                        && agent_ref.is_some()
-                        && !archived,
-                )
-            };
+            // What `recover()` resumes.
+            let archived = store.task(session.task_id)?.is_none_or(|t| t.archived);
+            session.resumable = Some(
+                matches!(session.kind, SessionKind::Agent { .. })
+                    && agent_ref.is_some()
+                    && !archived,
+            );
             sessions.push(session);
         }
         Ok(sessions)
@@ -2988,15 +2749,6 @@ impl Daemon {
 
     /// Stops the session if it still runs, then forgets it entirely.
     pub async fn remove_session(&self, id: i64) -> Result<()> {
-        if let Some((machine, remote)) = self.remote_session(id)? {
-            let params = SessionIdParams { session_id: remote };
-            let () = self
-                .machines()
-                .call(machine, method::SESSION_REMOVE, params)
-                .await?;
-            self.forget_remote_session(id);
-            return Ok(());
-        }
         let _waking = self.waking.lock().await;
         let task_id = self.session(id)?.task_id;
         // Taken out first so the status forwarder sees it gone and reports nothing after `session.removed`.
@@ -3022,29 +2774,12 @@ impl Daemon {
     }
 
     pub async fn kill_session(&self, id: i64) -> Result<()> {
-        if let Some((machine, remote)) = self.remote_session(id)? {
-            let params = SessionIdParams { session_id: remote };
-            return self
-                .machines()
-                .call(machine, method::SESSION_KILL, params)
-                .await;
-        }
         let live = self.live(id)?;
         live.stopping.store(true, Ordering::Relaxed);
         Ok(live.pty.kill()?)
     }
 
     pub async fn send(self: &Arc<Self>, params: SessionSendParams) -> Result<()> {
-        if let Some((machine, remote)) = self.remote_session(params.session_id)? {
-            let params = SessionSendParams {
-                session_id: remote,
-                ..params
-            };
-            return self
-                .machines()
-                .call(machine, method::SESSION_SEND, params)
-                .await;
-        }
         let woke = self.live(params.session_id).is_err();
         let live = self.live_or_wake(params.session_id).await?;
         if woke {
@@ -3081,16 +2816,6 @@ impl Daemon {
                 "rows and cols must be at least 1",
             ));
         }
-        if let Some((machine, remote)) = self.remote_session(params.session_id)? {
-            let params = SessionResizeParams {
-                session_id: remote,
-                ..params
-            };
-            return self
-                .machines()
-                .call(machine, method::SESSION_RESIZE, params)
-                .await;
-        }
         Ok(self
             .live(params.session_id)?
             .pty
@@ -3098,16 +2823,6 @@ impl Daemon {
     }
 
     pub async fn read(&self, params: SessionReadParams) -> Result<SessionReadResult> {
-        if let Some((machine, remote)) = self.remote_session(params.session_id)? {
-            let params = SessionReadParams {
-                session_id: remote,
-                ..params
-            };
-            return self
-                .machines()
-                .call(machine, method::SESSION_READ, params)
-                .await;
-        }
         let id = params.session_id;
         let text = match self.live(id) {
             Ok(live) => live.pty.history(),
@@ -3130,9 +2845,6 @@ impl Daemon {
     }
 
     pub async fn wait(&self, params: SessionWaitParams) -> Result<SessionStatus> {
-        if let Some((machine, remote)) = self.remote_session(params.session_id)? {
-            return self.wait_remote(machine, remote, params).await;
-        }
         let mut rx = match self.live(params.session_id) {
             Ok(live) => live.status.subscribe(),
             Err(_) => return Ok(self.session(params.session_id)?.status),
@@ -3173,16 +2885,6 @@ impl Daemon {
             url: params.url,
         });
         Ok(())
-    }
-
-    /// Writes the script a machine session's `BROWSER` points at and returns its path.
-    fn browser_helper(&self) -> Result<String> {
-        let path = self.paths.home.join("open-url");
-        if std::fs::read(&path).ok().as_deref() != Some(BROWSER_HELPER.as_bytes()) {
-            std::fs::write(&path, BROWSER_HELPER)?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-        }
-        Ok(path.display().to_string())
     }
 
     pub fn hook(&self, params: SessionHookParams) -> Result<()> {
@@ -3446,13 +3148,6 @@ impl Daemon {
     }
 
     pub async fn subagents(&self, session_id: i64) -> Result<Vec<Subagent>> {
-        if let Some((machine, remote)) = self.remote_session(session_id)? {
-            let params = SessionSubagentsParams { session_id: remote };
-            return self
-                .machines()
-                .call(machine, method::SESSION_SUBAGENTS, params)
-                .await;
-        }
         Ok(lock(&self.subagents)
             .get(&session_id)
             .map(|s| s.list.clone())
@@ -3551,10 +3246,6 @@ impl Daemon {
                 session.status,
                 SessionStatus::Exited | SessionStatus::Hibernated
             ) {
-                continue;
-            }
-            // A machine session keeps running there; its mirror is reconciled when the machine reconnects.
-            if self.store().session_remote(session.id)?.is_some() {
                 continue;
             }
             let resumed = match self.task(session.task_id) {

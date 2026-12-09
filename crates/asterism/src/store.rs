@@ -134,13 +134,18 @@ const MIGRATIONS: &[&str] = &[
      );",
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     "ALTER TABLE projects ADD COLUMN origin_url TEXT;",
+    // Machine tasks live on the machine's own server now; their hub mirrors go, the columns stay unused.
+    "DELETE FROM review_comments WHERE task_id IN (SELECT id FROM tasks WHERE machine_id IS NOT NULL);
+     DELETE FROM review_viewed WHERE task_id IN (SELECT id FROM tasks WHERE machine_id IS NOT NULL);
+     DELETE FROM sessions WHERE task_id IN (SELECT id FROM tasks WHERE machine_id IS NOT NULL);
+     DELETE FROM tasks WHERE machine_id IS NOT NULL;
+     UPDATE projects SET default_machine_id = NULL;",
 ];
 
-const PROJECT_COLUMNS: &str =
-    "id, name, path, created_at, default_base, workspace_id, default_machine_id, origin_url";
+const PROJECT_COLUMNS: &str = "id, name, path, created_at, default_base, workspace_id, origin_url";
 const WORKSPACE_COLUMNS: &str = "id, name, label, position, repos, worktrees, color";
 const TASK_COLUMNS: &str =
-    "id, project_id, title, slug, branch, base_branch, worktree_path, prompt, archived, created_at, last_activity_at, issue_source, issue_key, issue_url, machine_id";
+    "id, project_id, title, slug, branch, base_branch, worktree_path, prompt, archived, created_at, last_activity_at, issue_source, issue_key, issue_url";
 const SESSION_COLUMNS: &str = "id, task_id, kind, status, agent_ref";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,18 +386,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn set_project_default_machine(
-        &self,
-        id: i64,
-        machine_id: Option<i64>,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE projects SET default_machine_id = ?2 WHERE id = ?1",
-            params![id, machine_id],
-        )?;
-        Ok(())
-    }
-
     pub fn insert_task(
         &self,
         project_id: i64,
@@ -406,60 +399,6 @@ impl Store {
             params![project_id, title, prompt, base_branch],
         )?;
         Ok(self.conn.last_insert_rowid())
-    }
-
-    pub fn set_task_machine(&self, task_id: i64, machine_id: i64) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE tasks SET machine_id = ?2 WHERE id = ?1",
-            params![task_id, machine_id],
-        )?;
-        Ok(())
-    }
-
-    pub fn set_task_remote(
-        &self,
-        task_id: i64,
-        machine_id: i64,
-        remote_id: i64,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE tasks SET machine_id = ?2, remote_id = ?3 WHERE id = ?1",
-            params![task_id, machine_id, remote_id],
-        )?;
-        Ok(())
-    }
-
-    pub fn task_remote(&self, task_id: i64) -> rusqlite::Result<Option<(i64, i64)>> {
-        let linked = self
-            .conn
-            .query_row(
-                "SELECT machine_id, remote_id FROM tasks WHERE id = ?1",
-                [task_id],
-                |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?)),
-            )
-            .optional()?;
-        Ok(match linked {
-            Some((Some(machine_id), Some(remote_id))) => Some((machine_id, remote_id)),
-            _ => None,
-        })
-    }
-
-    pub fn task_by_remote(&self, machine_id: i64, remote_id: i64) -> rusqlite::Result<Option<i64>> {
-        self.conn
-            .query_row(
-                "SELECT id FROM tasks WHERE machine_id = ?1 AND remote_id = ?2",
-                [machine_id, remote_id],
-                |row| row.get(0),
-            )
-            .optional()
-    }
-
-    pub fn machine_active_tasks(&self, machine_id: i64) -> rusqlite::Result<Vec<i64>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM tasks WHERE machine_id = ?1 AND archived = 0 ORDER BY id")?;
-        let rows = stmt.query_map([machine_id], |row| row.get(0))?;
-        rows.collect()
     }
 
     pub fn set_task_issue(&self, id: i64, issue: &IssueRef) -> rusqlite::Result<()> {
@@ -697,47 +636,6 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn insert_remote_session(
-        &self,
-        task_id: i64,
-        remote_id: i64,
-        kind: &SessionKind,
-        status: SessionStatus,
-    ) -> rusqlite::Result<i64> {
-        self.conn.execute(
-            "INSERT INTO sessions (task_id, kind, status, remote_id) VALUES (?1, ?2, ?3, ?4)",
-            params![task_id, to_text(kind), to_text(&status), remote_id],
-        )?;
-        Ok(self.conn.last_insert_rowid())
-    }
-
-    pub fn session_remote(&self, session_id: i64) -> rusqlite::Result<Option<i64>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT remote_id FROM sessions WHERE id = ?1",
-                [session_id],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .optional()?
-            .flatten())
-    }
-
-    pub fn session_by_remote(
-        &self,
-        machine_id: i64,
-        remote_id: i64,
-    ) -> rusqlite::Result<Option<i64>> {
-        self.conn
-            .query_row(
-                "SELECT sessions.id FROM sessions JOIN tasks ON tasks.id = sessions.task_id
-                 WHERE tasks.machine_id = ?1 AND sessions.remote_id = ?2",
-                [machine_id, remote_id],
-                |row| row.get(0),
-            )
-            .optional()
-    }
-
     pub fn set_session_status(&self, id: i64, status: SessionStatus) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE sessions SET status = ?2 WHERE id = ?1",
@@ -961,14 +859,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn machine_task_count(&self, id: i64) -> rusqlite::Result<i64> {
-        self.conn.query_row(
-            "SELECT COUNT(*) FROM tasks WHERE machine_id = ?1",
-            [id],
-            |row| row.get(0),
-        )
-    }
-
     pub fn add_pending_vm(&self, provider: &str, name: &str) -> rusqlite::Result<i64> {
         self.conn.execute(
             "INSERT INTO pending_vms (provider, name, created_at) VALUES (?1, ?2, unixepoch())",
@@ -1029,10 +919,6 @@ impl Store {
     }
 
     pub fn remove_machine(&self, id: i64) -> rusqlite::Result<bool> {
-        self.conn.execute(
-            "UPDATE projects SET default_machine_id = NULL WHERE default_machine_id = ?1",
-            [id],
-        )?;
         Ok(self
             .conn
             .execute("DELETE FROM machines WHERE id = ?1", [id])?
@@ -1124,8 +1010,7 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
         created_at: row.get(3)?,
         default_base: row.get(4)?,
         workspace_id: row.get(5)?,
-        default_machine_id: row.get(6)?,
-        origin_url: row.get(7)?,
+        origin_url: row.get(6)?,
     })
 }
 
@@ -1162,7 +1047,6 @@ fn task_row(row: &Row) -> rusqlite::Result<Task> {
             (Some(source), Some(key), Some(url)) => Some(IssueRef { source, key, url }),
             _ => None,
         },
-        machine_id: row.get(14)?,
     })
 }
 
@@ -1267,26 +1151,6 @@ mod tests {
     }
 
     #[test]
-    fn remote_links_round_trip() {
-        let store = Store::open_in_memory().unwrap();
-        let t = store.insert_task(1, "t", None, "main").unwrap();
-        assert_eq!(store.task_remote(t).unwrap(), None);
-        store.set_task_remote(t, 7, 42).unwrap();
-        assert_eq!(store.task_remote(t).unwrap(), Some((7, 42)));
-        assert_eq!(store.task_by_remote(7, 42).unwrap(), Some(t));
-        assert_eq!(store.task_by_remote(8, 42).unwrap(), None);
-        assert_eq!(store.machine_active_tasks(7).unwrap(), vec![t]);
-        let s = store
-            .insert_remote_session(t, 3, &SessionKind::Shell, SessionStatus::Working)
-            .unwrap();
-        assert_eq!(store.session_by_remote(7, 3).unwrap(), Some(s));
-        assert_eq!(store.session_by_remote(8, 3).unwrap(), None);
-        assert_eq!(store.session_remote(s).unwrap(), Some(3));
-        store.set_task_archived(t).unwrap();
-        assert!(store.machine_active_tasks(7).unwrap().is_empty());
-    }
-
-    #[test]
     fn database_from_main_gains_machines() {
         // Schema as released on main (0.29.0): nine shared migrations, then archived_at as the tenth.
         let mut conn = Connection::open_in_memory().unwrap();
@@ -1301,8 +1165,6 @@ mod tests {
         let store = Store::init(conn).unwrap();
         store.add_machine("vm", "dev@vm").unwrap();
         assert_eq!(store.machines().unwrap().len(), 1);
-        let p = store.add_project("p", "/p").unwrap();
-        assert_eq!(p.default_machine_id, None);
     }
 
     #[test]
@@ -1414,6 +1276,68 @@ mod tests {
         };
         store.set_task_issue(1, &issue).unwrap();
         assert_eq!(store.task(1).unwrap().unwrap().issue, Some(issue));
+    }
+
+    #[test]
+    fn migration_drops_machine_task_mirrors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let before = MIGRATIONS
+                .iter()
+                .position(|m| m.contains("ADD COLUMN origin_url"))
+                .unwrap()
+                + 1;
+            for m in &MIGRATIONS[..before] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before).unwrap();
+            conn.execute_batch(
+                "INSERT INTO projects (id, name, path, default_machine_id) VALUES (1, 'p', '/p', 3);
+                 INSERT INTO tasks (id, project_id, title, base_branch) VALUES (1, 1, 'local', 'main');
+                 INSERT INTO tasks (id, project_id, title, base_branch, archived, machine_id, remote_id)
+                    VALUES (2, 1, 'archived', 'main', 1, 3, 10);
+                 INSERT INTO tasks (id, project_id, title, base_branch, machine_id, remote_id)
+                    VALUES (3, 1, 'active', 'main', 3, 11);
+                 INSERT INTO sessions (task_id, kind, status) VALUES (1, '\"shell\"', '\"idle\"');
+                 INSERT INTO sessions (task_id, kind, status, remote_id) VALUES (3, '\"shell\"', '\"idle\"', 5);",
+            )
+            .unwrap();
+        }
+        let check = || {
+            let store = Store::open(&path).unwrap();
+            let tasks: Vec<i64> = store
+                .tasks(None, true)
+                .unwrap()
+                .iter()
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(tasks, [1]);
+            let orphans: i64 = store
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sessions WHERE task_id NOT IN (SELECT id FROM tasks)",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(orphans, 0);
+            let sessions: i64 = store
+                .conn
+                .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(sessions, 1);
+            let default: Option<i64> = store
+                .conn
+                .query_row("SELECT default_machine_id FROM projects", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(default, None);
+        };
+        check();
+        check();
     }
 
     #[test]
@@ -1710,23 +1634,6 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_machine_clears_project_defaults() {
-        let store = Store::open_in_memory().unwrap();
-        let m = store.add_machine("vm01", "a").unwrap();
-        let p = store.add_project("p", "/p").unwrap();
-        store.set_project_default_machine(p.id, Some(m.id)).unwrap();
-        assert_eq!(
-            store.project(p.id).unwrap().unwrap().default_machine_id,
-            Some(m.id)
-        );
-        store.remove_machine(m.id).unwrap();
-        assert_eq!(
-            store.project(p.id).unwrap().unwrap().default_machine_id,
-            None
-        );
-    }
-
-    #[test]
     fn machine_names_are_unique() {
         let store = Store::open_in_memory().unwrap();
         store.add_machine("vm01", "a").unwrap();
@@ -1808,18 +1715,6 @@ mod tests {
         assert_eq!(m.destination, "u@new");
         let p = m.provider.unwrap();
         assert!(!p.hibernated && !p.delete_with_tasks && p.owned);
-    }
-
-    #[test]
-    fn machine_task_count_includes_archived() {
-        let store = Store::open_in_memory().unwrap();
-        let project = store.add_project("repo", "/src/repo").unwrap();
-        let t = store.insert_task(project.id, "t", None, "main").unwrap();
-        store.set_task_machine(t, 3).unwrap();
-        assert_eq!(store.machine_task_count(3).unwrap(), 1);
-        store.set_task_archived(t).unwrap();
-        assert_eq!(store.machine_task_count(3).unwrap(), 1);
-        assert_eq!(store.machine_task_count(4).unwrap(), 0);
     }
 
     #[test]

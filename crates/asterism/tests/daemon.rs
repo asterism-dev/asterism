@@ -2,6 +2,7 @@ mod common;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use asterism_core::daemon::Daemon;
 use asterism_core::paths::Paths;
@@ -1162,67 +1163,48 @@ fn hello_refuses_older_protocol() {
 }
 
 #[test]
-fn hello_reports_role_and_executable() {
-    let hello = hello_with(asterism_core::daemon::DaemonOptions {
-        role: Role::Machine,
-        ..Default::default()
-    });
-    assert_eq!(hello.role, Role::Machine);
+fn hello_reports_executable() {
+    let hello = hello_with(Default::default());
     assert_eq!(
         hello.exe,
         std::env::current_exe().unwrap().to_string_lossy()
     );
 }
 
-#[cfg(feature = "test-fixtures")]
-#[test]
-fn machine_role_keeps_only_agent_integrations() {
+#[tokio::test]
+async fn daemon_ignores_machine_role_env() {
     let home = tempfile::tempdir().unwrap();
-    let paths = Paths {
-        home: home.path().to_path_buf(),
-    };
-    let integrations = asterism_core::integrations::Integrations::with(vec![
-        Arc::new(asterism_core::integrations::fixtures::VmFake::default()),
-        Arc::new(asterism_core::integrations::fixtures::Echo::default()),
-    ]);
-    let daemon = Daemon::with_options(
-        paths,
-        asterism_core::daemon::DaemonOptions {
-            role: Role::Machine,
-            integrations: Some(integrations),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let names: Vec<String> = daemon
-        .integration_list()
-        .unwrap()
-        .into_iter()
-        .map(|i| i.name)
-        .collect();
-    assert_eq!(names, ["echo"]);
-}
-
-#[test]
-fn machine_role_runs_only_claude_by_default() {
-    let home = tempfile::tempdir().unwrap();
-    let daemon = Daemon::with_options(
-        Paths {
-            home: home.path().to_path_buf(),
-        },
-        asterism_core::daemon::DaemonOptions {
-            role: Role::Machine,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let names: Vec<String> = daemon
-        .integration_list()
-        .unwrap()
-        .into_iter()
-        .map(|i| i.name)
-        .collect();
-    assert_eq!(names, ["claude"]);
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_asterismd"))
+        .env("ASTERISM_HOME", home.path())
+        .env("ASTERISM_ROLE", "machine")
+        .spawn()
+        .unwrap();
+    let socket = home.path().join("asterismd.sock");
+    assert!(
+        common::eventually_within(Duration::from_secs(20), || {
+            std::os::unix::net::UnixStream::connect(&socket).is_ok()
+        })
+        .await
+    );
+    let client = asterism_proto::client::Client::connect_unix(&socket)
+        .await
+        .unwrap();
+    let hello: HelloResult = client
+        .call(
+            method::HELLO,
+            HelloParams {
+                proto_version: asterism_proto::PROTO_VERSION,
+                client_kind: ClientKind::Cli,
+            },
+        )
+        .await
+        .unwrap();
+    let _: serde_json::Value = client
+        .call(method::SHUTDOWN, serde_json::Value::Null)
+        .await
+        .unwrap();
+    let _ = child.wait();
+    assert_eq!(hello.role, Role::Node);
 }
 
 #[test]
