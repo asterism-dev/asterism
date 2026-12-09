@@ -228,3 +228,12 @@ export function serverStatusLabel({ status }: ServerConn): string {
       return 'Pairing revoked, pair again';
   }
 }
+
+/** Home first, then the paired servers by name. */
+export function serverList(): ServerConn[] {
+  const home = homeServer();
+  const rank = (c: ServerConn) => (c.entry.id === home ? 0 : 1);
+  return Object.values(servers).sort(
+    (a, b) => rank(a) - rank(b) || a.entry.name.localeCompare(b.entry.name),
+  );
+}

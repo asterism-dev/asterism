@@ -136,7 +136,11 @@ async function switchServer(next: string) {
 }
 
 async function agentSaved(id: string) {
-  await reloadAgents();
+  try {
+    await reloadAgents();
+  } catch (e) {
+    toast(errorMessage(e));
+  }
   state.settingsDirty = false;
   editing.value = null;
   sessionKind.value = id;

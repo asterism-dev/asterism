@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { Select } from '@asterism-dev/lumen';
 import { computed } from 'vue';
-import { servers } from '../servers';
+import { serverList } from '../servers';
 
 defineProps<{ modelValue: string }>();
 defineEmits<{ 'update:modelValue': [id: string] }>();
 
 const options = computed(() =>
-  Object.values(servers).map(({ entry }) => ({ value: entry.id, label: entry.name || entry.id })),
+  serverList().map(({ entry }) => ({ value: entry.id, label: entry.name || entry.id })),
 );
 </script>
 

@@ -4,7 +4,7 @@ import { ask } from '@tauri-apps/plugin-dialog';
 import { ref } from 'vue';
 import { errorMessage } from '../api';
 import { homeServer } from '../serverKey';
-import { pairServer, removeServer, serverStatusLabel, servers } from '../servers';
+import { pairServer, removeServer, serverList, serverStatusLabel } from '../servers';
 import { toast } from '../store';
 import type { ServerConn } from '../servers';
 
@@ -45,7 +45,7 @@ async function remove(c: ServerConn) {
 
 <template>
   <div class="servers">
-    <section v-for="c in Object.values(servers)" :key="c.entry.id" class="server">
+    <section v-for="c in serverList()" :key="c.entry.id" class="server">
       <h3>
         {{ c.entry.name || c.entry.url }}
         <span v-if="c.entry.id === homeServer()" class="muted">(this computer)</span>

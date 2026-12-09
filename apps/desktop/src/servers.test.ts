@@ -4,12 +4,15 @@ import type { SocketLike } from './mobile/wsTransport';
 import {
   pairServer,
   removeServer,
+  serverList,
   serverStatusLabel,
+  setHomeStatus,
   servers,
   startServers,
   type SecretStore,
   type ServerEntry,
 } from './servers';
+import { homeServer } from './serverKey';
 import { refresh, state } from './store';
 
 interface FakeServer {
@@ -241,5 +244,23 @@ describe('serverStatusLabel', () => {
     expect(label({ state: 'disconnected', reason: 'timeout' })).toBe('Offline: timeout');
     expect(label({ state: 'incompatible', message: 'too old' })).toBe('too old');
     expect(label({ state: 'revoked' })).toBe('Pairing revoked, pair again');
+  });
+});
+
+describe('serverList', () => {
+  it('keeps home first after a home status update', () => {
+    setHomeStatus({ state: 'connecting' });
+    servers.zeta = {
+      entry: { id: 'zeta', name: 'zeta', url: 'ws://z/ws' },
+      status: { state: 'connecting' },
+    };
+    servers.alpha = {
+      entry: { id: 'alpha', name: 'alpha', url: 'ws://a/ws' },
+      status: { state: 'connecting' },
+    };
+    setHomeStatus({ state: 'disconnected', reason: 'x' });
+    expect(serverList().map((c) => c.entry.id)).toEqual([homeServer(), 'alpha', 'zeta']);
+    delete servers.zeta;
+    delete servers.alpha;
   });
 });
