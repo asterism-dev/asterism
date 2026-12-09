@@ -1,4 +1,5 @@
 import { reactive } from 'vue';
+import { deleteFailures } from './activity';
 import {
   createApi,
   errorMessage,
@@ -7,11 +8,21 @@ import {
   unregisterServer,
   type Transport,
 } from './api';
+import { floatKey, workspaceKey } from './dock/model';
+import { remove } from './dock/storage';
 import { pairingTarget } from './mobile/pairing';
 import { WsTransport, type SocketLike } from './mobile/wsTransport';
-import { entityKey, homeServer } from './serverKey';
-import { applyEvent, dropServer, findTask, isConnected, refreshServer, state } from './store';
-import type { HelloResult, NodeStatus, Session } from './types';
+import { entityKey, homeServer, keyOf, withServer } from './serverKey';
+import {
+  applyEvent,
+  dropServer,
+  findTask,
+  isConnected,
+  refreshServer,
+  state,
+  toast,
+} from './store';
+import type { HelloResult, NodeEvent, NodeStatus, Session } from './types';
 
 /** `url` is the server's socket, `ws(s)://host[:port]/ws`. */
 export interface ServerEntry {
@@ -66,6 +77,20 @@ function saveCatalog() {
   started().storage.setItem(CATALOG_KEY, JSON.stringify(entries));
 }
 
+/** Client-side reactions to any server's event; call before applyEvent, which replaces the previous activity. */
+export function eventEffects(server: string, event: NodeEvent) {
+  if (event.method === 'activity.changed') {
+    const next = withServer(server, event.params);
+    const prev = state.activities.find((a) => keyOf(a) === keyOf(next));
+    const failures = deleteFailures(prev, next);
+    if (failures) toast(failures);
+  }
+  if (event.method === 'task.removed') {
+    remove(workspaceKey(entityKey(server, event.params.task_id)));
+    remove(floatKey(entityKey(server, event.params.task_id)));
+  }
+}
+
 function disconnect(id: string) {
   transports.get(id)?.stop();
   transports.delete(id);
@@ -96,6 +121,7 @@ function connect(entry: ServerEntry, token: string) {
         event.method === 'task.changed' &&
         !event.params.archived &&
         !findTask(state, entityKey(id, event.params.id));
+      eventEffects(id, event);
       const waiting = applyEvent(state, id, event);
       if (waiting) started().onWaiting?.(waiting);
       if (restored) refreshServer(id).catch(() => {});

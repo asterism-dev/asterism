@@ -182,6 +182,49 @@ describe('WsTransport', () => {
     expect(sockets).toHaveLength(2);
   });
 
+  it('fails a call that gets no reply in time', async () => {
+    const { t, s } = await connected();
+    const pending = t.call('task.list', {});
+    const rejected = expect(pending).rejects.toMatchObject({ kind: 'disconnected' });
+    vi.advanceTimersByTime(30_000);
+    await rejected;
+    expect(s.closed).toBe(false);
+  });
+
+  it('lets long calls such as task.create outlast the timeout', async () => {
+    const { t, s } = await connected();
+    const pending = t.call('task.create', {});
+    vi.advanceTimersByTime(120_000);
+    s.reply(s.lastId(), 'made');
+    await expect(pending).resolves.toBe('made');
+  });
+
+  it('wake keeps a connection that answers the liveness check', async () => {
+    const { t, s } = await connected();
+    t.wake();
+    expect(s.sent[s.sent.length - 1]).toMatchObject({ method: 'workspace.list' });
+    s.reply(s.lastId(), []);
+    await flush();
+    vi.advanceTimersByTime(30_000);
+    expect(statuses[statuses.length - 1].state).toBe('connected');
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('wake drops a silently dead connection and reconnects', async () => {
+    const { t, s } = await connected();
+    const rejected = expect(t.call('task.create', {})).rejects.toMatchObject({
+      kind: 'disconnected',
+    });
+    t.wake();
+    vi.advanceTimersByTime(10_000);
+    await flush();
+    expect(s.closed).toBe(true);
+    expect(statuses[statuses.length - 1].state).toBe('disconnected');
+    await rejected;
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(2);
+  });
+
   it('stops for good when the device is unauthorized', async () => {
     const { t, s } = await connected();
     s.drop(UNAUTHORIZED);

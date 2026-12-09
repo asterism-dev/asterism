@@ -73,10 +73,13 @@ async function loadAgents() {
 }
 
 watch(server, loadAgents, { immediate: true });
+let shownHome = homeServer();
+// Also follows home's id being adopted on connect; the placeholder id's api is dead afterwards.
 watch(
-  () => servers[server.value],
-  (conn) => {
-    if (!conn) server.value = homeServer();
+  () => Object.keys(servers),
+  () => {
+    if (server.value === shownHome || !servers[server.value]) server.value = homeServer();
+    shownHome = homeServer();
   },
 );
 

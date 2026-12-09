@@ -87,10 +87,10 @@ const projectOptions = computed(() => {
 const SERVER_PREFIX = 'server:';
 const serverOptions = computed(() =>
   serverList()
-    .filter(({ entry }) => entry.id !== homeServer() && entry.id !== project.value.server)
+    .filter(({ entry }) => entry.id !== project.value.server)
     .map(({ entry }) => ({
       value: SERVER_PREFIX + entry.id,
-      label: entry.name || entry.id,
+      label: entry.id === homeServer() ? 'This computer' : entry.name || entry.id,
       disabled: !serverOnline(entry.id) || !findProject(state, projectKey.value)?.origin_url,
     })),
 );
@@ -447,7 +447,7 @@ async function submit() {
     const { server, result: created } =
       target === project.value.server
         ? { server: target, result: await apiFor(target).createTask(req) }
-        : await createTaskOn(target, origin, project.value.id, req);
+        : await createTaskOn(target, origin, state.projects, req);
     if (closed) return;
     const task = withServer(server, created.task);
     addTask(state, task);

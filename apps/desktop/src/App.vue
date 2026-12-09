@@ -8,7 +8,6 @@ import {
   sendNotification,
 } from '@tauri-apps/plugin-notification';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
-import { deleteFailures } from './activity';
 import { api, app, errorMessage } from './api';
 import FileTreeBar from './components/FileTreeBar.vue';
 import MainDock from './components/MainDock.vue';
@@ -17,8 +16,7 @@ import ProjectPage from './components/ProjectPage.vue';
 import Sidebar from './components/Sidebar.vue';
 import TopBar from './components/TopBar.vue';
 import { layoutEpoch, pruneLayouts, togglePane } from './dock/main';
-import { SIDEBAR, clampWidth, floatKey, workspaceKey } from './dock/model';
-import { remove } from './dock/storage';
+import { SIDEBAR, clampWidth } from './dock/model';
 import { sidebar } from './dock/sidebar';
 import { isTreeOpen } from './fileTreeBar';
 import AddProjectDialog from './components/AddProjectDialog.vue';
@@ -43,7 +41,7 @@ import {
   toast,
 } from './store';
 import { entityKey, homeServer, keyOf, withServer } from './serverKey';
-import { setHomeStatus, startServers } from './servers';
+import { eventEffects, setHomeStatus, startServers } from './servers';
 import { rowProject, sidebarGroups } from './projects';
 import { colorVar } from './workspaces';
 import { matchAction, type GlobalActionId } from './shortcuts';
@@ -155,19 +153,10 @@ function onEvent(event: NodeEvent) {
     event.method === 'task.changed' &&
     !event.params.archived &&
     !findTask(state, entityKey(server, event.params.id));
-  if (event.method === 'activity.changed') {
-    const next = withServer(server, event.params);
-    const prev = state.activities.find((a) => keyOf(a) === keyOf(next));
-    const failures = deleteFailures(prev, next);
-    if (failures) toast(failures);
-  }
+  eventEffects(server, event);
   // Only the desktop app opens these; a browser would block the unrequested popup.
   if (inTauri && event.method === 'session.open_url')
     openUrl(event.params.url).catch((err) => toast(errorMessage(err)));
-  if (event.method === 'task.removed') {
-    remove(workspaceKey(entityKey(server, event.params.task_id)));
-    remove(floatKey(entityKey(server, event.params.task_id)));
-  }
   const waiting = applyEvent(state, server, event);
   // Archiving dropped the task's sessions from the store; a restore needs them back.
   if (restored) refresh().catch(() => {});

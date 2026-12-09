@@ -480,18 +480,18 @@ impl Daemon {
     }
 
     pub async fn backfill_origins(self: &Arc<Self>) {
-        let missing: Vec<(i64, String)> = match self.projects() {
-            Ok(p) => p
-                .into_iter()
-                .filter(|p| p.origin_url.is_none())
-                .map(|p| (p.id, p.path))
-                .collect(),
+        let projects = match self.projects() {
+            Ok(p) => p,
             Err(e) => return eprintln!("asterismd: origin backfill failed: {e}"),
         };
+        // Also refreshes origins changed with `git remote set-url` while the daemon was down.
         let found = tokio::task::spawn_blocking(move || {
-            missing
+            projects
                 .into_iter()
-                .filter_map(|(id, path)| Some((id, git::remote_url(Path::new(&path), "origin")?)))
+                .filter_map(|p| {
+                    let origin = git::remote_url(Path::new(&p.path), "origin")?;
+                    (p.origin_url.as_deref() != Some(origin.as_str())).then_some((p.id, origin))
+                })
                 .collect::<Vec<_>>()
         })
         .await

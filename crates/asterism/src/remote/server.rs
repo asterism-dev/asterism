@@ -180,22 +180,25 @@ fn router(daemon: Arc<Daemon>, config: &RemoteConfig) -> Router {
         Some(dir) => {
             let web = dir.join("web.html");
             let root = if config.web_ui && web.is_file() {
-                web
+                web.clone()
             } else {
                 dir.join("mobile.html")
             };
+            let pages = Router::new()
+                .route_service("/", ServeFile::new(root))
+                .route_service("/mobile.html", ServeFile::new(dir.join("mobile.html")));
+            // An explicit 404, or the ServeDir fallback would still serve the file.
+            let pages = if config.web_ui {
+                pages.route_service("/web.html", ServeFile::new(web))
+            } else {
+                pages.route("/web.html", get(|| async { StatusCode::NOT_FOUND }))
+            };
             router
                 // Hashed assets are cacheable, but a stale page would reference missing ones.
-                .merge(
-                    Router::new()
-                        .route_service("/", ServeFile::new(root))
-                        .route_service("/mobile.html", ServeFile::new(dir.join("mobile.html")))
-                        .route_service("/web.html", ServeFile::new(dir.join("web.html")))
-                        .layer(SetResponseHeaderLayer::overriding(
-                            header::CACHE_CONTROL,
-                            HeaderValue::from_static("no-cache"),
-                        )),
-                )
+                .merge(pages.layer(SetResponseHeaderLayer::overriding(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("no-cache"),
+                )))
                 .fallback_service(ServeDir::new(dir))
         }
         None => {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFor, type Transport } from './api';
+import { floatKey, workspaceKey } from './dock/model';
 import type { SocketLike } from './mobile/wsTransport';
 import {
   pairServer,
@@ -145,6 +146,31 @@ describe('servers', () => {
     expect(servers.r1.status.state).toBe('disconnected');
     expect(taskKeys()).toEqual(['r1/7']);
     await expect(apiFor('r1').tasks()).rejects.toMatchObject({ kind: 'disconnected' });
+  });
+
+  it('a remote task removal drops its layouts and a failed delete shows a toast', async () => {
+    const removed: string[] = [];
+    vi.stubGlobal('localStorage', { removeItem: (k: string) => removed.push(k) });
+    fake('ws://r1/ws', 'r1');
+    start([entry('r1')], { r1: 't1' });
+    await flush();
+    const notify = (method: string, params: unknown) =>
+      lastSocket('ws://r1/ws').onmessage?.({
+        data: JSON.stringify({ jsonrpc: '2.0', method, params }),
+      });
+    notify('task.removed', { task_id: 7 });
+    expect(removed).toEqual([workspaceKey('r1/7'), floatKey('r1/7')]);
+    state.toasts = [];
+    notify('activity.changed', {
+      id: 1,
+      kind: 'delete_tasks',
+      title: 'Deleted 1 task',
+      finished_at: 5,
+      steps: [{ label: 'worktree', status: 'failed', detail: 'boom' }],
+    });
+    expect(state.toasts.map((t) => t.message)).toEqual([
+      'Deleted 1 task with problems — worktree: boom',
+    ]);
   });
 
   it('re-pairing replaces the token of the same server', async () => {

@@ -148,6 +148,20 @@ async fn origin_is_backfilled_for_existing_projects() {
         env.daemon.projects().unwrap()[0].origin_url.as_deref(),
         Some("https://example.invalid/o/r.git")
     );
+    run_git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/o/moved.git",
+        ],
+    );
+    env.daemon.backfill_origins().await;
+    assert_eq!(
+        env.daemon.projects().unwrap()[0].origin_url.as_deref(),
+        Some("https://example.invalid/o/moved.git")
+    );
 }
 
 #[tokio::test]

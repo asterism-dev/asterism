@@ -608,6 +608,11 @@ async fn root_serves_mobile_when_web_ui_off() {
     };
     let addr = enable_with(&d, config).await;
     assert_eq!(get_root(addr).await, "<p>mobile</p>");
+    let (status, _, _, _) =
+        tokio::task::spawn_blocking(move || http_get(format!("http://{addr}/web.html")))
+            .await
+            .unwrap();
+    assert_eq!(status, 404);
 }
 
 #[tokio::test]

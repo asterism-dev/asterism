@@ -1,6 +1,6 @@
 import { apiFor } from './api';
-import { homeServer } from './serverKey';
-import type { PrHit, TaskCreateRequest, TaskCreateResult, TaskIssue } from './types';
+import { normalizeOrigin } from './projects';
+import type { PrHit, Project, TaskCreateRequest, TaskCreateResult, TaskIssue } from './types';
 import type { ConflictChoice } from './worktreeConflict';
 
 const ADJECTIVES = [
@@ -141,24 +141,29 @@ export function createRequest(f: TaskForm): TaskCreateRequest {
       };
 }
 
-/** Creates the task on `server`; a remote first ensures the project there from its origin. */
+/** Creates the task on `server`, reusing its project of the same repo or ensuring one from the origin. */
 export async function createTaskOn(
   server: string,
   origin: string | null,
-  homeProjectId: number,
+  projects: Project[],
   req: TaskCreateRequest,
 ): Promise<{ server: string; result: TaskCreateResult }> {
   const api = apiFor(server);
-  if (server === homeServer())
-    return { server, result: await api.createTask({ ...req, project_id: homeProjectId }) };
-  if (!origin) throw new Error('This project has no origin remote');
-  const project = await api.ensureProject(origin);
-  // Machine ids and providers belong to the home server.
-  const remoteReq = {
+  const repo = normalizeOrigin(origin);
+  // The daemon matches origins exactly; another spelling of the same repo would clone it again.
+  let projectId = projects.find(
+    (p) => p.server === server && repo !== null && normalizeOrigin(p.origin_url) === repo,
+  )?.id;
+  if (projectId === undefined) {
+    if (!origin) throw new Error('This project has no origin remote');
+    projectId = (await api.ensureProject(origin)).id;
+  }
+  // Machine ids and providers belong to the source project's server.
+  const targetReq = {
     ...req,
-    project_id: project.id,
+    project_id: projectId,
     machine_id: null,
     provider_machine: undefined,
   };
-  return { server, result: await api.createTask(remoteReq) };
+  return { server, result: await api.createTask(targetReq) };
 }

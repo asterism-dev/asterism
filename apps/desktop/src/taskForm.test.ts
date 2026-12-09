@@ -13,7 +13,7 @@ import {
   randomSuffix,
   type TaskForm,
 } from './taskForm';
-import type { PrHit } from './types';
+import type { PrHit, Project } from './types';
 
 const form = (over: Partial<TaskForm> = {}): TaskForm => ({
   projectId: 1,
@@ -150,7 +150,7 @@ describe('createTaskOn', () => {
 
   it('ensures the project on a remote server', async () => {
     calls.length = 0;
-    const created = await createTaskOn('b', 'git@github.com:o/r.git', 1, req);
+    const created = await createTaskOn('b', 'git@github.com:o/r.git', [], req);
     expect(calls.map(([m]) => m)).toEqual(['project.ensure', 'task.create']);
     expect(calls[0][1]).toEqual({ url: 'git@github.com:o/r.git' });
     expect(calls[1][1].project_id).toBe(42);
@@ -158,9 +158,20 @@ describe('createTaskOn', () => {
     expect(created.result.task.id).toBe(7);
   });
 
+  it('reuses the project a server has under another spelling of the origin', async () => {
+    calls.length = 0;
+    const projects = [
+      { server: 'home', id: 1, origin_url: 'git@github.com:o/r.git' },
+      { server: 'b', id: 9, origin_url: 'https://github.com/o/r' },
+    ] as Project[];
+    await createTaskOn('b', 'git@github.com:o/r.git', projects, req);
+    expect(calls.map(([m]) => m)).toEqual(['task.create']);
+    expect(calls[0][1].project_id).toBe(9);
+  });
+
   it('refuses a remote without origin', async () => {
     calls.length = 0;
-    await expect(createTaskOn('b', null, 1, req)).rejects.toThrow('has no origin remote');
+    await expect(createTaskOn('b', null, [], req)).rejects.toThrow('has no origin remote');
     expect(calls).toEqual([]);
   });
 });
