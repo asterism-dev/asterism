@@ -212,3 +212,19 @@ export function wakeServers(): void {
   for (const transport of transports.values()) transport.wake();
   options?.home?.wake?.();
 }
+
+export function serverStatusLabel({ status }: ServerConn): string {
+  switch (status.state) {
+    case 'connected':
+    case 'update_available':
+      return 'Connected';
+    case 'connecting':
+      return 'Connecting…';
+    case 'disconnected':
+      return `Offline: ${status.reason}`;
+    case 'incompatible':
+      return status.message;
+    case 'revoked':
+      return 'Pairing revoked, pair again';
+  }
+}

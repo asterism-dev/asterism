@@ -31,6 +31,17 @@ immediately.
 While a terminal has focus, only shortcuts with ⌘ (Ctrl+Shift on Linux / Windows) work; all other keys go to the
 terminal.
 
+## Servers
+
+Lists this computer and every other Asterism server the app is paired with, with its status, hostname and
+daemon version. **Add server** takes a pairing URL; see [Pair the desktop app with another
+server](remote-access.md#pair-the-desktop-app-with-another-server). **Remove** (after a confirmation)
+forgets a paired server. **Pair again** appears when a pairing was revoked or the server is offline; paste a
+new pairing URL in **Add server**. This computer cannot be removed.
+
+**Paths**, **Sessions**, **Integrations** and the agent tabs show a server picker above them. Pick a paired server to edit its settings; unsaved changes are
+confirmed before the picker switches. **Remote access** and **Machines** always belong to this computer.
+
 ## Paths
 
 - **Repositories** — where cloned and newly created repositories go, as `<owner>/<repo>`. Default:

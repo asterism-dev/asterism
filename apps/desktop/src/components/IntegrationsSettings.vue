@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
 import { state } from '../store';
 import type { IntegrationInfo } from '../types';
 import IntegrationSettingsForm from './IntegrationSettingsForm.vue';
 
+const props = defineProps<{ server: string }>();
 const integrations = ref<IntegrationInfo[] | null>(null);
 const error = ref<string | null>(null);
 const dirtyNames = ref(new Set<string>());
 
 async function load() {
   try {
-    integrations.value = await api.integrations();
+    integrations.value = await apiFor(props.server).integrations();
     error.value = null;
   } catch (e) {
     error.value = errorMessage(e);
@@ -48,6 +49,7 @@ void load();
         <span v-for="c in i.capabilities" :key="c" class="chip">{{ capability(c) }}</span>
       </p>
       <IntegrationSettingsForm
+        :server="server"
         :name="i.name"
         @saved="load"
         @dirty="(dirty) => setDirty(i.name, dirty)"

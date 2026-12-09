@@ -42,6 +42,15 @@ The first connection after serve starts can take up to a minute while Tailscale 
 
 A device that is not paired, or whose token was replaced or removed, shows a message asking you to scan the QR code again.
 
+## Pair the desktop app with another server
+
+The desktop app can work with projects, tasks and sessions on another computer running Asterism.
+
+1. On that server, create a device under **Settings → Remote access → Devices** and copy its pairing URL.
+2. In the desktop app, open **Settings → Servers**, paste the URL into **Add server** and click **Add server**.
+
+The server then appears in the sidebar and in **Settings → Servers**. If the token is replaced or the device is removed, the server shows **Pairing revoked, pair again**; paste a new pairing URL to restore it.
+
 ## Manage devices
 
 Each device lists when it was last seen and whether it is connected.

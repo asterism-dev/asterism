@@ -3,7 +3,7 @@ import { Button, Checkbox, TextInput, Textarea } from '@asterism-dev/lumen';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { X } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
-import { api, errorMessage, RpcError } from '../api';
+import { apiFor, errorMessage, RpcError } from '../api';
 import {
   agentSections,
   BASE_AGENTS,
@@ -20,7 +20,7 @@ import {
 import { state, toast } from '../store';
 import type { AgentInfo } from '../types';
 
-const props = defineProps<{ agent: string; info?: AgentInfo }>();
+const props = defineProps<{ server: string; agent: string; info?: AgentInfo }>();
 
 const MCP_DOCS = 'https://docs.anthropic.com/en/docs/claude-code/mcp';
 const HOOKS_DOCS = 'https://docs.anthropic.com/en/docs/claude-code/hooks';
@@ -47,7 +47,7 @@ async function load() {
   errors.value = {};
   loadError.value = null;
   try {
-    form.value = toForm(await api.agentConfig(props.agent));
+    form.value = toForm(await apiFor(props.server).agentConfig(props.agent));
   } catch (e) {
     if (e instanceof RpcError && e.kind === 'method_not_found') {
       loadError.value =
@@ -58,7 +58,7 @@ async function load() {
     loadError.value = errorMessage(e);
     form.value = emptyForm();
     try {
-      const raw = await api.agentConfigRaw(props.agent);
+      const raw = await apiFor(props.server).agentConfigRaw(props.agent);
       form.value = {
         ...toForm({
           args: raw.args,
@@ -87,7 +87,7 @@ async function save(): Promise<boolean> {
   }
   saving.value = true;
   try {
-    await api.setAgentConfig(props.agent, result.config);
+    await apiFor(props.server).setAgentConfig(props.agent, result.config);
     saved.value = JSON.stringify(form.value);
     errors.value = {};
     loadError.value = null;

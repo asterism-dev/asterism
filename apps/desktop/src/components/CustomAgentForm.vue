@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { Button, Field, TextInput, Textarea } from '@asterism-dev/lumen';
 import { computed, ref, watch } from 'vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
 import { customAgentForm, customAgentFrom, type CustomAgentForm } from '../settingsForm';
 import { state } from '../store';
 import type { CustomAgent } from '../types';
 
 // An existing agent keeps its id; a new one picks it here.
-const props = defineProps<{ id: string; agent: CustomAgent; existing?: boolean }>();
+const props = defineProps<{ server: string; id: string; agent: CustomAgent; existing?: boolean }>();
 const emit = defineEmits<{ saved: [id: string]; cancel: [] }>();
 
 const agentId = ref(props.id);
@@ -28,7 +28,11 @@ watch(
 async function save() {
   saving.value = true;
   try {
-    await api.setCustomAgent(agentId.value.trim(), customAgentFrom(form.value), props.existing);
+    await apiFor(props.server).setCustomAgent(
+      agentId.value.trim(),
+      customAgentFrom(form.value),
+      props.existing,
+    );
     error.value = null;
     emit('saved', agentId.value.trim());
   } catch (e) {

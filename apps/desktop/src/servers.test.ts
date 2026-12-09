@@ -4,6 +4,7 @@ import type { SocketLike } from './mobile/wsTransport';
 import {
   pairServer,
   removeServer,
+  serverStatusLabel,
   servers,
   startServers,
   type SecretStore,
@@ -222,5 +223,23 @@ describe('servers', () => {
     expect(catalog()).toEqual([]);
     expect(secrets.data).toEqual({});
     await expect(apiFor('r1').tasks()).rejects.toMatchObject({ kind: 'disconnected' });
+  });
+});
+
+describe('serverStatusLabel', () => {
+  const entry = { id: 's', name: 'n', url: 'ws://x/ws' };
+  const hello = { hostname: 'h' } as never;
+  const label = (status: Parameters<typeof serverStatusLabel>[0]['status']) =>
+    serverStatusLabel({ entry, status });
+
+  it('labels every state', () => {
+    expect(label({ state: 'connected', hello })).toBe('Connected');
+    expect(
+      label({ state: 'update_available', hello, bundled_version: '2', bundled_build: 'b' }),
+    ).toBe('Connected');
+    expect(label({ state: 'connecting' })).toBe('Connecting…');
+    expect(label({ state: 'disconnected', reason: 'timeout' })).toBe('Offline: timeout');
+    expect(label({ state: 'incompatible', message: 'too old' })).toBe('too old');
+    expect(label({ state: 'revoked' })).toBe('Pairing revoked, pair again');
   });
 });

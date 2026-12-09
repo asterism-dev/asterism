@@ -2,11 +2,13 @@
 import { Button, Checkbox, NumberInput, Select, TextInput } from '@asterism-dev/lumen';
 import { open } from '@tauri-apps/plugin-dialog';
 import { computed, onMounted, ref, watch } from 'vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
 import { AGE_UNITS, type AgeUnit, splitHours, toHours } from '../archiveSettings';
 import { state, toast } from '../store';
 import type { ArchiveSettings, NodeConfig, PathSettings } from '../types';
 
+const props = defineProps<{ server: string }>();
+const workspaces = computed(() => state.workspaces.filter((w) => w.server === props.server));
 const drafts = ref<Record<number, PathSettings>>({});
 const baseline = ref<Record<number, PathSettings>>({});
 const globals = ref<PathSettings>({ repos: '', worktrees: '' });
@@ -24,7 +26,7 @@ const error = ref<string | null>(null);
 const saving = ref(false);
 
 const changed = computed(() =>
-  state.workspaces.filter((w) => {
+  workspaces.value.filter((w) => {
     const draft = drafts.value[w.id];
     const base = baseline.value[w.id];
     return draft && base && (draft.repos !== base.repos || draft.worktrees !== base.worktrees);
@@ -43,12 +45,12 @@ watch([amount, unit], () => {
 });
 
 watch(dirty, (value) => (state.settingsDirty = value), { immediate: true });
-watch(() => state.workspaces, syncNew, { immediate: true, deep: true });
+watch(() => workspaces.value, syncNew, { immediate: true, deep: true });
 
 onMounted(load);
 
 function syncNew() {
-  for (const w of state.workspaces) {
+  for (const w of workspaces.value) {
     if (drafts.value[w.id]) continue;
     drafts.value[w.id] = { repos: w.repos, worktrees: w.worktrees };
     baseline.value[w.id] = { repos: w.repos, worktrees: w.worktrees };
@@ -58,7 +60,7 @@ function syncNew() {
 async function load() {
   error.value = null;
   try {
-    const { config } = await api.nodeConfig();
+    const { config } = await apiFor(props.server).nodeConfig();
     globals.value = config.paths;
     node.value = config;
     const hours = config.archive.auto_delete_after_hours ?? null;
@@ -87,7 +89,7 @@ async function save() {
   for (const w of changed.value) {
     try {
       const { repos, worktrees } = drafts.value[w.id];
-      await api.updateWorkspace({ ...w, repos, worktrees });
+      await apiFor(props.server).updateWorkspace({ ...w, repos, worktrees });
       baseline.value[w.id] = { repos, worktrees };
     } catch (e) {
       error.value = `${w.name}: ${errorMessage(e)}`;
@@ -96,7 +98,7 @@ async function save() {
   }
   if (!error.value && archiveDirty.value && node.value) {
     try {
-      await api.setNodeConfig({ ...node.value, archive: archive.value });
+      await apiFor(props.server).setNodeConfig({ ...node.value, archive: archive.value });
       archiveBaseline.value = JSON.stringify(archive.value);
     } catch (e) {
       error.value = errorMessage(e);
@@ -114,7 +116,7 @@ const fields: { key: keyof PathSettings; label: string }[] = [
 
 <template>
   <div class="agent-settings">
-    <section v-for="w in state.workspaces" :key="w.id">
+    <section v-for="w in workspaces" :key="w.id">
       <h3>{{ w.name }}</h3>
       <template v-if="drafts[w.id]">
         <div v-for="f in fields" :key="f.key" class="settings-row">

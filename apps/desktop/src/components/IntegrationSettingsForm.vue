@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { Button } from '@asterism-dev/lumen';
 import { computed, ref, watch } from 'vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
 import { draftFrom, settingsPatch, type SettingsDraft } from '../settingsForm';
 import { toast } from '../store';
 import type { IntegrationSettings } from '../types';
 import SettingField from './SettingField.vue';
 
-const props = defineProps<{ name: string }>();
+const props = defineProps<{ server: string; name: string }>();
 const emit = defineEmits<{ saved: []; dirty: [dirty: boolean] }>();
 
 const settings = ref<IntegrationSettings | null>(null);
@@ -22,7 +22,7 @@ watch(dirty, (value) => emit('dirty', value));
 async function load() {
   error.value = null;
   try {
-    settings.value = await api.integrationSettings(props.name);
+    settings.value = await apiFor(props.server).integrationSettings(props.name);
     draft.value = draftFrom(settings.value);
     saved.value = JSON.stringify(draft.value);
   } catch (e) {
@@ -34,7 +34,10 @@ async function save() {
   if (!settings.value || !draft.value) return;
   saving.value = true;
   try {
-    await api.setIntegrationSettings(props.name, settingsPatch(settings.value, draft.value));
+    await apiFor(props.server).setIntegrationSettings(
+      props.name,
+      settingsPatch(settings.value, draft.value),
+    );
     await load();
     toast(`Saved ${props.name} settings`);
     emit('saved');
