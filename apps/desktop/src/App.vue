@@ -86,10 +86,7 @@ function onStatus(status: NodeStatus) {
     // Archived tasks keep their layout for a later restore, so only deleted tasks are pruned.
     api
       .machines()
-      .then((machines) => {
-        state.machines = machines.map((m) => withServer(server, m));
-        state.machinesLoaded = true;
-      })
+      .then((machines) => (state.machines = machines.map((m) => withServer(server, m))))
       .catch(() => {});
     refresh()
       .then(() => api.allTasks())

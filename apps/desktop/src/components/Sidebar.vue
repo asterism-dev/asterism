@@ -40,12 +40,10 @@ import {
 import { loadMoreOpen, saveMoreOpen } from '../workspaces';
 import { leaveSettings } from '../settingsGuard';
 import { startSession } from '../sessionActions';
-import { localTaskActions, taskMachine } from '../machines';
 import { withHint } from '../shortcuts';
 import { archiveTask, deleteTask } from '../taskActions';
 import Kbd from './Kbd.vue';
 import NotificationsView from './NotificationsView.vue';
-import MachineBadge from './MachineBadge.vue';
 import ServerBadge from './ServerBadge.vue';
 import PrBadge from './PrBadge.vue';
 import StatusIndicator from './StatusIndicator.vue';
@@ -103,7 +101,6 @@ let clock: ReturnType<typeof setInterval> | undefined;
 const formatDate = (seconds: number) =>
   new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const report = (e: unknown) => toast(errorMessage(e));
-const machineOf = (t: Task) => taskMachine(t, state.machines);
 
 function openIssue(url: string) {
   openUrl(url).catch(report);
@@ -214,16 +211,17 @@ function projectMenu(e: MouseEvent, p: Project) {
 }
 
 function taskMenu(e: MouseEvent, t: Task) {
-  const local = localTaskActions(t, state.machines, agentsOf(state, t.server));
   const disabled = !online(t.server);
   showMenu(e, [
-    ...local.agents.map((a) => ({
-      label: `New ${a.display_name || a.name} session`,
-      disabled,
-      action: () => startSession(keyOf(t), { type: 'agent', name: a.name }),
-    })),
+    ...agentsOf(state, t.server)
+      .filter((a) => a.available)
+      .map((a) => ({
+        label: `New ${a.display_name || a.name} session`,
+        disabled,
+        action: () => startSession(keyOf(t), { type: 'agent', name: a.name }),
+      })),
     { label: 'New shell', disabled, action: () => startSession(keyOf(t), { type: 'shell' }) },
-    ...(inTauri && local.reveal && t.server === homeServer()
+    ...(inTauri && t.server === homeServer()
       ? [{ label: 'Reveal worktree', action: () => revealItemInDir(t.worktree_path).catch(report) }]
       : []),
     {
@@ -358,9 +356,7 @@ function taskMenu(e: MouseEvent, t: Task) {
                     </span>
                   </div>
                   <div
-                    v-if="
-                      t.issue || state.prs[keyOf(t)] || machineOf(t) || t.server !== homeServer()
-                    "
+                    v-if="t.issue || state.prs[keyOf(t)] || t.server !== homeServer()"
                     class="line meta"
                   >
                     <a
@@ -372,7 +368,6 @@ function taskMenu(e: MouseEvent, t: Task) {
                       >{{ t.issue.key }}</a
                     >
                     <PrBadge v-if="state.prs[keyOf(t)]" :pr="state.prs[keyOf(t)]!" />
-                    <MachineBadge v-if="machineOf(t)" v-bind="machineOf(t)!" />
                     <ServerBadge v-if="t.server !== homeServer()" :server="t.server" />
                   </div>
                 </div>

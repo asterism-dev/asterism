@@ -31,6 +31,7 @@ import type {
   Machine,
   MachineProviderInfo,
   MachineUpdatePreview,
+  ProviderVmChoice,
   RemoteDevice,
   RemoteInterface,
   RemotePairing,
@@ -202,11 +203,6 @@ export function createApi(transport: Transport) {
       call<ProjectBranches>('project.branches', { project_id: projectId }),
     updateProject: (projectId: number, defaultBase: string | null) =>
       call<Wire<Project>>('project.update', { project_id: projectId, default_base: defaultBase }),
-    setDefaultMachine: (projectId: number, machineId: number | null) =>
-      call<Wire<Project>>('project.set_default_machine', {
-        project_id: projectId,
-        machine_id: machineId,
-      }),
     archiveTask: (taskId: number) => call<Wire<Task>>('task.archive', { task_id: taskId }),
     restoreTask: (taskId: number) => call<Wire<Task>>('task.restore', { task_id: taskId }),
     deleteCheck: (taskId: number) =>
@@ -327,8 +323,12 @@ export function createApi(transport: Transport) {
     machineUpdatePreview: (machineId: number) =>
       call<MachineUpdatePreview>('machine.update_preview', { machine_id: machineId }),
     updateMachine: (machineId: number) => call<null>('machine.update', { machine_id: machineId }),
-    machineTasks: (machineId: number) =>
-      call<Wire<Task>[]>('machine.tasks', { machine_id: machineId }),
+    pairMachine: (id: number, name: string) =>
+      call<{ url: string; server_id: string }>('machine.pair', { machine_id: id, name }),
+    wakeMachine: (id: number) => call<Wire<Machine>>('machine.wake', { machine_id: id }),
+    provisionMachine: (provider: string, vm: ProviderVmChoice) =>
+      call<Wire<Machine>>('machine.provision', { provider, vm }),
+    discardMachine: (id: number) => call<null>('machine.discard', { machine_id: id }),
     forgetMachine: (machineId: number) =>
       call<{ archived_task_ids: number[] }>('machine.forget', { machine_id: machineId }),
     testMachine: (destination: string) =>

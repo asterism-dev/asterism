@@ -5,23 +5,17 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { apiFor, decodeBase64, errorMessage, RpcError } from '../api';
 import { entityKey } from '../serverKey';
 import { openFile } from '../dock/main';
 import { findFileLinks } from '../fileLinks';
-import { machineBlocksInput } from '../machines';
 import { matchAction } from '../shortcuts';
-import { findTask, isConnected, refreshServer, state, toast } from '../store';
+import { isConnected, refreshServer, state, toast } from '../store';
 
 const props = defineProps<{ server: string; sessionId: number; taskId: number; live: boolean }>();
 const taskKey = entityKey(props.server, props.taskId);
 const api = () => apiFor(props.server);
-
-const offline = computed(() => {
-  const task = findTask(state, taskKey);
-  return !!task && machineBlocksInput(task, state.machines, state.machinesLoaded);
-});
 
 const RESIZE_DEBOUNCE_MS = 50;
 const FINAL_SCREEN_LINES = 2000;
@@ -144,7 +138,7 @@ onMounted(() => {
   fit.fit();
   if (props.live) {
     term.onData((data) => {
-      if (!replaying && !offline.value) void api().send(props.sessionId, data);
+      if (!replaying) void api().send(props.sessionId, data);
     });
     if (isConnected(state.node)) attach();
   } else {
@@ -178,7 +172,6 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="el" class="terminal"></div>
-  <div v-if="offline && live" class="offline">Machine offline</div>
 </template>
 
 <style scoped>
@@ -187,15 +180,5 @@ onBeforeUnmount(() => {
   inset: 0;
   padding: 6px;
   background: #111217;
-}
-.offline {
-  position: absolute;
-  top: 8px;
-  right: 14px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-size: 12px;
-  background: var(--select);
-  color: var(--muted);
 }
 </style>

@@ -46,8 +46,6 @@ export interface State {
   projects: Project[];
   workspaces: Workspace[];
   machines: Machine[];
-  /** Only the desktop app loads machines; elsewhere an empty list means unknown. */
-  machinesLoaded: boolean;
   activeWorkspace: number | null;
   /** Workspace id → entityKey of the task last selected there. */
   workspaceTasks: Record<number, string>;
@@ -85,7 +83,6 @@ export function initialState(): State {
     projects: [],
     workspaces: [],
     machines: [],
-    machinesLoaded: false,
     activeWorkspace: null,
     workspaceTasks: {},
     tasks: [],

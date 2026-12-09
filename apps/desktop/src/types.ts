@@ -10,8 +10,6 @@ export interface EnvSettings {
 export interface AgentConfig {
   args: string[];
   env: EnvSettings;
-  machine_env?: EnvSettings;
-  machine_env_from_local?: boolean;
   mcp: Record<string, unknown> | null;
   hooks: Record<string, unknown> | null;
   hibernate_after_min?: number | null;
@@ -19,8 +17,6 @@ export interface AgentConfig {
 export interface AgentConfigRaw {
   args: string[];
   env: EnvSettings;
-  machine_env?: EnvSettings;
-  machine_env_from_local?: boolean;
   mcp_text: string | null;
   hooks_text: string | null;
   hibernate_after_min?: number | null;
@@ -37,7 +33,6 @@ export interface Project {
   created_at: number;
   default_base: string | null;
   workspace_id: number;
-  default_machine_id?: number | null;
   origin_url: string | null;
 }
 export interface Workspace {
@@ -85,8 +80,6 @@ export interface Task {
   archived: boolean;
   created_at: number;
   last_activity_at: number;
-  /** Absent on daemons without machines. */
-  machine_id?: number | null;
 }
 export interface IssueRef {
   source: string;
@@ -311,8 +304,6 @@ export type TaskCreateRequest = {
   checkout: string | null;
   push: boolean;
   on_conflict: ConflictChoice | null;
-  machine_id?: number | null;
-  provider_machine?: ProviderMachineChoice;
   activity_token?: string;
 };
 export interface TaskFileResult {
@@ -550,6 +541,8 @@ export interface MachineStatus {
   protocol: number | null;
   /** Absent on older daemons. */
   agents?: AgentInfo[];
+  server_id: string;
+  service: string | null;
 }
 export interface MachineSessionRef {
   session_id: number;
@@ -591,10 +584,9 @@ export interface MachineProviderInfo {
   error: string | null;
   available: boolean;
 }
-export type ProviderMachineChoice =
-  | { provider: string; kind: 'existing'; ref: string }
+export type ProviderVmChoice =
+  | { kind: 'existing'; ref: string }
   | {
-      provider: string;
       kind: 'new';
       name: string;
       options: Record<string, SettingValue>;

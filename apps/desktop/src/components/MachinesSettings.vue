@@ -81,8 +81,7 @@ async function update(m: Machine) {
 
 async function forget(m: Machine) {
   try {
-    const tasks = (await api.machineTasks(m.id)).map((t) => withServer(m.server, t));
-    const message = forgetConfirmText(m.name, tasks);
+    const message = forgetConfirmText(m.name);
     if (!(await ask(message, { title: 'Forget machine', kind: 'warning' }))) return;
     await api.forgetMachine(m.id);
   } catch (e) {

@@ -28,7 +28,6 @@ const form = (over: Partial<TaskForm> = {}): TaskForm => ({
   push: true,
   issue: null,
   onConflict: null,
-  machineId: null,
   ...over,
 });
 const pr = (over: Partial<PrHit> = {}): PrHit => ({
@@ -93,17 +92,13 @@ describe('taskForm', () => {
       checkout: null,
       push: true,
       on_conflict: null,
-      machine_id: null,
     });
   });
 
-  it('sends machine_id, agent and prompt for a machine task', () => {
-    expect(createRequest(form({ machineId: 3 }))).toMatchObject({
-      machine_id: 3,
-      agent: 'claude',
-      prompt: 'do it',
-    });
-    expect(createRequest(form()).machine_id).toBeNull();
+  it('task.create payload never carries machine fields', () => {
+    const req = createRequest(form());
+    expect(req).not.toHaveProperty('machine_id');
+    expect(req).not.toHaveProperty('provider_machine');
   });
 
   it('passes the conflict choice through', () => {

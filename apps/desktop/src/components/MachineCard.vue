@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ChevronRight } from '@lucide/vue';
 import { machineStatusLine, machineSummary } from '../machines';
-import { state } from '../store';
 import type { Machine } from '../types';
 import MachineDot from './MachineDot.vue';
 
@@ -17,7 +16,7 @@ defineProps<{ machine: Machine }>();
         <span class="muted">{{ machine.destination }}</span>
         <span class="muted status">{{ machineStatusLine(machine) }}</span>
       </span>
-      <span class="muted">{{ machineSummary(machine, state.tasks) }}</span>
+      <span class="muted">{{ machineSummary(machine) }}</span>
     </span>
     <ChevronRight :size="14" />
   </button>

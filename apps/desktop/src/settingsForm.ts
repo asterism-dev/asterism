@@ -16,16 +16,12 @@ export interface AgentForm {
   args: string[];
   set: EnvRow[];
   remove: string[];
-  machineSet: EnvRow[];
-  machineRemove: string[];
-  machineFromLocal: boolean;
   mcpText: string;
   hooksText: string;
   hibernateAfter: string;
 }
 export interface FormErrors {
   env?: string;
-  machineEnv?: string;
   mcp?: string;
   hooks?: string;
   hibernate?: string;
@@ -62,9 +58,6 @@ export function emptyForm(): AgentForm {
     args: [],
     set: [],
     remove: [],
-    machineSet: [],
-    machineRemove: [],
-    machineFromLocal: false,
     mcpText: '',
     hooksText: '',
     hibernateAfter: '',
@@ -80,21 +73,10 @@ export function toForm(config: AgentConfig): AgentForm {
     args: [...config.args],
     set: Object.entries(config.env.set).map(([key, value]) => ({ key, value })),
     remove: [...config.env.remove],
-    machineSet: Object.entries(config.machine_env?.set ?? {}).map(([key, value]) => ({
-      key,
-      value,
-    })),
-    machineRemove: [...(config.machine_env?.remove ?? [])],
-    machineFromLocal: config.machine_env_from_local ?? false,
     mcpText: pretty(config.mcp),
     hooksText: pretty(config.hooks),
     hibernateAfter: config.hibernate_after_min == null ? '' : String(config.hibernate_after_min),
   };
-}
-
-export function copyLocalEnv(form: AgentForm): void {
-  form.machineSet = form.set.map((row) => ({ ...row }));
-  form.machineRemove = [...form.remove];
 }
 
 function envSettings(rows: EnvRow[], remove: string[]): { env: EnvSettings; duplicate?: string } {
@@ -130,9 +112,7 @@ export function fromForm(
 ): { config: AgentConfig } | { errors: FormErrors } {
   const errors: FormErrors = {};
   const local = envSettings(form.set, form.remove);
-  const machine = envSettings(form.machineSet, form.machineRemove);
   if (local.duplicate) errors.env = `${local.duplicate} is set twice`;
-  if (machine.duplicate) errors.machineEnv = `${machine.duplicate} is set twice`;
   const mcp: Parsed = sections.mcp ? parseObject(form.mcpText, 'MCP servers') : { value: null };
   const hooks: Parsed = sections.hooks ? parseObject(form.hooksText, 'Hooks') : { value: null };
   const minutes = form.hibernateAfter.trim();
@@ -148,8 +128,6 @@ export function fromForm(
     config: {
       args: sections.args ? form.args.filter((arg) => arg.trim() !== '') : [],
       env: local.env,
-      machine_env: machine.env,
-      machine_env_from_local: form.machineFromLocal,
       mcp: mcp.value,
       hooks: hooks.value,
       hibernate_after_min: hibernate,

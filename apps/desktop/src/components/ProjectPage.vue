@@ -19,7 +19,6 @@ import BulkDeleteDialog from './BulkDeleteDialog.vue';
 import PrBadge from './PrBadge.vue';
 import { prSummary } from '../prBadge';
 import { staleDefault } from '../baseBranch';
-import { machineOptions } from '../machines';
 import {
   filterTasks,
   formatSize,
@@ -36,7 +35,6 @@ const props = defineProps<{ projectKey: string }>();
 const server = computed(() => parseKey(props.projectKey).server);
 const projectId = computed(() => parseKey(props.projectKey).id);
 const api = () => apiFor(server.value);
-const machines = computed(() => state.machines.filter((m) => m.server === server.value));
 const serverWorkspaces = computed(() =>
   state.workspaces
     .filter((w) => w.server === server.value)
@@ -125,12 +123,6 @@ function setDefaultBase(value: string) {
   api()
     .updateProject(projectId.value, value || null)
     .then(loadBranches)
-    .catch(report);
-}
-
-function setDefaultMachine(id: number) {
-  api()
-    .setDefaultMachine(projectId.value, id || null)
     .catch(report);
 }
 
@@ -358,13 +350,6 @@ watch(
               ]"
               :disabled="!branches"
               @update:model-value="setDefaultBase"
-            />
-          </Field>
-          <Field v-if="machines.length" label="Default machine">
-            <Select
-              :model-value="project?.default_machine_id ?? 0"
-              :options="machineOptions(machines)"
-              @update:model-value="setDefaultMachine"
             />
           </Field>
           <p v-if="staleDefault(branches)" class="muted">

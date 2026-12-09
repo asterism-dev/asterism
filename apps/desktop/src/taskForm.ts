@@ -116,8 +116,6 @@ export interface TaskForm {
   push: boolean;
   issue: TaskIssue | null;
   onConflict: ConflictChoice | null;
-  /** Null means Local. */
-  machineId: number | null;
 }
 
 export function createRequest(f: TaskForm): TaskCreateRequest {
@@ -126,7 +124,6 @@ export function createRequest(f: TaskForm): TaskCreateRequest {
     title: finalSlug(f.title) || f.placeholder,
     prompt: (f.agent && f.prompt.trim()) || null,
     agent: f.agent || null,
-    machine_id: f.machineId,
     issue: f.issue,
     on_conflict: f.onConflict,
   };
@@ -158,12 +155,5 @@ export async function createTaskOn(
     if (!origin) throw new Error('This project has no origin remote');
     projectId = (await api.ensureProject(origin)).id;
   }
-  // Machine ids and providers belong to the source project's server.
-  const targetReq = {
-    ...req,
-    project_id: projectId,
-    machine_id: null,
-    provider_machine: undefined,
-  };
-  return { server, result: await api.createTask(targetReq) };
+  return { server, result: await api.createTask({ ...req, project_id: projectId }) };
 }

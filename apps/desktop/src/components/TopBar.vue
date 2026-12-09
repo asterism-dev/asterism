@@ -28,7 +28,6 @@ import {
 } from '../dock/main';
 import { sidebar } from '../dock/sidebar';
 import { isTreeOpen, setTreeOpen } from '../fileTreeBar';
-import { taskMachine } from '../machines';
 import { withHint } from '../shortcuts';
 import {
   findProject,
@@ -41,13 +40,11 @@ import {
 } from '../store';
 import ActivityMenu from './ActivityMenu.vue';
 import OpenInButton from './OpenInButton.vue';
-import MachineBadge from './MachineBadge.vue';
 import PrBadge from './PrBadge.vue';
 
 const task = computed(() =>
   state.selectedTask === null ? null : (findTask(state, state.selectedTask) ?? null),
 );
-const machine = computed(() => (task.value ? taskMachine(task.value, state.machines) : null));
 const pageProject = computed(() =>
   state.projectPage === null ? null : (findProject(state, state.projectPage) ?? null),
 );
@@ -138,7 +135,6 @@ function moreMenu(e: MouseEvent) {
           >{{ task.issue.key }}</a
         >
         <PrBadge v-if="state.prs[keyOf(task)]" class="chip" :pr="state.prs[keyOf(task)]!" />
-        <MachineBadge v-if="machine" v-bind="machine" />
       </template>
     </div>
     <Popover v-model:open="activityOpen" align="end" aria-label="Activity">
@@ -148,7 +144,7 @@ function moreMenu(e: MouseEvent) {
       <template #content><ActivityMenu /></template>
     </Popover>
     <template v-if="state.projectPage === null">
-      <OpenInButton v-if="inTauri && task && !machine" :path="task.worktree_path" />
+      <OpenInButton v-if="inTauri && task" :path="task.worktree_path" />
       <Button
         v-if="task"
         variant="ghost"

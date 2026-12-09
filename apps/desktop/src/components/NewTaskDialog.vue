@@ -2,9 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   Button,
-  Checkbox,
   Dialog,
-  Field,
   SegmentedControl,
   Select,
   Tabs,
@@ -14,19 +12,6 @@ import {
 import { activityFor } from '../activity';
 import { apiFor, errorMessage, RpcError } from '../api';
 import { baseChoice } from '../baseBranch';
-import {
-  defaultMachineFor,
-  LOCAL_MACHINE,
-  machineAgents,
-  vmAgentsUnknown,
-  machineOptions as machineOptionsFor,
-  parseProviderValue,
-  providerGroups,
-  suggestVmName,
-  vmOptionsDraft,
-  vmOptionsPayload,
-} from '../machines';
-import type { SettingsDraft } from '../settingsForm';
 import { leaveSettings } from '../settingsGuard';
 import { matchAction } from '../shortcuts';
 import { rowProject, sidebarGroups } from '../projects';
@@ -43,19 +28,10 @@ import {
   randomSuffix,
 } from '../taskForm';
 import { issueToCreate } from '../taskSources';
-import type {
-  IssueDetails,
-  MachineProviderInfo,
-  PrHit,
-  ProjectBranches,
-  ProviderMachineChoice,
-  TaskIssue,
-  TaskSourceInfo,
-} from '../types';
+import type { IssueDetails, PrHit, ProjectBranches, TaskIssue, TaskSourceInfo } from '../types';
 import ActivitySteps from './ActivitySteps.vue';
 import BasedOnPicker from './BasedOnPicker.vue';
 import Kbd from './Kbd.vue';
-import SettingField from './SettingField.vue';
 import WorkspaceSettings from './WorkspaceSettings.vue';
 import WorktreeConflict from './WorktreeConflict.vue';
 import {
@@ -75,7 +51,6 @@ const projectKey = ref(props.projectKey);
 const project = computed(() => parseKey(projectKey.value));
 const api = () => apiFor(project.value.server);
 const onHome = computed(() => project.value.server === homeServer());
-const machines = computed(() => state.machines.filter((m) => m.server === project.value.server));
 const projectOptions = computed(() => {
   const rows = sidebarGroups(state.projects, state.workspaces, state.activeWorkspace).map(
     rowProject,
@@ -101,72 +76,31 @@ const sessionOptions = computed(() => [
   { value: 'agent' as const, label: 'Agent', disabled: !agents.value.length },
   { value: 'shell' as const, label: 'Shell' },
 ]);
-const DELETE_KEY = 'asterism.newVm.deleteWithTasks';
-const providers = ref<MachineProviderInfo[]>([]);
-const providersError = ref<string | null>(null);
-// Machines and providers belong to the home server.
-const groups = computed(() => (onHome.value ? providerGroups(providers.value) : []));
+const HERE = 'here';
 const localLabel = computed(() =>
   onHome.value
     ? 'Local'
     : serverList().find((c) => c.entry.id === project.value.server)?.entry.name,
 );
-const machineOptions = computed(() => [
-  ...machineOptionsFor(machines.value, true).map((o) =>
-    o.value === LOCAL_MACHINE
-      ? {
-          ...o,
-          label: localLabel.value || o.label,
-          disabled: !onHome.value && !serverOnline(project.value.server),
-        }
-      : o,
-  ),
-  ...(providersError.value && onHome.value
-    ? [
-        {
-          value: 'provider:unavailable',
-          label: `Providers unavailable: ${providersError.value}`,
-          disabled: true,
-        },
-      ]
-    : []),
-  ...groups.value.flatMap((g) =>
-    g.error
-      ? [{ value: `provider:${g.provider}:error`, label: `${g.label}: ${g.error}`, disabled: true }]
-      : g.options.map((o) => ({ ...o, label: `${g.label} · ${o.label}` })),
-  ),
+const runOnOptions = computed(() => [
+  {
+    value: HERE,
+    label: localLabel.value || 'Local',
+    disabled: !onHome.value && !serverOnline(project.value.server),
+  },
   ...serverOptions.value,
 ]);
-const machineId = ref<number | string>(LOCAL_MACHINE);
+const runOn = ref(HERE);
 const targetServer = computed(() =>
-  typeof machineId.value === 'string' && machineId.value.startsWith(SERVER_PREFIX)
-    ? machineId.value.slice(SERVER_PREFIX.length)
+  runOn.value.startsWith(SERVER_PREFIX)
+    ? runOn.value.slice(SERVER_PREFIX.length)
     : project.value.server,
 );
-const providerChoice = computed(() => parseProviderValue(machineId.value));
-const newVm = computed(() => (providerChoice.value?.ref === null ? providerChoice.value : null));
-const newVmInfo = computed(() => providers.value.find((p) => p.provider === newVm.value?.provider));
-const vmName = ref('');
-const vmNameTouched = ref(false);
-const vmOptions = ref<SettingsDraft>({ values: {}, secrets: {}, cleared: [] });
-const deleteWithTasks = ref(readDeleteWithTasks());
-const takenNames = computed(() => [
-  ...machines.value.map((m) => m.name),
-  ...providers.value.flatMap((p) => p.vms.map((v) => v.name)),
-]);
-const selectedMachine = computed(
-  () => machines.value.find((m) => m.id === machineId.value) ?? null,
+const agents = computed(() =>
+  (targetServer.value === homeServer() ? state.agents : agentsOf(state, targetServer.value)).filter(
+    (a) => a.available,
+  ),
 );
-const agentsUnknown = computed(() =>
-  vmAgentsUnknown(selectedMachine.value, providerChoice.value !== null),
-);
-const agents = computed(() => {
-  if (targetServer.value !== homeServer())
-    return agentsOf(state, targetServer.value).filter((a) => a.available);
-  return agentsUnknown.value
-    ? state.agents.filter((a) => a.available && !a.custom)
-    : machineAgents(selectedMachine.value, state.agents);
-});
 watch(
   targetServer,
   (server) => {
@@ -178,23 +112,6 @@ watch(
   },
   { immediate: true },
 );
-
-function readDeleteWithTasks(): boolean {
-  try {
-    return localStorage.getItem(DELETE_KEY) !== 'false';
-  } catch {
-    return true;
-  }
-}
-
-function onDeleteWithTasks(value: boolean | 'indeterminate') {
-  deleteWithTasks.value = value === true;
-  try {
-    localStorage.setItem(DELETE_KEY, String(deleteWithTasks.value));
-  } catch {
-    // Remembering the choice is optional.
-  }
-}
 
 const TABS = [
   { value: 'conversation', label: 'Initial Conversation' },
@@ -209,28 +126,6 @@ watch(
   (list) => {
     if (!list.some((a) => a.name === agent.value)) agent.value = list[0]?.name ?? '';
     if (!list.length) session.value = 'shell';
-  },
-  { immediate: true },
-);
-apiFor(homeServer())
-  .machineProviders()
-  .then(
-    (list) => {
-      if (!closed) providers.value = list;
-    },
-    (e) => {
-      if (!closed) providersError.value = errorMessage(e);
-    },
-  );
-watch(newVmInfo, (info) => {
-  vmOptions.value = vmOptionsDraft(info?.create_options ?? []);
-  vmNameTouched.value = false;
-});
-watch(
-  [() => title.value, takenNames, newVm],
-  () => {
-    if (newVm.value && !vmNameTouched.value)
-      vmName.value = suggestVmName(finalSlug(title.value) || placeholder, takenNames.value);
   },
   { immediate: true },
 );
@@ -312,7 +207,7 @@ watch(
     mode.value = 'new';
     checkout.value = '';
     clearPrefill();
-    machineId.value = defaultMachineFor(findProject(state, projectKey.value), machines.value);
+    runOn.value = HERE;
     loadProject();
   },
   { immediate: true },
@@ -394,25 +289,8 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKey);
 });
 
-function providerMachine(): ProviderMachineChoice | undefined {
-  const choice = providerChoice.value;
-  if (!choice) return undefined;
-  if (choice.ref !== null) return { provider: choice.provider, kind: 'existing', ref: choice.ref };
-  return {
-    provider: choice.provider,
-    kind: 'new',
-    name: vmName.value.trim(),
-    options: vmOptionsPayload(vmOptions.value),
-    delete_with_tasks: deleteWithTasks.value,
-  };
-}
-
 async function submit() {
   if (busy.value || loadingBranches.value || !canCreate.value) return;
-  if (newVm.value && !vmName.value.trim()) {
-    error.value = 'Enter a name for the new VM.';
-    return;
-  }
   if (mode.value === 'checkout' && !checkout.value) {
     error.value = 'Choose a branch to check out.';
     tab.value = 'workspace';
@@ -437,9 +315,7 @@ async function submit() {
         push: push.value,
         issue: kind.value === 'issue' ? issue.value : null,
         onConflict: sent,
-        machineId: typeof machineId.value === 'number' ? machineId.value || null : null,
       }),
-      provider_machine: providerMachine(),
       activity_token: token.value,
     };
     const target = targetServer.value;
@@ -476,18 +352,9 @@ async function submit() {
     <template #title>
       Create Task in
       <Select v-model="projectKey" :options="projectOptions" class="project" aria-label="Project" />
-      <template
-        v-if="
-          machines.length || groups.length || (providersError && onHome) || serverOptions.length
-        "
-      >
+      <template v-if="serverOptions.length">
         on
-        <Select
-          v-model="machineId"
-          :options="machineOptions"
-          class="project"
-          aria-label="Machine"
-        />
+        <Select v-model="runOn" :options="runOnOptions" class="project" aria-label="Run on" />
       </template>
     </template>
     <form class="create-task" @submit.prevent="submit">
@@ -500,25 +367,6 @@ async function submit() {
         spellcheck="false"
         @input="onTitle"
       />
-
-      <div v-if="newVm" class="new-vm">
-        <Field label="VM name">
-          <TextInput
-            v-model="vmName"
-            spellcheck="false"
-            @update:model-value="vmNameTouched = true"
-          />
-        </Field>
-        <SettingField
-          v-for="spec in newVmInfo?.create_options ?? []"
-          :key="spec.key"
-          :spec="spec"
-          :draft="vmOptions"
-        />
-        <Checkbox :model-value="deleteWithTasks" @update:model-value="onDeleteWithTasks">
-          Delete VM with its last task
-        </Checkbox>
-      </div>
 
       <BasedOnPicker
         v-model:kind="kind"
@@ -541,9 +389,6 @@ async function submit() {
             />
             <template v-if="session === 'agent'">
               <Select v-model="agent" :options="agentOptions" aria-label="Agent" />
-              <p v-if="agentsUnknown" class="muted">
-                The agent must be installed in the VM's image.
-              </p>
               <Textarea
                 v-model="prompt"
                 :rows="4"
@@ -608,11 +453,6 @@ async function submit() {
   font-size: 18px;
   border: none;
   padding: 6px 4px;
-}
-.new-vm {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 .conversation {
   display: flex;

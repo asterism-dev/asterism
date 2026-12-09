@@ -3,17 +3,14 @@ import { Button, Switch } from '@asterism-dev/lumen';
 import { ChevronRight, Ellipsis } from '@lucide/vue';
 import { computed, onMounted, ref } from 'vue';
 import { api, errorMessage } from '../api';
-import { canUpdateMachine, machineStatusLine, machineTaskList, providerLabel } from '../machines';
-import { leaveSettings } from '../settingsGuard';
-import { keyOf } from '../serverKey';
-import { findProject, showMenu, state, taskProjectKey, taskStatus, toast } from '../store';
-import type { IntegrationInfo, Machine, Task } from '../types';
+import { canUpdateMachine, machineStatusLine, providerLabel } from '../machines';
+import { showMenu, toast } from '../store';
+import type { IntegrationInfo, Machine } from '../types';
 import MachineDot from './MachineDot.vue';
 
 const props = defineProps<{ machine: Machine; updating: boolean }>();
 const emit = defineEmits<{ back: []; update: []; remove: []; forget: [] }>();
 
-const tasks = computed(() => machineTaskList(props.machine, state.tasks));
 const status = computed(() => props.machine.status);
 const needsRetry = computed(
   () => status.value.state !== 'ready' && status.value.state !== 'connecting',
@@ -26,20 +23,6 @@ onMounted(() => {
   );
 });
 const agents = computed(() => status.value.agents ?? []);
-
-const projectName = (t: Task) => findProject(state, taskProjectKey(t))?.name;
-const taskLine = (t: Task) =>
-  [projectName(t), taskStatus(state, keyOf(t))].filter(Boolean).join(' · ');
-
-function openTask(t: Task) {
-  leaveSettings()
-    .then((left) => {
-      if (!left) return;
-      state.projectPage = null;
-      state.selectedTask = keyOf(t);
-    })
-    .catch((e) => toast(errorMessage(e)));
-}
 
 function menu(e: MouseEvent) {
   showMenu(e, [
@@ -117,16 +100,6 @@ function menu(e: MouseEvent) {
       </div>
       <span v-else class="muted">Shown once connected</span>
     </section>
-    <section class="card">
-      <h4>Tasks on this machine</h4>
-      <button v-for="t in tasks" :key="t.id" type="button" class="task" @click="openTask(t)">
-        <span class="grow"
-          >{{ t.title }} <span class="muted">{{ taskLine(t) }}</span></span
-        >
-        <ChevronRight :size="14" />
-      </button>
-      <span v-if="!tasks.length" class="muted">No active tasks</span>
-    </section>
   </div>
 </template>
 
@@ -180,20 +153,5 @@ h3 {
 }
 .grow {
   flex: 1;
-}
-.task {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  padding: 4px 0;
-  background: none;
-  border: none;
-  font: inherit;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.task:hover {
-  background: var(--select);
 }
 </style>
