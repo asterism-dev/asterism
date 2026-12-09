@@ -11,6 +11,7 @@ import {
   pairServer,
   removeServer,
   serverList,
+  servers,
   serverStatusLabel,
   wakeManaged,
 } from '../servers';
@@ -94,7 +95,11 @@ async function remove(c: ServerConn) {
         >
           Pair again
         </Button>
-        <Button variant="danger" @click="remove(c)">Remove</Button>
+        <Button v-if="!c.entry.managedBy" variant="danger" @click="remove(c)">Remove</Button>
+        <p v-else class="muted">
+          Managed by {{ servers[c.entry.managedBy.server]?.entry.name || 'another server' }}; remove
+          it in Settings → Machines there.
+        </p>
       </div>
     </section>
     <section v-for="(f, id) in managedFailures" :key="id" class="server">

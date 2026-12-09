@@ -10,6 +10,7 @@ import {
   setHomeStatus,
   servers,
   startServers,
+  managedFailures,
   syncManaged,
   wakeManaged,
   type SecretStore,
@@ -294,7 +295,33 @@ describe('managed servers', () => {
   });
 
   afterEach(async () => {
+    await syncManaged('home', []);
     if (servers.M1) await removeServer('M1');
+  });
+
+  it('a failed probe retries with the same URL', async () => {
+    fake('ws://m1:7420/ws', 'M1', false);
+    start([]);
+    state.toasts = [];
+    for (let i = 0; i < 2; i++) {
+      const run = syncManaged('home', [machine('ready')]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await run;
+    }
+    expect(calls('machine.pair')).toHaveLength(1);
+    expect(sockets['ws://m1:7420/ws']).toHaveLength(2);
+    expect(managedFailures.M1).toEqual({ name: 'vm', error: 'Cannot reach ws://m1:7420/ws' });
+    expect(state.toasts).toEqual([]);
+    expect(catalog()).toEqual([]);
+  });
+
+  it('syncManaged keeps hand-paired servers', async () => {
+    fake('ws://r1/ws', 'r1');
+    start([entry('r1')], { r1: 't1' });
+    await syncManaged('home', []);
+    expect(servers.r1).toBeDefined();
+    expect(catalog()).toEqual([entry('r1')]);
+    await removeServer('r1');
   });
 
   it('syncManaged pairs a ready machine once', async () => {

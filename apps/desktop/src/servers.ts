@@ -186,6 +186,8 @@ export function setHomeStatus(status: NodeStatus) {
 
 const PROBE_TIMEOUT_MS = 10_000;
 
+class TokenRejected extends Error {}
+
 /** Says hello with the pairing token, then hangs up; rejects unless the server accepts it. */
 function probe(url: string, token: string): Promise<HelloResult> {
   return new Promise((resolve, reject) => {
@@ -210,7 +212,8 @@ function probe(url: string, token: string): Promise<HelloResult> {
       onEvent: () => {},
       onUnauthorized: () => {
         clearTimeout(timer);
-        fail('The server rejected this pairing token');
+        transport.stop();
+        reject(new TokenRejected('The server rejected this pairing token'));
       },
     });
     transport.start();
@@ -248,6 +251,8 @@ export async function removeServer(id: string): Promise<void> {
 }
 
 let syncing = Promise.resolve();
+// Pairing URLs minted for managed servers that could not be paired yet; they hold tokens, so never persisted.
+const mintedUrls = new Map<string, string>();
 
 /** Pairs with the ready machines `home` manages and drops entries for machines it no longer has; never rejects. */
 export function syncManaged(home: string, machines: Machine[]): Promise<void> {
@@ -262,16 +267,34 @@ async function syncNow(home: string, machines: Machine[]) {
     if (by?.server === home && !owned.some((m) => m.id === by.machine))
       await removeServer(c.entry.id).catch(() => {});
   }
-  for (const id of Object.keys(managedFailures))
-    if (!owned.some((m) => m.status.server_id === id)) delete managedFailures[id];
+  const gone = (id: string) => !owned.some((m) => m.status.server_id === id);
+  for (const id of Object.keys(managedFailures)) if (gone(id)) delete managedFailures[id];
+  for (const id of mintedUrls.keys()) if (gone(id)) mintedUrls.delete(id);
+  const managed = (m: Machine) =>
+    Object.values(servers).some(
+      (c) => c.entry.managedBy?.server === home && c.entry.managedBy.machine === m.id,
+    );
   for (const m of owned) {
     const id = m.status.server_id;
-    if (m.status.state !== 'ready' || !id || servers[id]) continue;
+    if (m.status.state !== 'ready' || !id || servers[id] || managed(m)) continue;
+    // Minting makes a device on the managed server, so only a rejected token earns a new one.
+    const pair = async () => {
+      const url =
+        mintedUrls.get(id) ??
+        (await apiFor(home).pairMachine(m.id, servers[home]?.entry.name || 'desktop')).url;
+      mintedUrls.set(id, url);
+      return pairServer(url);
+    };
     try {
-      const paired = await apiFor(home).pairMachine(m.id, servers[home]?.entry.name ?? '');
-      const entry = await pairServer(paired.url);
+      const stored = mintedUrls.has(id);
+      const entry = await pair().catch((e) => {
+        if (!stored || !(e instanceof TokenRejected)) throw e;
+        mintedUrls.delete(id);
+        return pair();
+      });
       servers[entry.id].entry.managedBy = { server: home, machine: m.id };
       saveCatalog();
+      mintedUrls.delete(id);
       delete managedFailures[id];
     } catch (e) {
       managedFailures[id] = { name: m.name, error: errorMessage(e) };
