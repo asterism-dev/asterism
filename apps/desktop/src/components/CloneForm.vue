@@ -5,7 +5,7 @@ import { api, errorMessage } from '../api';
 import { activityFor } from '../activity';
 import { sourceOwnerRepo, targetPath } from '../projects';
 import { entityKey, homeServer } from '../serverKey';
-import { state, toast } from '../store';
+import { homeWorkspaces, state, toast } from '../store';
 import ActivitySteps from './ActivitySteps.vue';
 import Kbd from './Kbd.vue';
 import type { ForgeInfo, ForgeRepo, ForgeStatus } from '../types';
@@ -23,7 +23,7 @@ const repos = ref<ForgeRepo[]>([]);
 const filter = ref('');
 const defaultRepos = ref('');
 const reposRoot = computed(
-  () => state.workspaces.find((w) => w.id === props.workspaceId)?.repos || defaultRepos.value,
+  () => homeWorkspaces(state).find((w) => w.id === props.workspaceId)?.repos || defaultRepos.value,
 );
 const error = ref<string | null>(null);
 const busy = ref(false);

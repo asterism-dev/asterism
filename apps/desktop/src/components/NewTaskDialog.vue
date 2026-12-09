@@ -29,10 +29,13 @@ import {
 import type { SettingsDraft } from '../settingsForm';
 import { leaveSettings } from '../settingsGuard';
 import { matchAction } from '../shortcuts';
-import { keyOf, parseKey, withServer } from '../serverKey';
-import { addSession, addTask, findProject, state, toast } from '../store';
+import { rowProject, sidebarGroups } from '../projects';
+import { homeServer, keyOf, parseKey, withServer } from '../serverKey';
+import { serverList, serverOnline } from '../servers';
+import { addSession, addTask, agentsOf, findProject, state, toast } from '../store';
 import {
   createRequest,
+  createTaskOn,
   defaultBranch,
   finalSlug,
   liveSlug,
@@ -71,11 +74,25 @@ const suffix = randomSuffix();
 const projectKey = ref(props.projectKey);
 const project = computed(() => parseKey(projectKey.value));
 const api = () => apiFor(project.value.server);
+const onHome = computed(() => project.value.server === homeServer());
 const machines = computed(() => state.machines.filter((m) => m.server === project.value.server));
-const projectOptions = computed(() =>
-  state.projects
-    .filter((p) => keyOf(p) === props.projectKey || p.workspace_id === state.activeWorkspace)
-    .map((p) => ({ value: keyOf(p), label: p.name })),
+const projectOptions = computed(() => {
+  const rows = sidebarGroups(state.projects, state.workspaces, state.activeWorkspace).map(
+    rowProject,
+  );
+  const opened = findProject(state, props.projectKey);
+  if (opened && !rows.some((p) => keyOf(p) === props.projectKey)) rows.unshift(opened);
+  return rows.map((p) => ({ value: keyOf(p), label: p.name }));
+});
+const SERVER_PREFIX = 'server:';
+const serverOptions = computed(() =>
+  serverList()
+    .filter(({ entry }) => entry.id !== homeServer() && entry.id !== project.value.server)
+    .map(({ entry }) => ({
+      value: SERVER_PREFIX + entry.id,
+      label: entry.name || entry.id,
+      disabled: !serverOnline(entry.id),
+    })),
 );
 const agentOptions = computed(() =>
   agents.value.map((a) => ({ value: a.name, label: a.display_name || a.name })),
@@ -87,10 +104,18 @@ const sessionOptions = computed(() => [
 const DELETE_KEY = 'asterism.newVm.deleteWithTasks';
 const providers = ref<MachineProviderInfo[]>([]);
 const providersError = ref<string | null>(null);
-const groups = computed(() => providerGroups(providers.value));
+// Machines and providers belong to the home server.
+const groups = computed(() => (onHome.value ? providerGroups(providers.value) : []));
+const localLabel = computed(() =>
+  onHome.value
+    ? 'Local'
+    : serverList().find((c) => c.entry.id === project.value.server)?.entry.name,
+);
 const machineOptions = computed(() => [
-  ...machineOptionsFor(machines.value, true),
-  ...(providersError.value
+  ...machineOptionsFor(machines.value, true).map((o) =>
+    o.value === LOCAL_MACHINE ? { ...o, label: localLabel.value || o.label } : o,
+  ),
+  ...(providersError.value && onHome.value
     ? [
         {
           value: 'provider:unavailable',
@@ -104,8 +129,14 @@ const machineOptions = computed(() => [
       ? [{ value: `provider:${g.provider}:error`, label: `${g.label}: ${g.error}`, disabled: true }]
       : g.options.map((o) => ({ ...o, label: `${g.label} · ${o.label}` })),
   ),
+  ...serverOptions.value,
 ]);
 const machineId = ref<number | string>(LOCAL_MACHINE);
+const targetServer = computed(() =>
+  typeof machineId.value === 'string' && machineId.value.startsWith(SERVER_PREFIX)
+    ? machineId.value.slice(SERVER_PREFIX.length)
+    : project.value.server,
+);
 const providerChoice = computed(() => parseProviderValue(machineId.value));
 const newVm = computed(() => (providerChoice.value?.ref === null ? providerChoice.value : null));
 const newVmInfo = computed(() => providers.value.find((p) => p.provider === newVm.value?.provider));
@@ -123,10 +154,23 @@ const selectedMachine = computed(
 const agentsUnknown = computed(() =>
   vmAgentsUnknown(selectedMachine.value, providerChoice.value !== null),
 );
-const agents = computed(() =>
-  agentsUnknown.value
+const agents = computed(() => {
+  if (targetServer.value !== homeServer())
+    return agentsOf(state, targetServer.value).filter((a) => a.available);
+  return agentsUnknown.value
     ? state.agents.filter((a) => a.available && !a.custom)
-    : machineAgents(selectedMachine.value, state.agents),
+    : machineAgents(selectedMachine.value, state.agents);
+});
+watch(
+  targetServer,
+  (server) => {
+    if (server === homeServer()) return;
+    apiFor(server)
+      .agents()
+      .then((list) => (state.serverAgents[server] = list))
+      .catch(() => {});
+  },
+  { immediate: true },
 );
 
 function readDeleteWithTasks(): boolean {
@@ -162,7 +206,7 @@ watch(
   },
   { immediate: true },
 );
-api()
+apiFor(homeServer())
   .machineProviders()
   .then(
     (list) => {
@@ -373,8 +417,7 @@ async function submit() {
   const sent = conflict.value ? onConflict.value : null;
   try {
     if (!(await leaveSettings())) return;
-    const server = project.value.server;
-    const created = await apiFor(server).createTask({
+    const req = {
       ...createRequest({
         projectId: project.value.id,
         title: title.value,
@@ -392,7 +435,13 @@ async function submit() {
       }),
       provider_machine: providerMachine(),
       activity_token: token.value,
-    });
+    };
+    const target = targetServer.value;
+    const origin = findProject(state, projectKey.value)?.origin_url ?? null;
+    const { server, result: created } =
+      target === project.value.server
+        ? { server: target, result: await apiFor(target).createTask(req) }
+        : await createTaskOn(target, origin, project.value.id, req);
     if (closed) return;
     const task = withServer(server, created.task);
     addTask(state, task);
@@ -421,7 +470,11 @@ async function submit() {
     <template #title>
       Create Task in
       <Select v-model="projectKey" :options="projectOptions" class="project" aria-label="Project" />
-      <template v-if="machines.length || groups.length || providersError">
+      <template
+        v-if="
+          machines.length || groups.length || (providersError && onHome) || serverOptions.length
+        "
+      >
         on
         <Select
           v-model="machineId"

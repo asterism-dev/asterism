@@ -10,8 +10,8 @@ import {
 import { pairingTarget } from './mobile/pairing';
 import { WsTransport, type SocketLike } from './mobile/wsTransport';
 import { entityKey, homeServer } from './serverKey';
-import { applyEvent, dropServer, findTask, refreshServer, state } from './store';
-import type { HelloResult, NodeStatus } from './types';
+import { applyEvent, dropServer, findTask, isConnected, refreshServer, state } from './store';
+import type { HelloResult, NodeStatus, Session } from './types';
 
 /** `url` is the server's socket, `ws(s)://host[:port]/ws`. */
 export interface ServerEntry {
@@ -29,6 +29,8 @@ interface StartOptions {
   secrets: SecretStore;
   storage: Pick<Storage, 'getItem' | 'setItem'>;
   createSocket?: (url: string) => SocketLike;
+  /** Called when a paired server's session starts waiting for the user. */
+  onWaiting?: (session: Session) => void;
   /** Replaces the home transport, e.g. a same-origin WebSocket outside the desktop app. */
   home?: Transport & { wake?: () => void };
 }
@@ -94,7 +96,8 @@ function connect(entry: ServerEntry, token: string) {
         event.method === 'task.changed' &&
         !event.params.archived &&
         !findTask(state, entityKey(id, event.params.id));
-      applyEvent(state, id, event);
+      const waiting = applyEvent(state, id, event);
+      if (waiting) started().onWaiting?.(waiting);
       if (restored) refreshServer(id).catch(() => {});
     },
     onUnauthorized: () => {
@@ -211,6 +214,11 @@ export async function removeServer(id: string): Promise<void> {
 export function wakeServers(): void {
   for (const transport of transports.values()) transport.wake();
   options?.home?.wake?.();
+}
+
+export function serverOnline(id: string): boolean {
+  const status = servers[id]?.status;
+  return !!status && status.state !== 'revoked' && isConnected(status);
 }
 
 export function serverStatusLabel({ status }: ServerConn): string {

@@ -59,3 +59,22 @@ describe('refresh', () => {
     ]);
   });
 });
+
+describe('remote refresh', () => {
+  it('keeps the active workspace and selection', async () => {
+    mocks.projects = [
+      { id: 1, workspace_id: 1 },
+      { id: 2, workspace_id: 2 },
+    ];
+    mocks.tasks = [
+      { id: 10, project_id: 1 },
+      { id: 20, project_id: 2 },
+    ];
+    await refresh();
+    state.activeWorkspace = 2;
+    state.selectedTask = '20';
+    await refreshServer('b');
+    expect(state.activeWorkspace).toBe(2);
+    expect(state.selectedTask).toBe('20');
+  });
+});

@@ -7,7 +7,7 @@ import { apiFor, errorMessage } from '../api';
 import { entityKey, homeServer, keyOf, withServer } from '../serverKey';
 import type { Project } from '../types';
 import { matchAction } from '../shortcuts';
-import { state, type ProjectDialogTab } from '../store';
+import { homeWorkspaces, state, type ProjectDialogTab } from '../store';
 import ActivitySteps from './ActivitySteps.vue';
 import CloneForm from './CloneForm.vue';
 import CreateRepoForm from './CreateRepoForm.vue';
@@ -23,16 +23,18 @@ const workspaceId = ref<number | null>(state.activeWorkspace);
 const existing = ref<Project | null>(null);
 const existingIn = computed(
   () =>
-    state.workspaces.find((w) => w.id === existing.value?.workspace_id)?.name ??
+    homeWorkspaces(state).find((w) => w.id === existing.value?.workspace_id)?.name ??
     'another workspace',
 );
 const workspaceOptions = computed(() =>
-  state.workspaces.map((w) => ({ value: w.id, label: w.name })),
+  homeWorkspaces(state).map((w) => ({ value: w.id, label: w.name })),
 );
 const tabOptions = computed(() =>
   TABS.map((t) => ({ ...t, disabled: busy.value && state.projectDialog !== t.value })),
 );
-const chosenName = computed(() => state.workspaces.find((w) => w.id === workspaceId.value)?.name);
+const chosenName = computed(
+  () => homeWorkspaces(state).find((w) => w.id === workspaceId.value)?.name,
+);
 const busy = ref(false);
 const token = ref('');
 const activity = computed(() => activityFor(state.activities, token.value));

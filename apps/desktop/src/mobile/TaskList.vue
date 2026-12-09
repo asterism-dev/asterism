@@ -3,7 +3,7 @@ import { Button, TextInput } from '@asterism-dev/lumen';
 import { Plus } from '@lucide/vue';
 import { computed, reactive, ref, watch } from 'vue';
 import StatusIndicator from '../components/StatusIndicator.vue';
-import { groupProjects, loadSortMode } from '../projects';
+import { groupProjects, loadSortMode, sidebarGroups } from '../projects';
 import { entityKey, homeServer, keyOf } from '../serverKey';
 import { sessionTaskKey, state, switchWorkspace, taskStatus, waitingSessions } from '../store';
 import { colorVar, loadMoreOpen, saveMoreOpen, waitingByWorkspace } from '../workspaces';
@@ -13,10 +13,15 @@ const query = ref('');
 const sortMode = loadSortMode();
 const waitingTasks = computed(() => new Set(waitingSessions(state).map(sessionTaskKey)));
 const grouped = computed(() =>
-  groupProjects(state.projects, state.tasks, state.activeWorkspace, query.value, sortMode),
+  groupProjects(
+    sidebarGroups(state.projects, state.workspaces, state.activeWorkspace),
+    state.tasks,
+    query.value,
+    sortMode,
+  ),
 );
 const waitingCounts = computed(() =>
-  waitingByWorkspace(state.projects, state.tasks, waitingSessions(state)),
+  waitingByWorkspace(state.projects, state.workspaces, state.tasks, waitingSessions(state)),
 );
 const openByWorkspace = reactive<Record<number, boolean>>(loadMoreOpen());
 const moreOpen = computed(

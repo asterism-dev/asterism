@@ -3,7 +3,7 @@ import { Button, StatusDot } from '@asterism-dev/lumen';
 import { ArrowLeft } from '@lucide/vue';
 import { computed } from 'vue';
 import { apiFor, errorMessage } from '../api';
-import { entityKey, keyOf } from '../serverKey';
+import { entityKey, homeServer, keyOf } from '../serverKey';
 import { relativeTime } from '../projects';
 import { leaveSettings } from '../settingsGuard';
 import {
@@ -18,6 +18,7 @@ import {
   waitingNotifications,
 } from '../store';
 import type { NotificationEntry } from '../types';
+import ServerBadge from './ServerBadge.vue';
 
 defineProps<{ now: number }>();
 
@@ -98,7 +99,10 @@ function readAll() {
         <StatusDot class="dot" :tone="n.kind === 'waiting' ? 'waiting' : 'accent'" />
         <div class="text">
           <div class="title">{{ n.task_title ?? 'Unknown task' }}</div>
-          <div class="muted">{{ detail(n) }}</div>
+          <div class="muted">
+            {{ detail(n) }}
+            <ServerBadge v-if="n.server !== homeServer()" :server="n.server" />
+          </div>
         </div>
         <span class="age muted">{{ relativeTime(n.created_at, now) }}</span>
       </div>

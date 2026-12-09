@@ -3,7 +3,7 @@ import { Button, Dialog, Field, RadioGroup, Select, TextInput } from '@asterism-
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { api, errorMessage } from '../api';
 import { matchAction } from '../shortcuts';
-import { findTask, state, switchWorkspace } from '../store';
+import { findTask, homeWorkspaces, state, switchWorkspace } from '../store';
 import { WORKSPACE_COLORS, colorVar, defaultFolders, nextFreeColor } from '../workspaces';
 import type { Workspace } from '../types';
 import Kbd from './Kbd.vue';
@@ -15,8 +15,8 @@ const name = ref(props.workspace?.name ?? '');
 const label = ref(props.workspace?.label ?? '');
 const repos = ref('');
 const worktrees = ref('');
-const color = ref(props.workspace?.color ?? nextFreeColor(state.workspaces));
-const others = computed(() => state.workspaces.filter((w) => w.id !== props.workspace?.id));
+const color = ref(props.workspace?.color ?? nextFreeColor(homeWorkspaces(state)));
+const others = computed(() => homeWorkspaces(state).filter((w) => w.id !== props.workspace?.id));
 const moveTo = ref<number | null>(others.value[0]?.id ?? null);
 const moveOptions = computed(() => others.value.map((w) => ({ value: w.id, label: w.name })));
 const colorOptions = ['', ...WORKSPACE_COLORS].map((c) => ({

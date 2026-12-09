@@ -178,6 +178,7 @@ export function createApi(transport: Transport) {
         activity_token: activityToken,
       }),
     removeProject: (projectId: number) => call<null>('project.remove', { project_id: projectId }),
+    ensureProject: (url: string) => call<Wire<Project>>('project.ensure', { url }),
     tasks: () => call<Wire<Task>[]>('task.list', { include_archived: false }),
     allTasks: () => call<Wire<Task>[]>('task.list', { include_archived: true }),
     notifications: () => call<Wire<NotificationEntry>[]>('notification.list'),

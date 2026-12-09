@@ -32,6 +32,7 @@ import {
   applyEvent,
   findProject,
   findTask,
+  homeWorkspaces,
   isConnected,
   nextWaiting,
   refresh,
@@ -43,7 +44,7 @@ import {
 } from './store';
 import { entityKey, homeServer, keyOf, withServer } from './serverKey';
 import { setHomeStatus, startServers } from './servers';
-import { workspaceProjects } from './projects';
+import { rowProject, sidebarGroups } from './projects';
 import { colorVar } from './workspaces';
 import { matchAction, type GlobalActionId } from './shortcuts';
 import { leaveSettings } from './settingsGuard';
@@ -52,7 +53,7 @@ import type { NodeEvent, NodeStatus, Session } from './types';
 
 const unlisteners: UnlistenFn[] = [];
 const accent = computed(() =>
-  colorVar(state.workspaces.find((w) => w.id === state.activeWorkspace)?.color ?? ''),
+  colorVar(homeWorkspaces(state).find((w) => w.id === state.activeWorkspace)?.color ?? ''),
 );
 const selectedTask = computed(() =>
   state.selectedTask === null ? null : (findTask(state, state.selectedTask) ?? null),
@@ -100,9 +101,8 @@ function onStatus(status: NodeStatus) {
 const actions: Record<GlobalActionId, () => void> = {
   newTask: () => {
     const task = selectedTask.value;
-    const project = task
-      ? findProject(state, taskProjectKey(task))
-      : workspaceProjects(state.projects, state.activeWorkspace)[0];
+    const first = sidebarGroups(state.projects, state.workspaces, state.activeWorkspace)[0];
+    const project = task ? findProject(state, taskProjectKey(task)) : first && rowProject(first);
     if (project) state.newTaskFor = keyOf(project);
   },
   // A dialog that is already open may be mid-clone; switching its tab would orphan that work.
@@ -176,7 +176,11 @@ onMounted(async () => {
   );
   unlisteners.push(await listen('quit-requested', onQuitRequested));
   window.addEventListener('keydown', onKey);
-  startServers({ secrets: app.keychain, storage: localStorage });
+  startServers({
+    secrets: app.keychain,
+    storage: localStorage,
+    onWaiting: (s) => notify(s).catch(() => {}),
+  });
   onStatus(await app.nodeStatus());
 });
 

@@ -33,19 +33,19 @@ describe('resolveWorkspace', () => {
 describe('waitingByWorkspace', () => {
   it('counts waiting sessions per workspace', () => {
     const projects = [
-      { id: 1, workspace_id: 1 },
-      { id: 2, workspace_id: 2 },
+      { id: 1, workspace_id: 1, server: 'home' },
+      { id: 2, workspace_id: 2, server: 'home' },
     ] as Project[];
     const tasks = [
-      { id: 1, project_id: 1 },
-      { id: 2, project_id: 2 },
-      { id: 3, project_id: 2 },
+      { id: 1, project_id: 1, server: 'home' },
+      { id: 2, project_id: 2, server: 'home' },
+      { id: 3, project_id: 2, server: 'home' },
     ] as Task[];
     const waiting = [
-      { id: 10, task_id: 2 },
-      { id: 11, task_id: 3 },
+      { id: 10, task_id: 2, server: 'home' },
+      { id: 11, task_id: 3, server: 'home' },
     ] as Session[];
-    expect(waitingByWorkspace(projects, tasks, waiting)).toEqual({ 2: 2 });
+    expect(waitingByWorkspace(projects, [], tasks, waiting)).toEqual({ 2: 2 });
   });
 });
 

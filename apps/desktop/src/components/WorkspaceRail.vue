@@ -3,17 +3,17 @@ import { WorkspaceRail, type WorkspaceColor, type WorkspaceItem } from '@asteris
 import { computed, ref, watch } from 'vue';
 import { errorMessage } from '../api';
 import { leaveSettings } from '../settingsGuard';
-import { showMenu, state, switchWorkspace, toast, waitingSessions } from '../store';
+import { homeWorkspaces, showMenu, state, switchWorkspace, toast, waitingSessions } from '../store';
 import { saveWorkspaceTasks, waitingByWorkspace } from '../workspaces';
 import type { Workspace } from '../types';
 import WorkspaceDialog from './WorkspaceDialog.vue';
 
 const dialog = ref<{ mode: 'create' | 'rename' | 'delete'; workspace?: Workspace } | null>(null);
 const waiting = computed(() =>
-  waitingByWorkspace(state.projects, state.tasks, waitingSessions(state)),
+  waitingByWorkspace(state.projects, state.workspaces, state.tasks, waitingSessions(state)),
 );
 const items = computed<WorkspaceItem[]>(() =>
-  state.workspaces.map((w) => ({
+  homeWorkspaces(state).map((w) => ({
     id: String(w.id),
     name: w.name,
     label: w.label,
@@ -21,7 +21,7 @@ const items = computed<WorkspaceItem[]>(() =>
     waiting: waiting.value[w.id],
   })),
 );
-const byId = (id: string) => state.workspaces.find((w) => String(w.id) === id);
+const byId = (id: string) => homeWorkspaces(state).find((w) => String(w.id) === id);
 
 // Persist continuously so the task open at quit is restored, not only on switch.
 watch(
@@ -46,7 +46,7 @@ function menu(id: string, e: MouseEvent) {
   if (!w) return;
   showMenu(e, [
     { label: 'Edit…', action: () => (dialog.value = { mode: 'rename', workspace: w }) },
-    ...(state.workspaces.length > 1
+    ...(homeWorkspaces(state).length > 1
       ? [
           {
             label: 'Delete…',

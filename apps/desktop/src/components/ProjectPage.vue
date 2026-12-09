@@ -36,6 +36,11 @@ const server = computed(() => parseKey(props.projectKey).server);
 const projectId = computed(() => parseKey(props.projectKey).id);
 const api = () => apiFor(server.value);
 const machines = computed(() => state.machines.filter((m) => m.server === server.value));
+const serverWorkspaces = computed(() =>
+  state.workspaces
+    .filter((w) => w.server === server.value)
+    .map((w) => ({ value: w.id, label: w.name })),
+);
 const report = (e: unknown) => toast(errorMessage(e));
 
 function openIssue(url: string) {
@@ -336,7 +341,7 @@ watch(
           <Field label="Workspace">
             <Select
               v-model="workspaceId"
-              :options="state.workspaces.map((w) => ({ value: w.id, label: w.name }))"
+              :options="serverWorkspaces"
               @update:model-value="moveToWorkspace"
             />
           </Field>

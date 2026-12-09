@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { api, errorMessage } from '../api';
 import { repoNameError, targetPath, visibilityChoices } from '../projects';
 import { entityKey, homeServer } from '../serverKey';
-import { state, toast } from '../store';
+import { homeWorkspaces, state, toast } from '../store';
 import Kbd from './Kbd.vue';
 import type { ForgeInfo, ForgeStatus, Visibility } from '../types';
 
@@ -20,7 +20,7 @@ const owner = ref('');
 const visibility = ref<Visibility>('private');
 const defaultRepos = ref('');
 const reposRoot = computed(
-  () => state.workspaces.find((w) => w.id === props.workspaceId)?.repos || defaultRepos.value,
+  () => homeWorkspaces(state).find((w) => w.id === props.workspaceId)?.repos || defaultRepos.value,
 );
 const error = ref<string | null>(null);
 const busy = ref(false);

@@ -1,4 +1,5 @@
-import type { ForgeStatus, Project, Task, Visibility } from './types';
+import { homeServer, keyOf } from './serverKey';
+import type { ForgeStatus, Project, Task, Visibility, Workspace } from './types';
 
 export const COLLAPSED_KEY = 'asterism.collapsedProjects';
 
@@ -65,51 +66,127 @@ export function sortTasks(tasks: Task[], mode: SortMode): Task[] {
 
 const inProject = (p: Project, t: Task) => t.server === p.server && t.project_id === p.id;
 
-export function projectActivity(p: Project, tasks: Task[]): number {
+/** `host/owner/repo` with a lowercase host, so ssh, scp-style and https spellings of one repo match. */
+export function normalizeOrigin(url: string | null): string | null {
+  if (!url) return null;
+  let rest = url.trim();
+  const scheme = rest.indexOf('://');
+  if (scheme !== -1) rest = rest.slice(scheme + 3);
+  else rest = rest.replace(/^([^/:]+):/, '$1/');
+  const slash = rest.indexOf('/');
+  const authority = slash === -1 ? rest : rest.slice(0, slash);
+  const path = slash === -1 ? '' : rest.slice(slash);
+  const host = authority.slice(authority.lastIndexOf('@') + 1).toLowerCase();
+  return host + path.replace(/\/+$/, '').replace(/\.git$/, '');
+}
+
+/** One sidebar row: a home project and the other servers' projects of the same repo. */
+export interface SidebarGroup {
+  key: string;
+  home: Project | null;
+  members: Project[];
+}
+
+const byPosition = (a: Workspace, b: Workspace) => a.position - b.position || a.id - b.id;
+
+function placedGroups(projects: Project[], workspaces: Workspace[]) {
+  const home = homeServer();
+  const homeWorkspaces = workspaces.filter((w) => w.server === home).sort(byPosition);
+  const place = (p: Project) => {
+    if (p.server === home) return p.workspace_id;
+    const name = workspaces.find((w) => w.server === p.server && w.id === p.workspace_id)?.name;
+    return (homeWorkspaces.find((w) => w.name === name) ?? homeWorkspaces[0])?.id ?? null;
+  };
+  const groups = new Map<string, SidebarGroup & { workspace: number | null }>();
+  const ordered = [
+    ...projects.filter((p) => p.server === home),
+    ...projects.filter((p) => p.server !== home),
+  ];
+  for (const p of ordered) {
+    const origin = normalizeOrigin(p.origin_url);
+    const isHome = p.server === home;
+    // Two home projects of one repo (e.g. a copy in another workspace) stay separate rows.
+    const key = origin !== null && !(isHome && groups.has(origin)) ? origin : keyOf(p);
+    const group = groups.get(key);
+    if (group) group.members.push(p);
+    else groups.set(key, { key, home: isHome ? p : null, members: [p], workspace: place(p) });
+  }
+  return [...groups.values()];
+}
+
+/** The active home workspace's rows; remote projects join by origin or sit in the home workspace of the same name. */
+export function sidebarGroups(
+  projects: Project[],
+  workspaces: Workspace[],
+  activeWorkspace: number | null,
+): SidebarGroup[] {
+  return placedGroups(projects, workspaces)
+    .filter((g) => g.workspace === activeWorkspace)
+    .map(({ key, home, members }) => ({ key, home, members }));
+}
+
+/** Each project's entityKey → the home workspace whose sidebar shows it. */
+export function projectWorkspaces(
+  projects: Project[],
+  workspaces: Workspace[],
+): Map<string, number | null> {
+  return new Map(
+    placedGroups(projects, workspaces).flatMap((g) =>
+      g.members.map((m) => [keyOf(m), g.workspace] as const),
+    ),
+  );
+}
+
+export const rowProject = (g: SidebarGroup): Project => g.home ?? g.members[0];
+const inGroup = (g: SidebarGroup, t: Task) => g.members.some((p) => inProject(p, t));
+
+function groupActivity(g: SidebarGroup, tasks: Task[]): number {
   return tasks.reduce(
-    (latest, t) => (inProject(p, t) ? Math.max(latest, t.last_activity_at) : latest),
-    p.created_at,
+    (latest, t) => (inGroup(g, t) ? Math.max(latest, t.last_activity_at) : latest),
+    rowProject(g).created_at,
   );
 }
 
-export function sortProjects(projects: Project[], tasks: Task[], mode: SortMode): Project[] {
-  const key = (p: Project) => (mode === 'activity' ? projectActivity(p, tasks) : p.created_at);
-  return [...projects].sort(
-    (a, b) => (mode === 'alphabetical' ? byName(a.name, b.name) : key(b) - key(a)) || b.id - a.id,
+export function sortGroups(groups: SidebarGroup[], tasks: Task[], mode: SortMode): SidebarGroup[] {
+  const key = (g: SidebarGroup) =>
+    mode === 'activity' ? groupActivity(g, tasks) : rowProject(g).created_at;
+  return [...groups].sort(
+    (a, b) =>
+      (mode === 'alphabetical'
+        ? byName(rowProject(a).name, rowProject(b).name)
+        : key(b) - key(a)) || rowProject(b).id - rowProject(a).id,
   );
 }
 
-/** The project's tasks shown for a search, or null to hide the project; a matching project name keeps all its tasks. */
-export function filterTasks(project: Project, tasks: Task[], query: string): Task[] | null {
+/** The row's tasks shown for a search, or null to hide the row; a matching project name keeps all its tasks. */
+export function filterTasks(group: SidebarGroup, tasks: Task[], query: string): Task[] | null {
   const q = query.trim().toLowerCase();
-  const own = tasks.filter((t) => inProject(project, t));
-  if (!q || project.name.toLowerCase().includes(q)) return own;
+  const own = tasks.filter((t) => inGroup(group, t));
+  if (!q || rowProject(group).name.toLowerCase().includes(q)) return own;
   const hits = own.filter(
     (t) => t.title.toLowerCase().includes(q) || t.branch.toLowerCase().includes(q),
   );
   return hits.length ? hits : null;
 }
 
-export type ProjectGroup = { project: Project; tasks: Task[] };
-
-export const workspaceProjects = (projects: Project[], workspaceId: number | null): Project[] =>
-  projects.filter((p) => p.workspace_id === workspaceId);
+export type ProjectGroup = SidebarGroup & { project: Project; tasks: Task[] };
 
 export function groupProjects(
-  projects: Project[],
+  groups: SidebarGroup[],
   tasks: Task[],
-  workspaceId: number | null,
   query: string,
   mode: SortMode,
 ): { active: ProjectGroup[]; idle: ProjectGroup[] } {
   const searching = query.trim() !== '';
   const active: ProjectGroup[] = [];
   const idle: ProjectGroup[] = [];
-  for (const project of sortProjects(workspaceProjects(projects, workspaceId), tasks, mode)) {
-    const shown = filterTasks(project, tasks, query);
+  for (const group of sortGroups(groups, tasks, mode)) {
+    const shown = filterTasks(group, tasks, query);
     if (shown === null) continue;
-    if (shown.length || searching) active.push({ project, tasks: sortTasks(shown, mode) });
-    else idle.push({ project, tasks: [] });
+    const project = rowProject(group);
+    if (shown.length || searching)
+      active.push({ ...group, project, tasks: sortTasks(shown, mode) });
+    else idle.push({ ...group, project, tasks: [] });
   }
   return { active, idle };
 }

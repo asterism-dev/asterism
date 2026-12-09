@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { createApi, registerServer, type Transport } from './api';
 import {
   createRequest,
+  createTaskOn,
   filterBranches,
   defaultBranch,
   finalSlug,
@@ -126,5 +128,39 @@ describe('taskForm', () => {
       agent: null,
       prompt: null,
     });
+  });
+});
+
+describe('createTaskOn', () => {
+  const calls: [string, Record<string, unknown>][] = [];
+  const replies: Record<string, unknown> = {
+    'project.ensure': { id: 42, name: 'r', workspace_id: 3 },
+    'task.create': { task: { id: 7 }, session: null, warning: null },
+  };
+  const transport: Transport = {
+    call: async <T>(method: string, params: Record<string, unknown>) => {
+      calls.push([method, params]);
+      return replies[method] as T;
+    },
+    attach: () => Promise.reject(new Error('unused')),
+    detach: () => Promise.reject(new Error('unused')),
+  };
+  registerServer('b', createApi(transport));
+  const req = createRequest(form({ projectId: 1 }));
+
+  it('ensures the project on a remote server', async () => {
+    calls.length = 0;
+    const created = await createTaskOn('b', 'git@github.com:o/r.git', 1, req);
+    expect(calls.map(([m]) => m)).toEqual(['project.ensure', 'task.create']);
+    expect(calls[0][1]).toEqual({ url: 'git@github.com:o/r.git' });
+    expect(calls[1][1].project_id).toBe(42);
+    expect(created.server).toBe('b');
+    expect(created.result.task.id).toBe(7);
+  });
+
+  it('refuses a remote without origin', async () => {
+    calls.length = 0;
+    await expect(createTaskOn('b', null, 1, req)).rejects.toThrow('has no origin remote');
+    expect(calls).toEqual([]);
   });
 });

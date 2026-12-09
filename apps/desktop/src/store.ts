@@ -1,6 +1,7 @@
 import { reactive } from 'vue';
 import { upsertActivity } from './activity';
 import { apiFor } from './api';
+import { projectWorkspaces } from './projects';
 import { entityKey, homeServer, keyOf, parseKey, setHomeServer, withServer } from './serverKey';
 import type {
   Activity,
@@ -33,6 +34,7 @@ export interface MenuItem {
   action: () => void;
   danger?: boolean;
   checked?: boolean;
+  disabled?: boolean;
 }
 export interface Toast {
   id: number;
@@ -52,6 +54,8 @@ export interface State {
   tasks: Task[];
   sessions: Session[];
   agents: AgentInfo[];
+  /** Paired servers' agents by server id; the home server's are `agents`. */
+  serverAgents: Record<string, AgentInfo[]>;
   // String-keyed maps below use `entityKey`; session ids in values belong to the key's server.
   subagents: Record<string, Subagent[]>;
   selectedTask: string | null;
@@ -87,6 +91,7 @@ export function initialState(): State {
     tasks: [],
     sessions: [],
     agents: [],
+    serverAgents: {},
     subagents: {},
     selectedTask: null,
     selectedTab: {},
@@ -231,9 +236,16 @@ export function sessionLabel(session: Session): string {
   return session.kind.argv[0] ?? 'command';
 }
 
+/** Workspace ids are per server, so only the home server's workspaces are shown and switched between. */
+export const homeWorkspaces = (s: State) => s.workspaces.filter((w) => w.server === homeServer());
+
+export const agentsOf = (s: State, server: string) =>
+  server === homeServer() ? s.agents : (s.serverAgents[server] ?? []);
+
 export function taskWorkspace(s: State, taskKey: string): number | null {
   const task = findTask(s, taskKey);
-  return (task && findProject(s, taskProjectKey(task))?.workspace_id) ?? null;
+  if (!task) return null;
+  return projectWorkspaces(s.projects, s.workspaces).get(taskProjectKey(task)) ?? null;
 }
 
 export function switchWorkspace(s: State, id: number) {
@@ -335,13 +347,14 @@ export function applyEvent(s: State, server: string, event: NodeEvent): Session 
       s.workspaces = s.workspaces.filter(
         (w) => !(w.server === server && w.id === event.params.workspace_id),
       );
-      if (s.activeWorkspace === event.params.workspace_id)
-        s.activeWorkspace = resolveWorkspace(s.workspaces, null);
+      if (server === homeServer() && s.activeWorkspace === event.params.workspace_id)
+        s.activeWorkspace = resolveWorkspace(homeWorkspaces(s), null);
       return null;
     case 'project.changed': {
       const project = withServer(server, event.params);
       upsert(s.projects, project);
-      if (s.activeWorkspace !== null && project.workspace_id !== s.activeWorkspace) {
+      const workspace = projectWorkspaces(s.projects, s.workspaces).get(keyOf(project));
+      if (s.activeWorkspace !== null && workspace !== s.activeWorkspace) {
         const selected = s.selectedTask === null ? undefined : findTask(s, s.selectedTask);
         if (selected && taskProjectKey(selected) === keyOf(project)) s.selectedTask = null;
         if (s.projectPage === keyOf(project)) s.projectPage = null;
@@ -458,17 +471,27 @@ export async function refreshServer(server: string) {
   ];
   state.notifications = merge(state.notifications, notifications);
   state.activities = merge(state.activities, activities);
-  if (server === homeServer()) state.agents = agents;
+  const home = server === homeServer();
+  if (home) state.agents = agents;
+  else state.serverAgents[server] = agents;
   state.projects = merge(state.projects, projects);
   state.workspaces = merge(state.workspaces, workspaces);
-  state.activeWorkspace = resolveWorkspace(state.workspaces, loadActiveWorkspace());
-  state.workspaceTasks = loadWorkspaceTasks();
+  if (home) {
+    state.activeWorkspace = resolveWorkspace(homeWorkspaces(state), loadActiveWorkspace());
+    state.workspaceTasks = loadWorkspaceTasks();
+  }
   state.tasks = merge(state.tasks, tasks);
   state.sessions = merge(state.sessions, sessions);
   api
     .prList()
     .then((l) => applyPrList(state, server, l, null))
     .catch(() => {});
+  if (!home) {
+    // A paired server coming back must not move the user; only its own vanished task is let go.
+    if (state.selectedTask !== null && !findTask(state, state.selectedTask))
+      state.selectedTask = null;
+    return;
+  }
   const inActive = (key: string) => taskWorkspace(state, key) === state.activeWorkspace;
   if (state.selectedTask !== null && !inActive(state.selectedTask)) state.selectedTask = null;
   if (state.selectedTask === null && state.activeWorkspace !== null) {
@@ -501,6 +524,7 @@ export function dropServer(s: State, server: string) {
   if (s.selectedTask !== null && fromServer(s.selectedTask)) s.selectedTask = null;
   if (s.projectPage !== null && fromServer(s.projectPage)) s.projectPage = null;
   if (s.newTaskFor !== null && fromServer(s.newTaskFor)) s.newTaskFor = null;
+  delete s.serverAgents[server];
 }
 
 export const refresh = () => refreshServer(homeServer());

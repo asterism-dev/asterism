@@ -1,3 +1,4 @@
+import { projectWorkspaces } from './projects';
 import { entityKey, keyOf } from './serverKey';
 import type { Project, Session, Task, Workspace } from './types';
 
@@ -13,15 +14,16 @@ export function resolveWorkspace(workspaces: Workspace[], wanted: number | null)
 
 export function waitingByWorkspace(
   projects: Project[],
+  workspaces: Workspace[],
   tasks: Task[],
   waiting: Session[],
 ): Record<number, number> {
-  const projectWs = new Map(projects.map((p) => [keyOf(p), p.workspace_id]));
+  const projectWs = projectWorkspaces(projects, workspaces);
   const taskProject = new Map(tasks.map((t) => [keyOf(t), entityKey(t.server, t.project_id)]));
   const counts: Record<number, number> = {};
   for (const s of waiting) {
     const ws = projectWs.get(taskProject.get(entityKey(s.server, s.task_id)) ?? '');
-    if (ws !== undefined) counts[ws] = (counts[ws] ?? 0) + 1;
+    if (ws !== undefined && ws !== null) counts[ws] = (counts[ws] ?? 0) + 1;
   }
   return counts;
 }
