@@ -48,6 +48,7 @@ pub(crate) struct Settings {
     pub open_deadline: Duration,
     pub call_timeout: Duration,
     pub service: bool,
+    pub idle_grace: Duration,
     pub managed_remote: RemoteConfig,
     pub daemon: Weak<Daemon>,
     pub events: broadcast::Sender<Event>,
@@ -94,8 +95,10 @@ struct State {
     cleanup_pending: bool,
     /// The caller of a running Update now, answered once the machine is ready again or the update failed.
     update: Option<oneshot::Sender<Result<(), String>>>,
-    /// Off for the first connect after adding or waking, which happens for a task about to be created.
-    recount_when_ready: bool,
+    /// Set for a while after adding or waking, which happens for a task about to be created; recounts wait until it ends.
+    grace: bool,
+    /// A task was removed during the grace, so the recount at its end may delete the VM.
+    deferred_delete: bool,
 }
 
 impl State {
@@ -116,12 +119,7 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    pub fn new(
-        settings: Arc<Settings>,
-        machine: Machine,
-        home: String,
-        recount_when_ready: bool,
-    ) -> Self {
+    pub fn new(settings: Arc<Settings>, machine: Machine, home: String) -> Self {
         Self {
             settings,
             home,
@@ -132,7 +130,8 @@ impl Shared {
                 installed_key: None,
                 cleanup_pending: false,
                 update: None,
-                recount_when_ready,
+                grace: false,
+                deferred_delete: false,
             }),
             retry: Notify::new(),
             update_requested: Notify::new(),
@@ -153,6 +152,24 @@ impl Shared {
         state.closed = true;
         state.client = None;
         state.update = None;
+    }
+
+    /// Defers lifecycle recounts for `idle_grace`, then recounts once.
+    pub fn start_grace(self: &Arc<Self>) {
+        lock(&self.state).grace = true;
+        let shared = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(shared.settings.idle_grace).await;
+            let delete = {
+                let mut state = lock(&shared.state);
+                if state.closed {
+                    return;
+                }
+                state.grace = false;
+                std::mem::take(&mut state.deferred_delete)
+            };
+            recount_now(&shared.settings, shared.machine().id, delete);
+        });
     }
 
     pub fn retry(&self) {
@@ -448,12 +465,12 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
                 Ok(())
             });
         });
-        let id = shared.machine().id;
         // Dropped with this connection, which stops the pump.
         let mut pump = JoinSet::new();
-        pump.spawn(lifecycle_events(settings.clone(), id, events));
-        if std::mem::replace(&mut lock(&shared.state).recount_when_ready, true) {
-            recount(settings, id, false);
+        pump.spawn(lifecycle_events(shared.clone(), events));
+        // A `task.removed` may have been missed while the link was down; in the grace the recount at its end covers this.
+        if !lock(&shared.state).grace {
+            recount_now(settings, shared.machine().id, true);
         }
         match link.supervise(shared).await {
             Supervised::Lost(failure) => return failure,
@@ -503,24 +520,32 @@ async fn enable_remote_access(settings: &Settings, client: &Client) -> Result<()
 }
 
 /// Applies the lifecycle rules after the managed server archived or removed a task.
-async fn lifecycle_events(settings: Arc<Settings>, id: i64, mut events: UnboundedReceiver<Event>) {
+async fn lifecycle_events(shared: Arc<Shared>, mut events: UnboundedReceiver<Event>) {
     while let Some(event) = events.recv().await {
-        match event {
-            Event::TaskChanged(task) if task.archived => recount(&settings, id, false),
-            Event::TaskRemoved { .. } => recount(&settings, id, true),
-            _ => {}
+        let delete = match event {
+            Event::TaskChanged(task) if task.archived => false,
+            Event::TaskRemoved { .. } => true,
+            _ => continue,
+        };
+        {
+            let mut state = lock(&shared.state);
+            if state.grace {
+                state.deferred_delete |= delete;
+                continue;
+            }
         }
+        recount_now(&shared.settings, shared.machine().id, delete);
     }
 }
 
 /// Detached: hibernating or deleting replaces the connection task that asked for it.
-fn recount(settings: &Settings, id: i64, removed: bool) {
+fn recount_now(settings: &Settings, id: i64, delete: bool) {
     let daemon = settings.daemon.clone();
     tokio::spawn(async move {
         let Some(daemon) = daemon.upgrade() else {
             return;
         };
-        if let Err(e) = daemon.machines().recount(id, removed).await {
+        if let Err(e) = daemon.machines().recount(id, delete).await {
             eprintln!("asterismd: machine {id}: applying the lifecycle rules failed: {e}");
         }
     });

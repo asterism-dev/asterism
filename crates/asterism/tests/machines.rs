@@ -1525,3 +1525,28 @@ async fn pair_fails_while_offline() {
         .unwrap_err();
     assert!(matches!(err, ClientError::Rpc(ref e) if e.kind() == ErrorKind::MachineOffline));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wake_answers_at_once_for_a_machine_that_is_not_hibernated() {
+    let (d, fake) = start_with_fake_ssh().await;
+    fake.fail_with("ssh: Could not resolve hostname vm", 255);
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Offline).await);
+
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        d.client
+            .call::<_, Machine>(method::MACHINE_WAKE, MachineIdParams { machine_id: m.id }),
+    )
+    .await
+    .expect("wake must not wait for an offline machine")
+    .unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(ref e) if e.kind() == ErrorKind::MachineOffline));
+
+    fake.recover();
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    let woken: Machine = d
+        .call(method::MACHINE_WAKE, MachineIdParams { machine_id: m.id })
+        .await;
+    assert_eq!(woken.status.state, MachineState::Ready);
+}

@@ -162,6 +162,7 @@ impl Daemon {
         self.machines()
             .wait_ready(machine.id, PROVISION_READY_TIMEOUT)
             .await?;
+        self.machines().check_remote(machine.id).await?;
         step();
         Ok(machine.id)
     }

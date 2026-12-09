@@ -86,6 +86,7 @@ pub async fn run_with_options(paths: Paths, options: DaemonOptions) -> io::Resul
         _ = rpc::serve(daemon.clone(), listener) => {}
         _ = daemon.shutdown_requested() => {}
     }
+    daemon.machines().stop_all();
     let _ = std::fs::remove_file(&socket);
     Ok(())
 }

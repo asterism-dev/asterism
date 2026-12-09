@@ -426,6 +426,7 @@ fn provisioning_options(home: &Path, fake: &common::FakeSsh) -> DaemonOptions {
         machine_bins_dir: Some(fake.bins_dir()),
         machine_service: false,
         managed_remote: common::managed_remote(),
+        machine_idle_grace: Duration::from_secs(60),
         machine_health_interval: Duration::from_millis(200),
         machine_health_timeout: Duration::from_secs(2),
         machine_backoff_max: Duration::from_millis(300),
@@ -965,7 +966,7 @@ async fn existing_vm_named_like_a_machine_is_not_resumed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_last_task_deletes_owned_vm() {
-    let p = provisioning().await;
+    let p = provisioning_with(|o, _| o.machine_idle_grace = SHORT_GRACE).await;
     let m = p.provision_rpc(new_vm(json!({}))).await.unwrap();
     assert_eq!(m.status.state, MachineState::Ready);
     let mut events = p.d.subscribe();
@@ -999,7 +1000,7 @@ async fn deleting_last_task_deletes_owned_vm() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_last_task_hibernates_without_flag() {
-    let p = provisioning().await;
+    let p = provisioning_with(|o, _| o.machine_idle_grace = SHORT_GRACE).await;
     p.provision_rpc(new_vm_without_flag()).await.unwrap();
     let (client, task) = p.managed_task().await;
 
@@ -1021,7 +1022,7 @@ async fn deleting_last_task_hibernates_without_flag() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn archiving_last_active_task_hibernates_vm() {
-    let p = provisioning().await;
+    let p = provisioning_with(|o, _| o.machine_idle_grace = SHORT_GRACE).await;
     p.provision_rpc(new_vm(json!({}))).await.unwrap();
     let (client, task) = p.managed_task().await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1043,26 +1044,147 @@ async fn archiving_last_active_task_hibernates_vm() {
     assert_eq!(p.count("machine_provider.delete"), 0);
 }
 
+/// A managing daemon as `asterismd` runs it, with a client of its socket.
+async fn run_hub(
+    paths: &Paths,
+    options: DaemonOptions,
+) -> (tokio::task::JoinHandle<std::io::Result<()>>, Client) {
+    let running = tokio::spawn(asterism_core::run_with_options(paths.clone(), options));
+    for _ in 0..250 {
+        if UnixStream::connect(paths.socket()).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let client = Client::connect_unix(&paths.socket()).await.unwrap();
+    let _: HelloResult = client
+        .call(
+            method::HELLO,
+            HelloParams {
+                proto_version: PROTO_VERSION,
+                client_kind: ClientKind::Cli,
+            },
+        )
+        .await
+        .unwrap();
+    (running, client)
+}
+
+async fn shut_down(running: tokio::task::JoinHandle<std::io::Result<()>>, client: Client) {
+    let _: Value = client.call(method::SHUTDOWN, Value::Null).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn restart_recounts_and_hibernates_idle_vm_once() {
-    let mut p = provisioning().await;
-    let m = p.provision_rpc(new_vm(json!({}))).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(p.count("machine_provider.hibernate"), 0);
-
-    // A second daemon on the same home, as after a restart.
+    let p = provisioning().await;
     let paths = Paths {
-        home: p.home.path().join("h"),
+        home: p.home.path().join("hub"),
     };
-    p.d = Daemon::with_options(paths, provisioning_options(p.home.path(), &p.fake)).unwrap();
-    p.d.machines().start_stored().unwrap();
+    let (running, client) = run_hub(&paths, provisioning_options(p.home.path(), &p.fake)).await;
+    let m: Machine = client
+        .call(
+            method::MACHINE_PROVISION,
+            MachineProvisionParams {
+                provider: "vmfake".into(),
+                vm: new_vm_without_flag(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+    shut_down(running, client).await;
+
+    let (running, client) = run_hub(&paths, provisioning_options(p.home.path(), &p.fake)).await;
 
     assert!(p.eventually_count("machine_provider.hibernate", 1).await);
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(p.count("machine_provider.hibernate"), 1);
-    let machine = p.machine();
-    assert_eq!(machine.id, m.id);
-    assert_eq!(machine.status.state, MachineState::Hibernated);
+    let machines: Vec<Machine> = client
+        .call(method::MACHINE_LIST, Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(machines[0].id, m.id);
+    assert_eq!(machines[0].status.state, MachineState::Hibernated);
+    shut_down(running, client).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_deletes_vm_without_tasks_set_to_go_with_them() {
+    let p = provisioning().await;
+    let paths = Paths {
+        home: p.home.path().join("hub"),
+    };
+    let (running, client) = run_hub(&paths, provisioning_options(p.home.path(), &p.fake)).await;
+    let _: Machine = client
+        .call(
+            method::MACHINE_PROVISION,
+            MachineProvisionParams {
+                provider: "vmfake".into(),
+                vm: new_vm(json!({})),
+            },
+        )
+        .await
+        .unwrap();
+    shut_down(running, client).await;
+
+    let (running, client) = run_hub(&paths, provisioning_options(p.home.path(), &p.fake)).await;
+
+    assert!(p.eventually_count("machine_provider.delete", 1).await);
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+    assert!(
+        common::eventually_async(async || {
+            let machines: Vec<Machine> = client
+                .call(method::MACHINE_LIST, Value::Null)
+                .await
+                .unwrap();
+            machines.is_empty()
+        })
+        .await
+    );
+    shut_down(running, client).await;
+}
+
+const SHORT_GRACE: Duration = Duration::from_secs(2);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_provisioned_vm_hibernates_after_the_grace() {
+    let p = provisioning_with(|o, _| o.machine_idle_grace = SHORT_GRACE).await;
+    p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+
+    assert!(p.eventually_count("machine_provider.hibernate", 1).await);
+    assert!(common::eventually(|| p.machine().status.state == MachineState::Hibernated).await);
+    assert_eq!(p.count("machine_provider.delete"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn task_created_in_the_grace_keeps_vm_awake() {
+    let grace = Duration::from_secs(5);
+    let p = provisioning_with(|o, _| o.machine_idle_grace = grace).await;
+    p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    p.managed_task().await;
+
+    tokio::time::sleep(grace + Duration::from_secs(2)).await;
+
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+    assert_eq!(p.machine().status.state, MachineState::Ready);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_remote_enable_undoes_provisioning() {
+    let p = provisioning_with(|o, _| o.managed_remote.bind = "not-an-address".into()).await;
+
+    let err = p.provision_rpc(new_vm(json!({}))).await.unwrap_err();
+
+    assert_eq!(kind(err), ErrorKind::MachineOffline);
+    assert_eq!(p.count("machine_provider.delete"), 1);
+    assert!(p.d.machines().list().unwrap().is_empty());
+    assert!(p.store().pending_vms().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

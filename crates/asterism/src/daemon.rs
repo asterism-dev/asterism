@@ -88,6 +88,8 @@ pub struct DaemonOptions {
     pub machine_service: bool,
     /// Remote access a managed server gets when its own is unconfigured; tests keep it on loopback.
     pub managed_remote: RemoteConfig,
+    /// How long a VM just provisioned or woken may stay idle before the lifecycle rules apply; tests shorten it.
+    pub machine_idle_grace: Duration,
 }
 
 impl Default for DaemonOptions {
@@ -114,6 +116,7 @@ impl Default for DaemonOptions {
             machine_call_timeout: Duration::from_secs(30),
             machine_clone_timeout: Duration::from_secs(600),
             machine_service: true,
+            machine_idle_grace: Duration::from_secs(10 * 60),
             managed_remote: RemoteConfig {
                 enabled: true,
                 bind: "0.0.0.0".into(),
@@ -231,6 +234,7 @@ impl Daemon {
                     open_deadline: options.machine_open_deadline,
                     call_timeout: options.machine_call_timeout,
                     service: options.machine_service,
+                    idle_grace: options.machine_idle_grace,
                     managed_remote: options.managed_remote.clone(),
                     daemon: daemon.clone(),
                     events: events.clone(),

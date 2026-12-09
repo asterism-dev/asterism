@@ -113,16 +113,45 @@ impl Machines {
                 None => store.add_machine(name, destination)?,
             }
         };
-        Ok(self.connect(stored, false))
+        Ok(self.connect(stored, true))
     }
 
     /// After a restart each machine recounts its tasks once connected.
     pub fn start_stored(&self) -> Result<()> {
         let stored = self.daemon()?.store().machines()?;
         for m in stored {
-            self.connect(m, true);
+            self.connect(m, false);
         }
         Ok(())
+    }
+
+    /// Closes every machine connection, e.g. when the daemon shuts down.
+    pub fn stop_all(&self) {
+        for (_, live) in lock(&self.live).drain() {
+            live.shared.close();
+            live.task.abort();
+        }
+    }
+
+    /// Fails unless the managed server accepts direct clients, which pairing needs.
+    pub async fn check_remote(&self, id: i64) -> Result<()> {
+        let timeout = self.settings.call_timeout;
+        let status: RemoteStatus = self
+            .call_awake(id, timeout, method::REMOTE_STATUS, Value::Null)
+            .await?;
+        if status.config.enabled {
+            return Ok(());
+        }
+        let machine = self.get(id)?;
+        let reason = machine
+            .status
+            .error
+            .map(|e| format!(": {e}"))
+            .unwrap_or_default();
+        Err(Error::new(
+            ErrorKind::MachineOffline,
+            format!("remote access on machine {} is off{reason}", machine.name),
+        ))
     }
 
     pub fn get(&self, id: i64) -> Result<Machine> {
@@ -161,18 +190,22 @@ impl Machines {
         }
     }
 
-    fn connect(&self, stored: StoredMachine, recount: bool) -> Machine {
+    /// With `grace`, lifecycle recounts wait out `idle_grace`, so the VM lives to get its task.
+    fn connect(&self, stored: StoredMachine, grace: bool) -> Machine {
         let hibernated = stored.provider.as_ref().is_some_and(|p| p.hibernated);
         let home = stored.home.clone();
         let mut initial = machine(stored);
         if hibernated {
             initial.status.state = MachineState::Hibernated;
         }
-        let shared = Arc::new(Shared::new(self.settings.clone(), initial, home, recount));
+        let shared = Arc::new(Shared::new(self.settings.clone(), initial, home));
         shared.publish();
         let task = if hibernated {
             tokio::spawn(std::future::pending())
         } else {
+            if grace {
+                shared.start_grace();
+            }
             tokio::spawn(conn::run(shared.clone()))
         };
         let m = shared.machine();

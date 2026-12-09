@@ -53,8 +53,8 @@ impl Machines {
         Ok(())
     }
 
-    /// Applies the lifecycle rules once the managed server archived (`removed: false`) or removed a task.
-    pub(super) async fn recount(&self, id: i64, removed: bool) -> Result<()> {
+    /// Hibernates an idle owned VM; with `delete`, one without any task left is deleted if it is set to go with its tasks.
+    pub(super) async fn recount(&self, id: i64, delete: bool) -> Result<()> {
         let lifecycle = self.lifecycle(id);
         let _held = lifecycle.lock().await;
         let Some(p) = self
@@ -70,7 +70,7 @@ impl Machines {
         if tasks.iter().any(|t| !t.archived) {
             return Ok(());
         }
-        if removed && tasks.is_empty() && p.delete_with_tasks {
+        if delete && tasks.is_empty() && p.delete_with_tasks {
             return self.delete_locked(id).await;
         }
         self.hibernate_locked(id, false).await
@@ -116,7 +116,7 @@ impl Machines {
                 }),
                 ..stored
             },
-            false,
+            true,
         );
         self.wait_ready(id, PROVISION_READY_TIMEOUT).await
     }

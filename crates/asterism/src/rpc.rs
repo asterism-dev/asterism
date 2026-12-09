@@ -46,7 +46,7 @@ const REMOTE_MACHINE_ALLOWED: &[&str] = &[
     method::MACHINE_WAKE,
 ];
 
-/// A leaked device token must not be able to stop the daemon, rotate itself or reach other hosts.
+/// A leaked device token must not stop the daemon, rotate itself or manage hosts, though `machine.pair` lets it mint devices on managed servers.
 fn remote_denied(method_name: &str) -> bool {
     REMOTE_DENIED.contains(&method_name)
         || method_name.starts_with("remote.")
@@ -306,10 +306,14 @@ async fn dispatch(daemon: &Arc<Daemon>, conn: &Conn, request: Request) -> Result
             let id = params::<MachineIdParams>(raw)?.machine_id;
             let machines = daemon.machines();
             machines.wake(id).await?;
-            machines
-                .wait_ready(id, crate::machines::PROVISION_READY_TIMEOUT)
-                .await?;
-            to_value(machines.get(id)?)
+            let machine = machines.get(id)?;
+            if machine.status.state != MachineState::Ready {
+                return Err(Error::new(
+                    ErrorKind::MachineOffline,
+                    format!("machine {} is not ready", machine.name),
+                ));
+            }
+            to_value(machine)
         }
         method::MACHINE_PROVISION => {
             let p: MachineProvisionParams = params(raw)?;
