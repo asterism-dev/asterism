@@ -2,19 +2,16 @@ use std::io::ErrorKind as IoKind;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use asterism_proto::rpc::{ErrorKind, RpcError};
-use asterism_proto::types::{ProviderVmState, SettingSpec, SettingType};
+use asterism_proto::types::{ProviderVm, ProviderVmState, SettingSpec, SettingType};
 use serde_json::{json, Map, Value};
 
-use super::protocol::{
-    method, params, to_value, ProviderCreateParams, ProviderCreateResult, ProviderListResult,
-    ProviderResumeResult, ProviderVm, ProviderVmParams,
-};
-use super::{
-    blocking, unknown_method, CallFuture, Integration, IntegrationSpec, MachineProviderDecl,
+use super::{unknown_method, CallFuture, Integration, IntegrationSpec, MachineProviderDecl};
+use crate::machines::provider::{
+    blocking, CreatedVm, MachineProvider, ProviderFuture, ProviderList, SettingValues,
 };
 
 // the CLI's own default of 5m can be too short when a node first pulls an image
@@ -227,7 +224,7 @@ impl Observatory {
         }
     }
 
-    fn list(&self, settings: &Map<String, Value>) -> Result<Value, RpcError> {
+    fn list_vms(&self, settings: &Map<String, Value>) -> Result<ProviderList, RpcError> {
         let listed = self.run_cli(&["vm", "list"])?;
         let vms = listed["vms"]
             .as_array()
@@ -273,19 +270,18 @@ impl Observatory {
             number_option("memory_gb", "RAM (GB)", number("memory_gb", 4)),
             number_option("disk_gb", "Disk (GB)", number("disk_gb", 20)),
         ];
-        to_value(ProviderListResult {
+        Ok(ProviderList {
             vms,
             create_options,
         })
     }
 
-    fn create(&self, p: ProviderCreateParams) -> Result<Value, RpcError> {
-        let o = &p.options;
+    fn create_vm(&self, name: &str, o: &Map<String, Value>) -> Result<CreatedVm, RpcError> {
         let cpus = whole_number(o, "cpus")?.to_string();
         let memory = format!("{}G", whole_number(o, "memory_gb")?);
         let disk = whole_number(o, "disk_gb")?.to_string();
         let mut args = vec![
-            "vm", "create", &p.name, "--cpus", &cpus, "--memory", &memory, "--disk", &disk,
+            "vm", "create", name, "--cpus", &cpus, "--memory", &memory, "--disk", &disk,
         ];
         let image = o.get("image").and_then(Value::as_str).unwrap_or("default");
         if image != "default" {
@@ -301,37 +297,35 @@ impl Observatory {
             Err(e) => {
                 // a timeout means the VM exists but Asterism never gets its ref, so it would be left behind
                 if e.kind() == ErrorKind::Timeout {
-                    self.delete(&p.name)?;
+                    self.delete_vm(name)?;
                 }
                 return Err(e);
             }
         };
         let name = field(&vm, "name")?;
-        to_value(ProviderCreateResult {
+        Ok(CreatedVm {
             vm_ref: field(&vm, "id")?.to_string(),
             name: name.to_string(),
             destination: destination(name),
         })
     }
 
-    fn resume(&self, vm_ref: &str) -> Result<Value, RpcError> {
+    fn resume_vm(&self, vm_ref: &str) -> Result<String, RpcError> {
         let vm = self.run_cli(&["vm", "start", vm_ref, WAIT[0], WAIT[1], WAIT[2]])?;
         let name = field(&vm, "name")?;
         self.wait_for_ssh(name)?;
-        to_value(ProviderResumeResult {
-            destination: destination(name),
-        })
+        Ok(destination(name))
     }
 
-    fn hibernate(&self, vm_ref: &str) -> Result<Value, RpcError> {
+    fn hibernate_vm(&self, vm_ref: &str) -> Result<(), RpcError> {
         self.run_cli(&["vm", "hibernate", vm_ref, WAIT[0], WAIT[1], WAIT[2]])?;
-        Ok(Value::Null)
+        Ok(())
     }
 
-    fn delete(&self, vm_ref: &str) -> Result<Value, RpcError> {
+    fn delete_vm(&self, vm_ref: &str) -> Result<(), RpcError> {
         match self.run_cli(&["vm", "delete", vm_ref, "--yes", WAIT[0], WAIT[1], WAIT[2]]) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-            _ => Ok(Value::Null),
+            _ => Ok(()),
         }
     }
 }
@@ -347,46 +341,76 @@ impl Integration for Observatory {
         spec()
     }
 
+    fn call<'a>(&'a self, method: &'a str, _: Value, _: Map<String, Value>) -> CallFuture<'a> {
+        Box::pin(async move { Err(unknown_method(method)) })
+    }
+
+    fn machine_provider(&self) -> Option<Arc<dyn MachineProvider>> {
+        Some(Arc::new(self.clone()))
+    }
+}
+
+impl MachineProvider for Observatory {
+    fn id(&self) -> &str {
+        "observatory"
+    }
+
+    fn display_name(&self) -> &str {
+        "Observatory"
+    }
+
     fn unavailable(&self) -> Option<String> {
         (!crate::agents::on_path(&self.bin.to_string_lossy()))
             .then(|| "observatory CLI not found on PATH".into())
     }
 
-    fn call<'a>(
+    fn list<'a>(&'a self, settings: &'a SettingValues) -> ProviderFuture<'a, ProviderList> {
+        let (me, settings) = (self.clone(), settings.clone());
+        Box::pin(blocking(move || me.list_vms(&settings)))
+    }
+
+    fn create<'a>(
         &'a self,
-        method_name: &'a str,
-        raw: Value,
-        settings: Map<String, Value>,
-    ) -> CallFuture<'a> {
-        Box::pin(async move {
-            let me = self.clone();
-            match method_name {
-                method::MACHINE_PROVIDER_LIST => blocking(move || me.list(&settings)).await,
-                method::MACHINE_PROVIDER_CREATE => {
-                    let p: ProviderCreateParams = params(raw)?;
-                    blocking(move || me.create(p)).await
-                }
-                method::MACHINE_PROVIDER_RESUME => {
-                    let p: ProviderVmParams = params(raw)?;
-                    blocking(move || me.resume(&p.vm_ref)).await
-                }
-                method::MACHINE_PROVIDER_HIBERNATE => {
-                    let p: ProviderVmParams = params(raw)?;
-                    blocking(move || me.hibernate(&p.vm_ref)).await
-                }
-                method::MACHINE_PROVIDER_DELETE => {
-                    let p: ProviderVmParams = params(raw)?;
-                    blocking(move || me.delete(&p.vm_ref)).await
-                }
-                other => Err(unknown_method(other)),
-            }
-        })
+        name: &'a str,
+        options: &'a Map<String, Value>,
+        _settings: &'a SettingValues,
+    ) -> ProviderFuture<'a, CreatedVm> {
+        let (me, name, options) = (self.clone(), name.to_string(), options.clone());
+        Box::pin(blocking(move || me.create_vm(&name, &options)))
+    }
+
+    fn resume<'a>(
+        &'a self,
+        vm_ref: &'a str,
+        _settings: &'a SettingValues,
+    ) -> ProviderFuture<'a, String> {
+        let (me, vm_ref) = (self.clone(), vm_ref.to_string());
+        Box::pin(blocking(move || me.resume_vm(&vm_ref)))
+    }
+
+    fn hibernate<'a>(
+        &'a self,
+        vm_ref: &'a str,
+        _settings: &'a SettingValues,
+    ) -> ProviderFuture<'a, ()> {
+        let (me, vm_ref) = (self.clone(), vm_ref.to_string());
+        Box::pin(blocking(move || me.hibernate_vm(&vm_ref)))
+    }
+
+    fn delete<'a>(
+        &'a self,
+        vm_ref: &'a str,
+        _settings: &'a SettingValues,
+    ) -> ProviderFuture<'a, ()> {
+        let (me, vm_ref) = (self.clone(), vm_ref.to_string());
+        Box::pin(blocking(move || me.delete_vm(&vm_ref)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machines::provider::MachineProvider;
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
@@ -411,6 +435,10 @@ esac
         Observatory::with_bin(bin, Duration::ZERO)
     }
 
+    fn obj(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
     fn argv(dir: &Path) -> String {
         std::fs::read_to_string(dir.join("argv.log")).unwrap()
     }
@@ -433,22 +461,14 @@ esac
     }
 
     #[tokio::test]
-    async fn list_maps_states_and_destinations() {
+    async fn list_maps_states() {
         let dir = tempfile::tempdir().unwrap();
         let obs = fake_cli(dir.path(), "");
         let settings = json!({"image": "custom", "cpus": 8})
             .as_object()
             .unwrap()
             .clone();
-        let out = obs
-            .call(
-                method::MACHINE_PROVIDER_LIST,
-                json!({"provider": "observatory"}),
-                settings,
-            )
-            .await
-            .unwrap();
-        let list: ProviderListResult = serde_json::from_value(out).unwrap();
+        let list = obs.list(&settings).await.unwrap();
         assert_eq!(list.vms[0].state, ProviderVmState::Running);
         assert_eq!(list.vms[0].destination, "dev@one.internal");
         assert_eq!(list.vms[1].state, ProviderVmState::Other);
@@ -466,17 +486,10 @@ esac
         let mut obs = fake_cli(dir.path(), "");
         let (_listener, host) = listening();
         obs.ssh_host = host;
-        let out = obs
-            .call(
-                method::MACHINE_PROVIDER_CREATE,
-                json!({"provider": "observatory", "name": "new",
-                       "options": {"image": "img/x", "cpus": 4, "memory_gb": 8.0, "disk_gb": 30}}),
-                Map::new(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(out["ref"], "i3");
-        assert_eq!(out["destination"], "dev@new.internal");
+        let options = obj(json!({"image": "img/x", "cpus": 4, "memory_gb": 8.0, "disk_gb": 30}));
+        let out = obs.create("new", &options, &Map::new()).await.unwrap();
+        assert_eq!(out.vm_ref, "i3");
+        assert_eq!(out.destination, "dev@new.internal");
         assert_eq!(
             argv(dir.path()).trim(),
             "vm create new --cpus 4 --memory 8G --disk 30 --image img/x --wait --timeout 10m --json"
@@ -487,33 +500,19 @@ esac
     async fn create_rejects_fractional_cpus() {
         let dir = tempfile::tempdir().unwrap();
         let obs = fake_cli(dir.path(), "");
-        let err = obs
-            .call(
-                method::MACHINE_PROVIDER_CREATE,
-                json!({"provider": "observatory", "name": "n",
-                       "options": {"cpus": 1.5, "memory_gb": 8, "disk_gb": 30}}),
-                Map::new(),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::InvalidParams);
+        let options = obj(json!({"cpus": 1.5, "memory_gb": 8, "disk_gb": 30}));
+        let err = obs.create("n", &options, &Map::new()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidParams);
     }
 
     #[tokio::test]
-    async fn create_ssh_timeout_deletes_vm() {
+    async fn create_waits_for_ssh_and_deletes_on_timeout() {
         let dir = tempfile::tempdir().unwrap();
         let mut obs = fake_cli(dir.path(), "");
         obs.ssh_host = |_| ("127.0.0.1".into(), 1);
-        let err = obs
-            .call(
-                method::MACHINE_PROVIDER_CREATE,
-                json!({"provider": "observatory", "name": "new",
-                       "options": {"cpus": 1, "memory_gb": 1, "disk_gb": 1}}),
-                Map::new(),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::Timeout);
+        let options = obj(json!({"cpus": 1, "memory_gb": 1, "disk_gb": 1}));
+        let err = obs.create("new", &options, &Map::new()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Timeout);
         assert!(err.message.contains("did not accept SSH within 0 s"));
         assert!(argv(dir.path()).contains("vm delete new --yes --wait --timeout 10m"));
     }
@@ -525,15 +524,7 @@ esac
             dir.path(),
             "\"vm delete\") echo 'observatory: gone' >&2; exit 5 ;;",
         );
-        let out = obs
-            .call(
-                method::MACHINE_PROVIDER_DELETE,
-                json!({"provider": "observatory", "ref": "i1"}),
-                Map::new(),
-            )
-            .await
-            .unwrap();
-        assert!(out.is_null());
+        obs.delete("i1", &Map::new()).await.unwrap();
     }
 
     #[tokio::test]
@@ -543,29 +534,25 @@ esac
             dir.path(),
             "\"vm list\") printf 'hint\\nobservatory: not logged in\\n' >&2; exit 1 ;;",
         );
-        let err = obs
-            .call(method::MACHINE_PROVIDER_LIST, Value::Null, Map::new())
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::PluginError);
+        let err = obs.list(&Map::new()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::PluginError);
         assert_eq!(err.message, "not logged in");
     }
 
     #[tokio::test]
     async fn cli_missing_reports_error() {
         let obs = Observatory::with_bin(PathBuf::from("/nonexistent/observatory"), Duration::ZERO);
-        let err = obs
-            .call(method::MACHINE_PROVIDER_LIST, Value::Null, Map::new())
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::PluginError);
+        let err = obs.list(&Map::new()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::PluginError);
         assert_eq!(err.message, "observatory CLI not found on PATH");
     }
 
     #[test]
     fn spec_declares_provider_and_settings() {
-        let spec = Observatory::new().spec().clone();
+        let obs = Observatory::new();
+        let spec = obs.spec().clone();
         assert_eq!(spec.machine_providers[0].id, "observatory");
+        assert_eq!(obs.machine_provider().unwrap().id(), "observatory");
         let keys: Vec<_> = spec.settings.iter().map(|s| s.key.as_str()).collect();
         assert_eq!(keys, ["image", "cpus", "memory_gb", "disk_gb"]);
     }

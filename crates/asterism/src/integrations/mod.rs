@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::machines::provider::MachineProvider;
 use asterism_proto::paths::Paths;
 use asterism_proto::rpc::{ErrorKind, RpcError};
 use asterism_proto::types::SettingSpec;
@@ -30,8 +31,7 @@ pub trait Integration: Send + Sync {
         params: Value,
         settings: Map<String, Value>,
     ) -> CallFuture<'a>;
-    /// Why the integration's tool is missing, found without running it.
-    fn unavailable(&self) -> Option<String> {
+    fn machine_provider(&self) -> Option<Arc<dyn MachineProvider>> {
         None
     }
 }

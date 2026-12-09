@@ -1,14 +1,20 @@
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use asterism_proto::rpc::{ErrorKind, RpcError};
 use asterism_proto::types::{SettingSpec, SettingType};
 use serde_json::{json, Map, Value};
 
-use super::super::protocol::method;
-use super::super::{
-    blocking, unknown_method, CallFuture, Integration, IntegrationSpec, MachineProviderDecl,
+use super::super::{unknown_method, CallFuture, Integration, IntegrationSpec, MachineProviderDecl};
+use crate::machines::provider::{
+    blocking, CreatedVm, MachineProvider, ProviderFuture, ProviderList, SettingValues,
 };
+
+const LIST: &str = "machine_provider.list";
+const CREATE: &str = "machine_provider.create";
+const RESUME: &str = "machine_provider.resume";
+const HIBERNATE: &str = "machine_provider.hibernate";
+const DELETE: &str = "machine_provider.delete";
 
 #[derive(Clone, Default)]
 pub struct VmFake {
@@ -109,7 +115,7 @@ impl VmFake {
             return Err(plugin_error(format!("forced failure in {method_name}")));
         }
         match method_name {
-            method::MACHINE_PROVIDER_LIST => {
+            LIST => {
                 let view: Vec<Value> = vms
                     .iter()
                     .map(|(r, v)| {
@@ -119,7 +125,7 @@ impl VmFake {
                     .collect();
                 Ok(json!({"vms": view, "create_options": create_options(self.require_region)}))
             }
-            method::MACHINE_PROVIDER_CREATE => {
+            CREATE => {
                 let vm_ref = format!("vm-{}", vms.len() + 1);
                 let destination = &self.destination;
                 vms.insert(
@@ -128,21 +134,19 @@ impl VmFake {
                 );
                 Ok(json!({"ref": vm_ref, "name": params["name"], "destination": destination}))
             }
-            method::MACHINE_PROVIDER_RESUME
-            | method::MACHINE_PROVIDER_HIBERNATE
-            | method::MACHINE_PROVIDER_DELETE => {
+            RESUME | HIBERNATE | DELETE => {
                 let vm = vm_ref.and_then(|r| vms.get_mut(r)).ok_or_else(|| {
                     plugin_error(format!("unknown vm {}", vm_ref.unwrap_or("None")))
                 })?;
                 match method_name {
-                    method::MACHINE_PROVIDER_RESUME => {
+                    RESUME => {
                         vm["state"] = json!("running");
                         if !self.resume_destination.is_empty() {
                             vm["destination"] = json!(self.resume_destination);
                         }
                         Ok(json!({"destination": vm["destination"]}))
                     }
-                    method::MACHINE_PROVIDER_HIBERNATE => {
+                    HIBERNATE => {
                         vm["state"] = json!("hibernated");
                         Ok(Value::Null)
                     }
@@ -162,16 +166,85 @@ impl Integration for VmFake {
         spec()
     }
 
-    fn call<'a>(
-        &'a self,
-        method_name: &'a str,
+    fn call<'a>(&'a self, method: &'a str, _: Value, _: Map<String, Value>) -> CallFuture<'a> {
+        Box::pin(async move { Err(unknown_method(method)) })
+    }
+
+    fn machine_provider(&self) -> Option<Arc<dyn MachineProvider>> {
+        Some(Arc::new(self.clone()))
+    }
+}
+
+impl VmFake {
+    fn typed<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        method: &'static str,
         params: Value,
-        _settings: Map<String, Value>,
-    ) -> CallFuture<'a> {
+    ) -> ProviderFuture<'_, T> {
+        let me = self.clone();
+        Box::pin(blocking(move || {
+            let reply = me.handle(method, params)?;
+            serde_json::from_value(reply).map_err(|e| plugin_error(e.to_string()))
+        }))
+    }
+}
+
+impl MachineProvider for VmFake {
+    fn id(&self) -> &str {
+        "vmfake"
+    }
+
+    fn display_name(&self) -> &str {
+        "Fake VMs"
+    }
+
+    fn unavailable(&self) -> Option<String> {
+        None
+    }
+
+    fn list<'a>(&'a self, _settings: &'a SettingValues) -> ProviderFuture<'a, ProviderList> {
+        self.typed(LIST, json!({"provider": "vmfake"}))
+    }
+
+    fn create<'a>(
+        &'a self,
+        name: &'a str,
+        options: &'a Map<String, Value>,
+        _settings: &'a SettingValues,
+    ) -> ProviderFuture<'a, CreatedVm> {
+        self.typed(
+            CREATE,
+            json!({"provider": "vmfake", "name": name, "options": options}),
+        )
+    }
+
+    fn resume<'a>(
+        &'a self,
+        vm_ref: &'a str,
+        _settings: &'a SettingValues,
+    ) -> ProviderFuture<'a, String> {
+        let reply = self.typed::<Value>(RESUME, json!({"provider": "vmfake", "ref": vm_ref}));
         Box::pin(async move {
-            let me = self.clone();
-            let method_name = method_name.to_string();
-            blocking(move || me.handle(&method_name, params)).await
+            Ok(reply.await?["destination"]
+                .as_str()
+                .unwrap_or_default()
+                .into())
         })
+    }
+
+    fn hibernate<'a>(
+        &'a self,
+        vm_ref: &'a str,
+        _settings: &'a SettingValues,
+    ) -> ProviderFuture<'a, ()> {
+        self.typed(HIBERNATE, json!({"provider": "vmfake", "ref": vm_ref}))
+    }
+
+    fn delete<'a>(
+        &'a self,
+        vm_ref: &'a str,
+        _settings: &'a SettingValues,
+    ) -> ProviderFuture<'a, ()> {
+        self.typed(DELETE, json!({"provider": "vmfake", "ref": vm_ref}))
     }
 }

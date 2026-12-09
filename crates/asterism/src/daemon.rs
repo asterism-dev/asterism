@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use crate::integrations::protocol::{
     self, BranchPr, CloneParams, CreateRemoteParams, DetectParams, Detected, GetIssueParams,
-    LaunchMode, ListReposParams, PrepareParams, PrepareResult, ProviderListResult, ProviderParams,
-    PullRequestsParams, ResolveOwnerParams, ResolveOwnerResult, SearchIssuesParams,
-    SearchPullRequestsParams, TaskSourceCheck, TaskSourceCheckParams,
+    LaunchMode, ListReposParams, PrepareParams, PrepareResult, PullRequestsParams,
+    ResolveOwnerParams, ResolveOwnerResult, SearchIssuesParams, SearchPullRequestsParams,
+    TaskSourceCheck, TaskSourceCheckParams,
 };
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::*;
@@ -25,6 +25,7 @@ use crate::files;
 use crate::integration_settings as settings;
 use crate::integrations::decl::LaunchKind;
 use crate::integrations::{AgentDecl, Integrations};
+use crate::machines::provider::{MachineProvider, ProviderFuture, ProviderList, SettingValues};
 use crate::node_settings::LOCAL_OWNER;
 use crate::paths::Paths;
 use crate::pr_status::{self, ForgeCandidate, InFlight, PrStatus};
@@ -827,46 +828,75 @@ impl Daemon {
         })
     }
 
-    pub(crate) async fn provider_call<P: Serialize, R: DeserializeOwned>(
-        &self,
-        provider: &str,
-        method: &str,
-        params: P,
-        timeout: Option<Duration>,
-    ) -> Result<R> {
-        let integration = self
-            .integrations
-            .machine_provider(provider)
-            .map(|(integration, _)| integration.spec().name.clone())
+    pub fn provider(&self, id: &str) -> Result<Arc<dyn MachineProvider>> {
+        self.integrations
+            .machine_provider(id)
+            .and_then(|(integration, _)| integration.machine_provider())
             .ok_or_else(|| {
                 Error::new(
                     ErrorKind::NotFound,
-                    format!("no machine provider {provider:?} is installed"),
+                    format!("no machine provider {id:?} is installed"),
                 )
-            })?;
-        let params = serde_json::to_value(params)
-            .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
-        let reply = self
-            .integration_call(&integration, method, params, timeout)
-            .await?;
-        serde_json::from_value(reply).map_err(|e| {
+            })
+    }
+
+    /// The provider's settings, which live under its integration's name.
+    pub(crate) fn provider_settings(&self, id: &str) -> Result<SettingValues> {
+        let (integration, _) = self.integrations.machine_provider(id).ok_or_else(|| {
             Error::new(
-                ErrorKind::PluginError,
-                format!("{integration}: unexpected {method} reply: {e}"),
+                ErrorKind::NotFound,
+                format!("no machine provider {id:?} is installed"),
             )
-        })
+        })?;
+        let name = &integration.spec().name;
+        let schema = &integration.spec().settings;
+        let missing = settings::missing(&self.paths, name, schema)?;
+        if !missing.is_empty() {
+            return Err(Error::new(
+                ErrorKind::NeedsSetup,
+                format!(
+                    "{name}: {} is not set, see Settings → Integrations",
+                    missing.join(", ")
+                ),
+            ));
+        }
+        settings::resolved(&self.paths, name, schema)
+    }
+
+    /// `timeout: None` lets the call run as long as it needs, e.g. creating a VM.
+    pub(crate) async fn within<T>(
+        &self,
+        provider: &str,
+        timeout: Option<Duration>,
+        call: ProviderFuture<'_, T>,
+    ) -> Result<T> {
+        match timeout {
+            Some(limit) => tokio::time::timeout(limit, call).await.map_err(|_| {
+                Error::new(
+                    ErrorKind::Timeout,
+                    format!(
+                        "integration {provider} did not answer within {} s",
+                        limit.as_secs_f64()
+                    ),
+                )
+            })?,
+            None => call.await,
+        }
+    }
+
+    pub(crate) async fn provider_list(&self, id: &str) -> Result<ProviderList> {
+        let (provider, settings) = (self.provider(id)?, self.provider_settings(id)?);
+        self.within(id, Some(self.call_timeout()), provider.list(&settings))
+            .await
     }
 
     pub async fn machine_providers(&self) -> Result<Vec<MachineProviderInfo>> {
         let providers: Vec<(String, String, Option<String>)> = self
             .integrations
             .machine_providers()
-            .map(|(integration, decl)| {
-                (
-                    decl.id.clone(),
-                    decl.display_name.clone(),
-                    integration.unavailable(),
-                )
+            .filter_map(|(integration, decl)| {
+                let p = integration.machine_provider()?;
+                Some((decl.id.clone(), decl.display_name.clone(), p.unavailable()))
             })
             .collect();
         let mut infos = Vec::new();
@@ -882,17 +912,7 @@ impl Daemon {
                 });
                 continue;
             }
-            let params = ProviderParams {
-                provider: provider.clone(),
-            };
-            let listed = self
-                .provider_call::<_, ProviderListResult>(
-                    &provider,
-                    protocol::method::MACHINE_PROVIDER_LIST,
-                    params,
-                    Some(self.call_timeout()),
-                )
-                .await;
+            let listed = self.provider_list(&provider).await;
             let (mut vms, mut create_options, error) = match listed {
                 Ok(list) => (list.vms, list.create_options, None),
                 Err(e) => (Vec::new(), Vec::new(), Some(e.message)),

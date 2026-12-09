@@ -46,6 +46,7 @@ mod tests {
     use super::super::protocol::method;
     use super::super::Integration;
     use super::*;
+    use crate::machines::provider::MachineProvider;
     use asterism_proto::rpc::ErrorKind;
     use serde_json::{json, Map};
 
@@ -99,15 +100,8 @@ mod tests {
             vms,
             ..VmFake::default()
         };
-        let list = fake
-            .call(
-                method::MACHINE_PROVIDER_LIST,
-                json!({"provider": "vmfake"}),
-                Map::new(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list["vms"][0]["name"], "one");
+        let list = fake.list(&Map::new()).await.unwrap();
+        assert_eq!(list.vms[0].name, "one");
     }
 
     #[tokio::test]
@@ -116,37 +110,17 @@ mod tests {
         let vms = dir.path().join("vms.json");
         let fake = VmFake {
             vms: vms.clone(),
-            fail: method::MACHINE_PROVIDER_DELETE.into(),
+            fail: "machine_provider.delete".into(),
             ..VmFake::default()
         };
-        let created = fake
-            .call(
-                method::MACHINE_PROVIDER_CREATE,
-                json!({"provider": "vmfake", "name": "n"}),
-                Map::new(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(created["ref"], "vm-1");
-        fake.call(
-            method::MACHINE_PROVIDER_HIBERNATE,
-            json!({"provider": "vmfake", "ref": "vm-1"}),
-            Map::new(),
-        )
-        .await
-        .unwrap();
+        let created = fake.create("n", &Map::new(), &Map::new()).await.unwrap();
+        assert_eq!(created.vm_ref, "vm-1");
+        fake.hibernate("vm-1", &Map::new()).await.unwrap();
         let state: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&vms).unwrap()).unwrap();
         assert_eq!(state["vms"]["vm-1"]["state"], "hibernated");
-        let err = fake
-            .call(
-                method::MACHINE_PROVIDER_DELETE,
-                json!({"provider": "vmfake", "ref": "vm-1"}),
-                Map::new(),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::PluginError);
+        let err = fake.delete("vm-1", &Map::new()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::PluginError);
     }
 
     #[test]
@@ -184,19 +158,9 @@ mod tests {
             require_region: true,
             ..VmFake::default()
         };
-        let created = fake
-            .call(
-                method::MACHINE_PROVIDER_CREATE,
-                json!({"provider": "vmfake", "name": "n"}),
-                Map::new(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(created["destination"], "u@created");
-        let list = fake
-            .call(method::MACHINE_PROVIDER_LIST, json!({}), Map::new())
-            .await
-            .unwrap();
-        assert_eq!(list["create_options"][3]["key"], "region");
+        let created = fake.create("n", &Map::new(), &Map::new()).await.unwrap();
+        assert_eq!(created.destination, "u@created");
+        let list = fake.list(&Map::new()).await.unwrap();
+        assert_eq!(list.create_options[3].key, "region");
     }
 }

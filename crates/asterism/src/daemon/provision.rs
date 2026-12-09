@@ -1,9 +1,5 @@
 use std::sync::Arc;
 
-use crate::integrations::protocol::{
-    method as plugin_method, ProviderCreateParams, ProviderCreateResult, ProviderListResult,
-    ProviderParams, ProviderResumeResult, ProviderVmParams,
-};
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{ProviderVm, ProviderVmChoice, ProviderVmState, SettingType};
 use serde_json::Value;
@@ -11,6 +7,7 @@ use serde_json::Value;
 use super::Daemon;
 use crate::error::{Error, Result};
 use crate::integration_settings as settings;
+use crate::machines::provider::CreatedVm;
 use crate::machines::{check_destination, install, PROVISION_READY_TIMEOUT};
 use crate::store::StoredProvider;
 
@@ -60,19 +57,7 @@ impl Daemon {
                 let name = name.trim();
                 self.check_new_vm(provider, name, options).await?;
                 undo.pending = Some(self.store().add_pending_vm(provider, name)?);
-                let created: ProviderCreateResult = match self
-                    .provider_call(
-                        provider,
-                        plugin_method::MACHINE_PROVIDER_CREATE,
-                        ProviderCreateParams {
-                            provider: provider.to_string(),
-                            name: name.to_string(),
-                            options: options.clone(),
-                        },
-                        None,
-                    )
-                    .await
-                {
+                let created = match self.create_vm(provider, name, options).await {
                     Ok(created) => created,
                     Err(e) => {
                         // The VM may exist anyway; the startup sweep finds it by its unique name.
@@ -139,16 +124,15 @@ impl Daemon {
         Ok(machine.id)
     }
 
-    async fn provider_list(&self, provider: &str) -> Result<ProviderListResult> {
-        self.provider_call(
-            provider,
-            plugin_method::MACHINE_PROVIDER_LIST,
-            ProviderParams {
-                provider: provider.to_string(),
-            },
-            Some(self.call_timeout()),
-        )
-        .await
+    async fn create_vm(
+        &self,
+        id: &str,
+        name: &str,
+        options: &serde_json::Map<String, Value>,
+    ) -> Result<CreatedVm> {
+        let (provider, settings) = (self.provider(id)?, self.provider_settings(id)?);
+        self.within(id, None, provider.create(name, options, &settings))
+            .await
     }
 
     async fn check_new_vm(
@@ -203,27 +187,26 @@ impl Daemon {
 
     /// Deletes a provider VM; one the provider no longer knows counts as deleted.
     pub(crate) async fn delete_vm(&self, provider: &str, vm_ref: &str) -> Result<()> {
-        let deleted: Result<Value> = self
-            .provider_call(
-                provider,
-                plugin_method::MACHINE_PROVIDER_DELETE,
-                ProviderVmParams {
-                    provider: provider.to_string(),
-                    vm_ref: vm_ref.to_string(),
-                },
-                None,
-            )
-            .await;
-        match deleted {
-            // A missing provider is NotFound too, and must not count as a deleted VM.
-            Err(e)
-                if e.kind == ErrorKind::NotFound
-                    && self.integrations.machine_provider(provider).is_some() =>
-            {
-                Ok(())
-            }
-            other => other.map(drop),
+        let (p, settings) = (self.provider(provider)?, self.provider_settings(provider)?);
+        match self
+            .within(provider, None, p.delete(vm_ref, &settings))
+            .await
+        {
+            Err(e) if e.kind == ErrorKind::NotFound => Ok(()),
+            other => other,
         }
+    }
+
+    pub(crate) async fn resume_vm(&self, id: &str, vm_ref: &str) -> Result<String> {
+        let (provider, settings) = (self.provider(id)?, self.provider_settings(id)?);
+        self.within(id, None, provider.resume(vm_ref, &settings))
+            .await
+    }
+
+    pub(crate) async fn hibernate_vm(&self, id: &str, vm_ref: &str) -> Result<()> {
+        let (provider, settings) = (self.provider(id)?, self.provider_settings(id)?);
+        self.within(id, None, provider.hibernate(vm_ref, &settings))
+            .await
     }
 
     /// Resumes a hibernated or stopped VM; returns where it is reachable.
@@ -234,18 +217,7 @@ impl Daemon {
         ) {
             return Ok(vm.destination.clone());
         }
-        let resumed: ProviderResumeResult = self
-            .provider_call(
-                provider,
-                plugin_method::MACHINE_PROVIDER_RESUME,
-                ProviderVmParams {
-                    provider: provider.to_string(),
-                    vm_ref: vm.vm_ref.clone(),
-                },
-                None,
-            )
-            .await?;
-        Ok(resumed.destination)
+        self.resume_vm(provider, &vm.vm_ref).await
     }
 
     /// Best effort: the caller reports the original error, so cleanup failures are only logged.

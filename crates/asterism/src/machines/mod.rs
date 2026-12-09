@@ -2,6 +2,7 @@ pub mod conn;
 pub mod install;
 mod lifecycle;
 mod link;
+pub mod provider;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};

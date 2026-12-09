@@ -52,6 +52,14 @@ fn daemon(home: &Path, fail: &str) -> Arc<Daemon> {
 }
 
 #[tokio::test]
+async fn provider_resolves_by_id() {
+    let home = tempfile::tempdir().unwrap();
+    let d = daemon(home.path(), "");
+    assert_eq!(d.provider("vmfake").unwrap().display_name(), "Fake VMs");
+    assert_eq!(d.provider("nope").err().unwrap().kind, ErrorKind::NotFound);
+}
+
+#[tokio::test]
 async fn machine_provider_list_returns_vms_and_options() {
     let home = tempfile::tempdir().unwrap();
     let d = daemon(home.path(), "");

@@ -1,11 +1,7 @@
 use std::sync::Arc;
 
-use crate::integrations::protocol::{
-    method as plugin_method, ProviderResumeResult, ProviderVmParams,
-};
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::Event;
-use serde_json::Value;
 
 use super::{check_destination, install, Machines, PROVISION_READY_TIMEOUT};
 use crate::error::{Error, Result};
@@ -41,14 +37,7 @@ impl Machines {
         if recount && !self.managed_tasks(id, false).await?.is_empty() {
             return Ok(());
         }
-        let _: Value = daemon
-            .provider_call(
-                &p.provider,
-                plugin_method::MACHINE_PROVIDER_HIBERNATE,
-                vm_params(&p),
-                None,
-            )
-            .await?;
+        daemon.hibernate_vm(&p.provider, &p.vm_ref).await?;
         daemon.store().set_machine_hibernated(id, true)?;
         // Replaces the live connection with an idle entry shown as `Hibernated`.
         self.connect(StoredMachine {
@@ -79,32 +68,21 @@ impl Machines {
                 format!("waking machine {}: {}", stored.name, e.message),
             )
         };
-        let resumed: ProviderResumeResult = daemon
-            .provider_call(
-                &p.provider,
-                plugin_method::MACHINE_PROVIDER_RESUME,
-                vm_params(&p),
-                None,
-            )
+        let resumed = daemon
+            .resume_vm(&p.provider, &p.vm_ref)
             .await
             .map_err(offline)?;
-        if resumed.destination != stored.destination {
-            check_destination(&resumed.destination).map_err(offline)?;
+        if resumed != stored.destination {
+            check_destination(&resumed).map_err(offline)?;
             // Trusted before it is stored, so a failure here retries the trust on the next wake.
-            install::trust_host_key(
-                &self.settings.ssh_bin,
-                &resumed.destination,
-                PROVISION_READY_TIMEOUT,
-            )
-            .await
-            .map_err(|e| Error::new(ErrorKind::MachineOffline, e.to_string()))?;
-            daemon
-                .store()
-                .set_machine_destination(id, &resumed.destination)?;
+            install::trust_host_key(&self.settings.ssh_bin, &resumed, PROVISION_READY_TIMEOUT)
+                .await
+                .map_err(|e| Error::new(ErrorKind::MachineOffline, e.to_string()))?;
+            daemon.store().set_machine_destination(id, &resumed)?;
         }
         daemon.store().set_machine_hibernated(id, false)?;
         self.connect(StoredMachine {
-            destination: resumed.destination,
+            destination: resumed,
             provider: Some(StoredProvider {
                 hibernated: false,
                 ..p
@@ -153,12 +131,5 @@ impl Machines {
             .events
             .send(Event::MachineRemoved { machine_id: id });
         Ok(())
-    }
-}
-
-fn vm_params(p: &StoredProvider) -> ProviderVmParams {
-    ProviderVmParams {
-        provider: p.provider.clone(),
-        vm_ref: p.vm_ref.clone(),
     }
 }
