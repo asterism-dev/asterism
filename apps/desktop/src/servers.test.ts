@@ -16,6 +16,7 @@ interface FakeServer {
   hostname: string;
   tasks: unknown[];
   opens: boolean;
+  rejects?: boolean;
 }
 
 class FakeSocket implements SocketLike {
@@ -26,6 +27,7 @@ class FakeSocket implements SocketLike {
   constructor(private readonly server: FakeServer) {
     if (server.opens)
       queueMicrotask(() => {
+        if (server.rejects) return this.drop(4401);
         this.readyState = 1;
         this.onopen?.();
       });
@@ -38,7 +40,10 @@ class FakeSocket implements SocketLike {
       this.onmessage?.({ data: JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) }),
     );
   }
-  close() {}
+  closed = false;
+  close() {
+    this.closed = true;
+  }
   drop(code = 1006) {
     this.onclose?.({ code, reason: '' });
   }
@@ -153,6 +158,44 @@ describe('servers', () => {
     start([]);
     const paired = await pairServer('https://old.example/#token=t');
     expect(paired.id).toBe('wss://old.example/ws');
+  });
+
+  it('an unreachable pairing target is not retried', async () => {
+    fake('ws://gone/ws', 'G', false);
+    start([]);
+    const pairing = pairServer('http://gone/#token=t');
+    const rejected = expect(pairing).rejects.toThrow('Cannot reach');
+    lastSocket('ws://gone/ws').drop();
+    await rejected;
+    vi.advanceTimersByTime(60_000);
+    expect(sockets['ws://gone/ws']).toHaveLength(1);
+    expect(secrets.data).toEqual({});
+    expect(catalog()).toEqual([]);
+  });
+
+  it('a silent pairing target times out and hangs up', async () => {
+    fake('ws://hole/ws', 'H', false);
+    start([]);
+    const pairing = pairServer('http://hole/#token=t');
+    const rejected = expect(pairing).rejects.toThrow('Cannot reach');
+    vi.advanceTimersByTime(10_000);
+    await rejected;
+    vi.advanceTimersByTime(60_000);
+    expect(sockets['ws://hole/ws']).toHaveLength(1);
+    expect(lastSocket('ws://hole/ws').closed).toBe(true);
+    expect(secrets.data).toEqual({});
+    expect(catalog()).toEqual([]);
+  });
+
+  it('a rejected pairing token stores nothing', async () => {
+    fake('ws://no/ws', 'N');
+    fakes['ws://no/ws'].rejects = true;
+    start([]);
+    await expect(pairServer('http://no/#token=t')).rejects.toThrow('rejected');
+    vi.advanceTimersByTime(60_000);
+    expect(sockets['ws://no/ws']).toHaveLength(1);
+    expect(secrets.data).toEqual({});
+    expect(catalog()).toEqual([]);
   });
 
   it('revoked server is marked and its token dropped', async () => {

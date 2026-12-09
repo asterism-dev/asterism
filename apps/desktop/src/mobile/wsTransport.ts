@@ -93,6 +93,7 @@ export class WsTransport implements Transport {
   }
 
   private connect() {
+    if (this.stopped) return;
     this.options.onStatus({ state: 'connecting' });
     const socket = (this.options.createSocket ?? browserSocket)(this.options.url);
     this.socket = socket;
@@ -176,6 +177,8 @@ export class WsTransport implements Transport {
     }
     if (this.stopped) return;
     this.options.onStatus({ state: 'disconnected', reason: reason || 'Connection lost' });
+    // The status handler may have stopped this transport.
+    if (this.stopped) return;
     this.timer = setTimeout(() => this.connect(), this.delay);
     this.delay = Math.min(this.delay * 2, MAX_DELAY_MS);
   }

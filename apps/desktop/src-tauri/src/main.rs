@@ -145,8 +145,9 @@ fn keychain_entry(id: &str) -> Result<keyring::Entry, String> {
 #[cfg(not(target_os = "macos"))]
 const KEYCHAIN_UNAVAILABLE: &str = "keychain unavailable";
 
+// Async so a keychain access prompt blocks a worker thread, not the main thread.
 #[tauri::command]
-fn server_token_get(id: String) -> Result<Option<String>, String> {
+async fn server_token_get(id: String) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
         match keychain_entry(&id)?.get_password() {
@@ -163,7 +164,7 @@ fn server_token_get(id: String) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-fn server_token_set(id: String, token: String) -> Result<(), String> {
+async fn server_token_set(id: String, token: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         keychain_entry(&id)?
@@ -178,7 +179,7 @@ fn server_token_set(id: String, token: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn server_token_delete(id: String) -> Result<(), String> {
+async fn server_token_delete(id: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         match keychain_entry(&id)?.delete_credential() {

@@ -156,6 +156,25 @@ describe('WsTransport', () => {
     expect(sockets).toHaveLength(3);
   });
 
+  it('does not reconnect when stopped from its status handler', async () => {
+    const t = new WsTransport({
+      url: 'ws://mac:7420/ws',
+      token: 'tok',
+      createSocket: () => {
+        const s = new FakeSocket();
+        sockets.push(s);
+        return s;
+      },
+      onStatus: (s) => s.state === 'disconnected' && t.stop(),
+      onEvent: () => {},
+      onUnauthorized: () => {},
+    });
+    t.start();
+    sockets[0].drop();
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(1);
+  });
+
   it('wake_skips_backoff', async () => {
     const { t, s } = await connected();
     s.drop();

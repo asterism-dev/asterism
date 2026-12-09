@@ -150,22 +150,34 @@ export function setHomeStatus(status: NodeStatus) {
   servers[homeKey] = { entry: { id: homeKey, name, url: '' }, status };
 }
 
+const PROBE_TIMEOUT_MS = 10_000;
+
 /** Says hello with the pairing token, then hangs up; rejects unless the server accepts it. */
 function probe(url: string, token: string): Promise<HelloResult> {
   return new Promise((resolve, reject) => {
-    const transport = new WsTransport({
+    const fail = (message: string) => {
+      transport.stop();
+      reject(new Error(message));
+    };
+    // A blackholed connect may never close on its own.
+    const timer = setTimeout(() => fail(`Cannot reach ${url}`), PROBE_TIMEOUT_MS);
+    const transport: WsTransport = new WsTransport({
       url,
       token,
       createSocket: started().createSocket,
       onStatus: (status) => {
         if (status.state === 'connecting') return;
-        transport.stop();
-        if (status.state === 'connected') resolve(status.hello);
-        else if (status.state === 'disconnected') reject(new Error(`Cannot reach ${url}`));
-        else if (status.state === 'incompatible') reject(new Error(status.message));
+        clearTimeout(timer);
+        if (status.state === 'connected') {
+          transport.stop();
+          resolve(status.hello);
+        } else fail(status.state === 'incompatible' ? status.message : `Cannot reach ${url}`);
       },
       onEvent: () => {},
-      onUnauthorized: () => reject(new Error('The server rejected this pairing token')),
+      onUnauthorized: () => {
+        clearTimeout(timer);
+        fail('The server rejected this pairing token');
+      },
     });
     transport.start();
   });
