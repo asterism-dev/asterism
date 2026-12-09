@@ -96,7 +96,7 @@ pub async fn run(daemon: Arc<Daemon>) {
         }
         let mut lookup_failed = status.state == RemoteState::Error;
         daemon.remote.set(status.clone());
-        let serving = axum::serve(listener, router(daemon.clone())).into_future();
+        let serving = axum::serve(listener, router(daemon.clone(), &config)).into_future();
         tokio::pin!(serving);
         let failure = loop {
             tokio::select! {
@@ -170,24 +170,34 @@ async fn bind(config: &RemoteConfig) -> Result<TcpListener, String> {
         .map_err(|e| format!("cannot listen on {addr}: {e}"))
 }
 
-fn router(daemon: Arc<Daemon>) -> Router {
+fn router(daemon: Arc<Daemon>, config: &RemoteConfig) -> Router {
     let assets = daemon
         .mobile_dir()
         .filter(|dir| dir.join("mobile.html").is_file())
         .map(Path::to_path_buf);
     let router = Router::new().route("/ws", get(upgrade));
     let router = match assets {
-        Some(dir) => router
-            // Hashed assets are cacheable, but a stale page would reference missing ones.
-            .merge(
-                Router::new()
-                    .route_service("/", ServeFile::new(dir.join("mobile.html")))
-                    .layer(SetResponseHeaderLayer::overriding(
-                        header::CACHE_CONTROL,
-                        HeaderValue::from_static("no-cache"),
-                    )),
-            )
-            .fallback_service(ServeDir::new(dir)),
+        Some(dir) => {
+            let web = dir.join("web.html");
+            let root = if config.web_ui && web.is_file() {
+                web
+            } else {
+                dir.join("mobile.html")
+            };
+            router
+                // Hashed assets are cacheable, but a stale page would reference missing ones.
+                .merge(
+                    Router::new()
+                        .route_service("/", ServeFile::new(root))
+                        .route_service("/mobile.html", ServeFile::new(dir.join("mobile.html")))
+                        .route_service("/web.html", ServeFile::new(dir.join("web.html")))
+                        .layer(SetResponseHeaderLayer::overriding(
+                            header::CACHE_CONTROL,
+                            HeaderValue::from_static("no-cache"),
+                        )),
+                )
+                .fallback_service(ServeDir::new(dir))
+        }
         None => {
             router.fallback(|| async { (StatusCode::SERVICE_UNAVAILABLE, Html(MISSING_ASSETS)) })
         }

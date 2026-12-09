@@ -525,6 +525,7 @@ export interface RemoteConfig {
   port: number;
   serve: RemoteServe;
   serve_port: number;
+  web_ui: boolean;
 }
 export type RemoteState = 'disabled' | 'listening' | 'error';
 export interface RemoteStatus {

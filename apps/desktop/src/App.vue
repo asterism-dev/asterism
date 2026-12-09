@@ -48,6 +48,8 @@ import { rowProject, sidebarGroups } from './projects';
 import { colorVar } from './workspaces';
 import { matchAction, type GlobalActionId } from './shortcuts';
 import { leaveSettings } from './settingsGuard';
+import { homeHandlers } from './mobile/connection';
+import { inTauri } from './platform';
 import { startUpdater } from './updater';
 import type { NodeEvent, NodeStatus, Session } from './types';
 
@@ -64,6 +66,7 @@ const columns = computed(() =>
 );
 
 async function notify(session: Session) {
+  if (!inTauri) return;
   const taskKey = sessionTaskKey(session);
   const viewing = state.selectedTask === taskKey && activeTab(state, taskKey) === session.id;
   if (viewing && document.hasFocus()) return;
@@ -144,38 +147,44 @@ function restart() {
   app.restartDaemon().catch((e) => toast(errorMessage(e)));
 }
 
+const reload = () => window.location.reload();
+
+function onEvent(event: NodeEvent) {
+  const server = homeServer();
+  const restored =
+    event.method === 'task.changed' &&
+    !event.params.archived &&
+    !findTask(state, entityKey(server, event.params.id));
+  if (event.method === 'activity.changed') {
+    const next = withServer(server, event.params);
+    const prev = state.activities.find((a) => keyOf(a) === keyOf(next));
+    const failures = deleteFailures(prev, next);
+    if (failures) toast(failures);
+  }
+  // Only the desktop app opens these; a browser would block the unrequested popup.
+  if (inTauri && event.method === 'session.open_url')
+    openUrl(event.params.url).catch((err) => toast(errorMessage(err)));
+  if (event.method === 'task.removed') {
+    remove(workspaceKey(entityKey(server, event.params.task_id)));
+    remove(floatKey(entityKey(server, event.params.task_id)));
+  }
+  const waiting = applyEvent(state, server, event);
+  // Archiving dropped the task's sessions from the store; a restore needs them back.
+  if (restored) refresh().catch(() => {});
+  if (waiting) notify(waiting).catch(() => {});
+}
+
 onMounted(async () => {
+  window.addEventListener('keydown', onKey);
+  // In a browser the page's own server is the only one, already connected by web/main.ts.
+  if (!inTauri) {
+    Object.assign(homeHandlers, { onStatus, onEvent });
+    return;
+  }
   startUpdater().catch((e) => console.warn('updater', e));
   unlisteners.push(await listen<NodeStatus>('node-status', (e) => onStatus(e.payload)));
-  unlisteners.push(
-    await listen<NodeEvent>('node-event', (e) => {
-      const event = e.payload;
-      const server = homeServer();
-      const restored =
-        event.method === 'task.changed' &&
-        !event.params.archived &&
-        !findTask(state, entityKey(server, event.params.id));
-      if (event.method === 'activity.changed') {
-        const next = withServer(server, event.params);
-        const prev = state.activities.find((a) => keyOf(a) === keyOf(next));
-        const failures = deleteFailures(prev, next);
-        if (failures) toast(failures);
-      }
-      // Only the desktop app opens these; a phone's browser would block the unrequested popup.
-      if (event.method === 'session.open_url')
-        openUrl(event.params.url).catch((err) => toast(errorMessage(err)));
-      if (event.method === 'task.removed') {
-        remove(workspaceKey(entityKey(server, event.params.task_id)));
-        remove(floatKey(entityKey(server, event.params.task_id)));
-      }
-      const waiting = applyEvent(state, server, event);
-      // Archiving dropped the task's sessions from the store; a restore needs them back.
-      if (restored) refresh().catch(() => {});
-      if (waiting) notify(waiting).catch(() => {});
-    }),
-  );
+  unlisteners.push(await listen<NodeEvent>('node-event', (e) => onEvent(e.payload)));
   unlisteners.push(await listen('quit-requested', onQuitRequested));
-  window.addEventListener('keydown', onKey);
   startServers({
     secrets: app.keychain,
     storage: localStorage,
@@ -205,7 +214,9 @@ onUnmounted(() => {
       <Button @click="restart">Restart daemon</Button>
     </div>
     <div v-else-if="state.node.state === 'incompatible'" class="banner error">
-      {{ state.node.message }} <Button @click="restart">Restart daemon</Button>
+      {{ state.node.message }}
+      <Button v-if="inTauri" @click="restart">Restart daemon</Button>
+      <Button v-else @click="reload">Reload</Button>
     </div>
     <div class="workbench" :style="{ gridTemplateColumns: columns }">
       <template v-if="sidebar.open">

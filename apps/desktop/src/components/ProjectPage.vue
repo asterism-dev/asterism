@@ -13,6 +13,7 @@ import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { computed, ref, watch } from 'vue';
 import { apiFor, errorMessage } from '../api';
+import { inTauri } from '../platform';
 import { entityKey, keyOf, parseKey, withServer } from '../serverKey';
 import BulkDeleteDialog from './BulkDeleteDialog.vue';
 import PrBadge from './PrBadge.vue';
@@ -323,7 +324,7 @@ watch(
               w.task_ids.length ? w.task_ids.map(taskTitle).join(', ') : '—'
             }}</template>
             <template #cell-actions="{ row: w }">
-              <Button v-if="!w.prunable" @click="revealItemInDir(w.path).catch(report)">
+              <Button v-if="inTauri && !w.prunable" @click="revealItemInDir(w.path).catch(report)">
                 Reveal
               </Button>
               <Button v-if="worktreeActions(w).open" @click="openTask(w.task_ids[0])">

@@ -413,6 +413,13 @@ pub struct RemoteConfig {
     pub serve: RemoteServe,
     #[serde(default = "default_serve_port")]
     pub serve_port: u16,
+    /// Serves the full desktop UI at `/`; off, `/` serves the mobile layout.
+    #[serde(default = "default_web_ui")]
+    pub web_ui: bool,
+}
+
+fn default_web_ui() -> bool {
+    true
 }
 
 // Not 443, so the user's own serve setup on 443 is never clobbered.
@@ -428,6 +435,7 @@ impl Default for RemoteConfig {
             port: 7420,
             serve: RemoteServe::Off,
             serve_port: default_serve_port(),
+            web_ui: default_web_ui(),
         }
     }
 }

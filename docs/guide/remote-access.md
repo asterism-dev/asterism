@@ -42,6 +42,19 @@ The first connection after serve starts can take up to a minute while Tailscale 
 
 A device that is not paired, or whose token was replaced or removed, shows a message asking you to scan the QR code again.
 
+## Use the full app in a browser
+
+On a screen wider than 700 px, such as a laptop or a tablet, the pairing URL opens the full desktop app instead of the mobile layout: the sidebar, the dock with terminals and diffs, reviews and settings. Narrower screens are sent to the mobile layout, which is always reachable at `/mobile.html`.
+
+The browser works with the server that serves the page only. It cannot add other servers, open worktrees in an editor or Finder, restart or stop the daemon, show desktop notifications or install updates, and it has no **Remote access** or **Machines** settings.
+
+To serve only the mobile layout, untick **Serve the web app** in **Settings → Remote access** and click **Save**, or set it in `~/.asterism/config.toml`:
+
+```toml
+[remote]
+web_ui = false
+```
+
 ## Pair the desktop app with another server
 
 The desktop app can work with projects, tasks and sessions on another computer running Asterism.
@@ -60,7 +73,7 @@ Each device lists when it was last seen and whether it is connected.
 
 Both disconnect the device immediately.
 
-## What works remotely
+## What works in the mobile layout
 
 - List and search projects and tasks, with status indicators and highlighting of sessions waiting for input.
 - Create tasks, including from pull requests and issues.
@@ -73,7 +86,7 @@ Not in this version:
 - Adding projects through a folder picker (cloning by URL works).
 - Managing integrations, custom agents and node settings.
 - Reviewing changes; use the desktop app for that.
-- The desktop dock layout on tablets; tablets get a two-column list and detail view.
+- The desktop dock layout on screens up to 700 px wide; use the [full app](#use-the-full-app-in-a-browser) on a wider screen.
 - Push notifications.
 
 ## Security

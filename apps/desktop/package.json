@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build && vite build -c vite.mobile.config.ts",
+    "build": "vue-tsc --noEmit && vite build && npm run build:mobile && npm run build:web",
     "build:mobile": "vite build -c vite.mobile.config.ts",
+    "build:web": "vite build -c vite.web.config.ts",
     "dev:mobile": "vite -c vite.mobile.config.ts",
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint .",

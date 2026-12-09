@@ -4,6 +4,7 @@ import { ask } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { computed, ref, watch } from 'vue';
 import { apiFor, errorMessage } from '../api';
+import { inTauri } from '../platform';
 import { homeServer } from '../serverKey';
 import { blankCustomAgent, BASE_AGENTS } from '../settingsForm';
 import { leaveSettings } from '../settingsGuard';
@@ -193,16 +194,19 @@ async function open(next: Section) {
         <Button variant="ghost" :class="{ active: section === 'paths' }" @click="open('paths')"
           >Paths</Button
         >
-        <Button variant="ghost" :class="{ active: section === 'remote' }" @click="open('remote')">
-          Remote access
-        </Button>
-        <Button
-          variant="ghost"
-          :class="{ active: section === 'machines' }"
-          @click="open('machines')"
-        >
-          Machines
-        </Button>
+        <!-- The daemon refuses remote.* and machine.* calls from a browser. -->
+        <template v-if="inTauri">
+          <Button variant="ghost" :class="{ active: section === 'remote' }" @click="open('remote')">
+            Remote access
+          </Button>
+          <Button
+            variant="ghost"
+            :class="{ active: section === 'machines' }"
+            @click="open('machines')"
+          >
+            Machines
+          </Button>
+        </template>
         <Button
           variant="ghost"
           :class="{ active: section === 'sessions' }"
@@ -267,7 +271,7 @@ async function open(next: Section) {
       <div v-else-if="section === 'about'" class="settings-content">
         <section>
           <h3>asterism {{ updater.current }}</h3>
-          <div class="about-actions">
+          <div v-if="inTauri" class="about-actions">
             <Button
               :disabled="updater.checking || updater.installing"
               @click="checkForUpdates(true)"

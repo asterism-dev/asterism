@@ -16,6 +16,7 @@ import {
 import { computed, ref, watch } from 'vue';
 import { anyRunning, formatDiffCount } from '../activity';
 import { apiFor, errorMessage } from '../api';
+import { inTauri } from '../platform';
 import { keyOf, parseKey } from '../serverKey';
 import {
   floatUnlocked,
@@ -147,7 +148,7 @@ function moreMenu(e: MouseEvent) {
       <template #content><ActivityMenu /></template>
     </Popover>
     <template v-if="state.projectPage === null">
-      <OpenInButton v-if="task && !machine" :path="task.worktree_path" />
+      <OpenInButton v-if="inTauri && task && !machine" :path="task.worktree_path" />
       <Button
         v-if="task"
         variant="ghost"

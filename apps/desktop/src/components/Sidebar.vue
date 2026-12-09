@@ -14,6 +14,7 @@ import {
 } from '@lucide/vue';
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { app, apiFor, errorMessage } from '../api';
+import { inTauri } from '../platform';
 import { homeServer, keyOf } from '../serverKey';
 import {
   agentsOf,
@@ -183,7 +184,7 @@ async function removeProject(p: Project) {
 function nodeMenu(e: MouseEvent) {
   showMenu(e, [
     { label: 'Settings…', action: () => (state.settingsOpen = true) },
-    { label: 'Restart daemon', danger: true, action: restartDaemon },
+    ...(inTauri ? [{ label: 'Restart daemon', danger: true, action: restartDaemon }] : []),
   ]);
 }
 
@@ -205,7 +206,7 @@ function projectMenu(e: MouseEvent, p: Project) {
           .then((l) => applyPrList(state, p.server, l, p.id))
           .catch(report),
     },
-    ...(p.server === homeServer()
+    ...(inTauri && p.server === homeServer()
       ? [{ label: 'Reveal in file manager', action: () => revealItemInDir(p.path).catch(report) }]
       : []),
     { label: 'Remove project', danger: true, disabled: offline, action: () => removeProject(p) },
@@ -222,7 +223,7 @@ function taskMenu(e: MouseEvent, t: Task) {
       action: () => startSession(keyOf(t), { type: 'agent', name: a.name }),
     })),
     { label: 'New shell', disabled, action: () => startSession(keyOf(t), { type: 'shell' }) },
-    ...(local.reveal && t.server === homeServer()
+    ...(inTauri && local.reveal && t.server === homeServer()
       ? [{ label: 'Reveal worktree', action: () => revealItemInDir(t.worktree_path).catch(report) }]
       : []),
     {

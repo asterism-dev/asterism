@@ -127,12 +127,14 @@ async fn config_is_saved_to_config_toml() {
         port: 7999,
         serve: RemoteServe::Manual,
         serve_port: 443,
+        web_ui: false,
     };
     set_config(&d, config.clone()).await.unwrap();
     assert_eq!(status(&d).await.config, config);
     let text = std::fs::read_to_string(d.home.path().join("config.toml")).unwrap();
     assert!(text.contains("[remote]"), "{text}");
     assert!(text.contains("serve = \"manual\""), "{text}");
+    assert!(text.contains("web_ui = false"), "{text}");
 }
 
 #[tokio::test]
@@ -221,18 +223,21 @@ use tokio_tungstenite::tungstenite::Message;
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+fn local_config() -> RemoteConfig {
+    RemoteConfig {
+        enabled: true,
+        bind: "127.0.0.1".into(),
+        port: 0,
+        ..RemoteConfig::default()
+    }
+}
+
 async fn enable(d: &Daemon) -> SocketAddr {
-    set_config(
-        d,
-        RemoteConfig {
-            enabled: true,
-            bind: "127.0.0.1".into(),
-            port: 0,
-            ..RemoteConfig::default()
-        },
-    )
-    .await
-    .unwrap();
+    enable_with(d, local_config()).await
+}
+
+async fn enable_with(d: &Daemon, config: RemoteConfig) -> SocketAddr {
+    set_config(d, config).await.unwrap();
     for _ in 0..100 {
         let s = status(d).await;
         if s.state == RemoteState::Listening {
@@ -562,6 +567,55 @@ async fn serves_mobile_app_with_csp() {
             .unwrap();
     assert_eq!(status, 200);
     assert!(body.contains("console.log"));
+}
+
+async fn get_root(addr: SocketAddr) -> String {
+    tokio::task::spawn_blocking(move || http_get(format!("http://{addr}/")))
+        .await
+        .unwrap()
+        .1
+}
+
+fn web_assets(web: bool) -> TempDir {
+    let assets = tempfile::tempdir().unwrap();
+    std::fs::write(assets.path().join("mobile.html"), "<p>mobile</p>").unwrap();
+    if web {
+        std::fs::write(assets.path().join("web.html"), "<p>web</p>").unwrap();
+    }
+    assets
+}
+
+#[tokio::test]
+async fn root_serves_web_ui_when_built() {
+    let assets = web_assets(true);
+    let d = start_with(Some(assets.path().to_path_buf())).await;
+    let addr = enable(&d).await;
+    assert_eq!(get_root(addr).await, "<p>web</p>");
+    let (status, body, _, _) =
+        tokio::task::spawn_blocking(move || http_get(format!("http://{addr}/mobile.html")))
+            .await
+            .unwrap();
+    assert_eq!((status, body.as_str()), (200, "<p>mobile</p>"));
+}
+
+#[tokio::test]
+async fn root_serves_mobile_when_web_ui_off() {
+    let assets = web_assets(true);
+    let d = start_with(Some(assets.path().to_path_buf())).await;
+    let config = RemoteConfig {
+        web_ui: false,
+        ..local_config()
+    };
+    let addr = enable_with(&d, config).await;
+    assert_eq!(get_root(addr).await, "<p>mobile</p>");
+}
+
+#[tokio::test]
+async fn root_serves_mobile_without_web_build() {
+    let assets = web_assets(false);
+    let d = start_with(Some(assets.path().to_path_buf())).await;
+    let addr = enable(&d).await;
+    assert_eq!(get_root(addr).await, "<p>mobile</p>");
 }
 
 #[tokio::test]

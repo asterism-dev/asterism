@@ -5,19 +5,20 @@ import { defineConfig, loadEnv } from 'vite';
 const shim = (name: string) =>
   decodeURIComponent(new URL(`./src/mobile/shims/${name}`, import.meta.url).pathname);
 
+export const tauriShims = [
+  { find: '@tauri-apps/api/core', replacement: shim('core.ts') },
+  { find: '@tauri-apps/api/window', replacement: shim('window.ts') },
+  { find: '@tauri-apps/plugin-dialog', replacement: shim('dialog.ts') },
+  { find: '@tauri-apps/plugin-opener', replacement: shim('opener.ts') },
+];
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', 'ASTERISM_');
   return {
     plugins: [vue()],
     clearScreen: false,
     resolve: {
-      alias: [
-        { find: '@tauri-apps/api/core', replacement: shim('core.ts') },
-        { find: '@tauri-apps/api/window', replacement: shim('window.ts') },
-        { find: '@tauri-apps/plugin-dialog', replacement: shim('dialog.ts') },
-        { find: '@tauri-apps/plugin-opener', replacement: shim('opener.ts') },
-        { find: /^.*\/dock\/main$/, replacement: shim('dock.ts') },
-      ],
+      alias: [...tauriShims, { find: /^.*\/dock\/main$/, replacement: shim('dock.ts') }],
     },
     server: {
       host: true,

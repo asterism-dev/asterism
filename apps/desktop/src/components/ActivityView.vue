@@ -2,6 +2,7 @@
 import { Table, type TableColumn } from '@asterism-dev/lumen';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { api, app, errorMessage } from '../api';
+import { inTauri } from '../platform';
 import { entityKey, homeServer } from '../serverKey';
 import { formatBytes, formatCpu } from '../stats';
 import {
@@ -76,8 +77,8 @@ const total = computed(() =>
 async function poll() {
   if (!document.hidden && isConnected(state.node)) {
     try {
-      appPid ??= await app.appPid();
-      stats.value = await api.nodeStats([appPid]);
+      if (inTauri) appPid ??= await app.appPid();
+      stats.value = await api.nodeStats(appPid === null ? [] : [appPid]);
       error.value = null;
     } catch (e) {
       error.value = errorMessage(e);

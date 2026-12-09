@@ -475,12 +475,16 @@ fn remote_types_roundtrip() {
             port: 7420,
             serve: RemoteServe::Off,
             serve_port: 8443,
+            web_ui: true,
         }
     );
     let old: RemoteConfig =
         serde_json::from_value(serde_json::json!({"enabled": true, "bind": "::", "port": 1}))
             .unwrap();
-    assert_eq!((old.serve, old.serve_port), (RemoteServe::Off, 8443));
+    assert_eq!(
+        (old.serve, old.serve_port, old.web_ui),
+        (RemoteServe::Off, 8443, true)
+    );
     assert_eq!(
         serde_json::to_value(RemoteServe::Managed).unwrap(),
         "managed"

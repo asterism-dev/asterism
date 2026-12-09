@@ -12,5 +12,11 @@
     "skipLibCheck": true,
     "isolatedModules": true
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "vite.config.ts", "vite.mobile.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.vue",
+    "vite.config.ts",
+    "vite.mobile.config.ts",
+    "vite.web.config.ts"
+  ]
 }

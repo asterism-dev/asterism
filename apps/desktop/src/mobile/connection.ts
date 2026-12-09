@@ -1,7 +1,7 @@
 import { ref } from 'vue';
-import { app, errorMessage } from '../api';
+import { errorMessage } from '../api';
 import { entityKey, homeServer } from '../serverKey';
-import { setHomeStatus, startServers } from '../servers';
+import { setHomeStatus, startServers, type SecretStore } from '../servers';
 import {
   adoptHomeServer,
   applyEvent,
@@ -18,6 +18,13 @@ import { WsTransport } from './wsTransport';
 export const paired = ref(false);
 export const revoked = ref(false);
 let transport: WsTransport | null = null;
+
+// The browser never pairs other servers, so its catalog stays empty and no token is ever stored.
+const noSecrets: SecretStore = {
+  get: async () => null,
+  set: () => Promise.reject(new Error('Not available in the browser')),
+  delete: async () => {},
+};
 
 function onStatus(status: NodeStatus) {
   const wasConnected = isConnected(state.node);
@@ -39,6 +46,9 @@ function onEvent(event: NodeEvent) {
   if (restored) refresh().catch(() => {});
 }
 
+/** The web build swaps in the desktop app's handlers once it mounts. */
+export const homeHandlers = { onStatus, onEvent };
+
 export function connect(token: string | null) {
   transport?.stop();
   transport = null;
@@ -48,23 +58,25 @@ export function connect(token: string | null) {
   transport = new WsTransport({
     url: socketUrl(location),
     token,
-    onStatus,
-    onEvent,
+    onStatus: (status) => homeHandlers.onStatus(status),
+    onEvent: (event) => homeHandlers.onEvent(event),
     onUnauthorized: () => {
       clearToken(localStorage);
       paired.value = false;
       revoked.value = true;
     },
   });
-  // The browser never pairs other servers, so its catalog is empty and the keychain unused.
-  startServers({ home: transport, secrets: app.keychain, storage: localStorage });
+  startServers({ home: transport, secrets: noSecrets, storage: localStorage });
   transport.start();
 }
 
-window.addEventListener('hashchange', () => {
-  const token = tokenFromHash(location.hash);
-  if (!token) return;
-  connect(adoptPairing(location, history, localStorage));
-  // replaceState does not fire hashchange; the router needs to see "#/".
-  window.dispatchEvent(new HashChangeEvent('hashchange'));
-});
+/** Re-pairs when a pairing URL is opened on an already loaded page. */
+export function listenForPairing() {
+  window.addEventListener('hashchange', () => {
+    const token = tokenFromHash(location.hash);
+    if (!token) return;
+    connect(adoptPairing(location, history, localStorage));
+    // replaceState does not fire hashchange; the router needs to see "#/".
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  });
+}

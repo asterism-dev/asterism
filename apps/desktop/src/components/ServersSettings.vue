@@ -3,6 +3,7 @@ import { Button, TextInput } from '@asterism-dev/lumen';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { ref } from 'vue';
 import { errorMessage } from '../api';
+import { inTauri } from '../platform';
 import { homeServer } from '../serverKey';
 import { pairServer, removeServer, serverList, serverStatusLabel } from '../servers';
 import { toast } from '../store';
@@ -66,7 +67,7 @@ async function remove(c: ServerConn) {
         <Button variant="danger" @click="remove(c)">Remove</Button>
       </div>
     </section>
-    <section>
+    <section v-if="inTauri">
       <h3>Add server</h3>
       <p class="muted">
         On the other server, create a device in Settings → Remote access and paste its pairing URL.
