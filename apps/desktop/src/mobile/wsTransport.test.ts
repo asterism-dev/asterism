@@ -199,6 +199,14 @@ describe('WsTransport', () => {
     await expect(pending).resolves.toBe('made');
   });
 
+  it('session.send outlives the request timeout', async () => {
+    const { t, s } = await connected();
+    const pending = t.call('session.send', {});
+    vi.advanceTimersByTime(45_000);
+    s.reply(s.lastId(), null);
+    await expect(pending).resolves.toBeNull();
+  });
+
   it('wake keeps a connection that answers the liveness check', async () => {
     const { t, s } = await connected();
     t.wake();

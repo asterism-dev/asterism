@@ -19,13 +19,16 @@ const LONG_CALLS = new Set([
   'project.initialize',
   'project.worktree_remove',
   'project.worktree_prune',
+  'project.worktree_sizes',
   'task.create',
   'task.delete',
   'task.delete_many',
-  'machine.add',
-  'machine.retry',
-  'machine.test',
-  'machine.update',
+  'task.restore',
+  'session.send',
+  'session.start',
+  'machine.provision',
+  'machine.pair',
+  'machine.wake',
 ]);
 
 export interface SocketLike {
