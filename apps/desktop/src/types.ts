@@ -135,6 +135,7 @@ export interface HelloResult {
   hostname: string;
   os: string;
   agents: AgentInfo[];
+  server_id: string;
 }
 
 export type NodeStatus =

@@ -1108,6 +1108,59 @@ fn hello_with(options: asterism_core::daemon::DaemonOptions) -> HelloResult {
         .unwrap()
 }
 
+fn hello_at(daemon: &Daemon, proto_version: u32) -> asterism_core::error::Result<HelloResult> {
+    daemon.hello(HelloParams {
+        proto_version,
+        client_kind: ClientKind::Cli,
+    })
+}
+
+#[test]
+fn hello_returns_server_id() {
+    let home = tempfile::tempdir().unwrap();
+    let open = || {
+        Daemon::new(Paths {
+            home: home.path().to_path_buf(),
+        })
+        .unwrap()
+    };
+    let id = hello_at(&open(), asterism_proto::PROTO_VERSION)
+        .unwrap()
+        .server_id;
+    assert!(!id.is_empty());
+    let again = hello_at(&open(), asterism_proto::PROTO_VERSION)
+        .unwrap()
+        .server_id;
+    assert_eq!(id, again);
+}
+
+#[test]
+fn hello_accepts_previous_protocol() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::new(Paths {
+        home: home.path().to_path_buf(),
+    })
+    .unwrap();
+    let hello = hello_at(&daemon, asterism_proto::PROTO_VERSION_PREVIOUS).unwrap();
+    assert_eq!(hello.proto_version, asterism_proto::PROTO_VERSION_PREVIOUS);
+}
+
+#[test]
+fn hello_refuses_older_protocol() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::new(Paths {
+        home: home.path().to_path_buf(),
+    })
+    .unwrap();
+    let err = hello_at(&daemon, 1).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::IncompatibleVersion);
+    assert!(
+        err.message.contains('3') && err.message.contains('1'),
+        "{}",
+        err.message
+    );
+}
+
 #[test]
 fn hello_reports_role_and_executable() {
     let hello = hello_with(asterism_core::daemon::DaemonOptions {

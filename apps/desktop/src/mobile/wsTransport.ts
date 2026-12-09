@@ -2,7 +2,8 @@ import { RpcError, type Transport } from '../api';
 import type { HelloResult, NodeEvent, NodeStatus, SessionAttachResult } from '../types';
 
 // Must match asterism_proto::PROTO_VERSION; the daemon serves this page, so a mismatch means a stale page.
-export const PROTO_VERSION = 2;
+export const PROTO_VERSION = 3;
+const PROTO_VERSION_PREVIOUS = PROTO_VERSION - 1;
 export const UNAUTHORIZED = 4401;
 const MIN_DELAY_MS = 1000;
 const MAX_DELAY_MS = 30_000;
@@ -105,9 +106,13 @@ export class WsTransport implements Transport {
 
   private async handshake(socket: SocketLike) {
     try {
-      const hello = await this.request<HelloResult>('hello', {
-        proto_version: PROTO_VERSION,
-        client_kind: 'app',
+      const sayHello = (proto_version: number) =>
+        this.request<HelloResult>('hello', { proto_version, client_kind: 'app' });
+      const hello = await sayHello(PROTO_VERSION).catch((e) => {
+        if (e instanceof RpcError && e.kind === 'incompatible_version') {
+          return sayHello(PROTO_VERSION_PREVIOUS);
+        }
+        throw e;
       });
       await this.request<null>('subscribe', {});
       if (socket !== this.socket) return;

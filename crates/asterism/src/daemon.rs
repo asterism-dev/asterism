@@ -424,18 +424,20 @@ impl Daemon {
     }
 
     pub fn hello(&self, params: HelloParams) -> Result<HelloResult> {
-        let proto_version = proto_version();
-        if params.proto_version != proto_version {
+        let daemon_proto = proto_version();
+        if params.proto_version != daemon_proto && params.proto_version != daemon_proto - 1 {
             return Err(Error::new(
                 ErrorKind::IncompatibleVersion,
                 format!(
-                    "daemon speaks protocol {proto_version}, client speaks {}",
+                    "daemon speaks protocol {daemon_proto} (or {}), client speaks {}",
+                    daemon_proto - 1,
                     params.proto_version
                 ),
             ));
         }
         Ok(HelloResult {
-            proto_version,
+            proto_version: params.proto_version,
+            server_id: self.store().server_id()?,
             daemon_version: env!("CARGO_PKG_VERSION").into(),
             daemon_build: asterism_proto::BUILD_ID.into(),
             pid: std::process::id(),

@@ -93,6 +93,21 @@ describe('WsTransport', () => {
     expect(statuses.map((x) => x.state)).toEqual(['connecting', 'connected']);
   });
 
+  it('falls back to the previous protocol', async () => {
+    const t = transport();
+    t.start();
+    const s = sockets[0];
+    s.open();
+    s.fail(s.lastId(), 'incompatible_version', 'daemon speaks protocol 2');
+    await flush();
+    expect(s.sent[2]).toMatchObject({ method: 'hello', params: { proto_version: 2 } });
+    s.reply(s.lastId(), { daemon_version: '1' });
+    await flush();
+    s.reply(s.lastId(), null);
+    await flush();
+    expect(statuses.map((x) => x.state)).toEqual(['connecting', 'connected']);
+  });
+
   it('matches responses by id and maps errors to RpcError', async () => {
     const { t, s } = await connected();
     const a = t.call<number>('a', {});
@@ -162,6 +177,8 @@ describe('WsTransport', () => {
     t.start();
     const s = sockets[0];
     s.open();
+    s.fail(s.lastId(), 'incompatible_version', 'reload the page');
+    await flush();
     s.fail(s.lastId(), 'incompatible_version', 'reload the page');
     await flush();
     expect(statuses[statuses.length - 1]).toEqual({

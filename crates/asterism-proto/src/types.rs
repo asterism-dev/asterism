@@ -187,6 +187,9 @@ pub struct HelloResult {
     /// Path of the running daemon binary; empty from daemons that predate it.
     #[serde(default)]
     pub exe: String,
+    /// Stable id of this server; empty from protocol-2 daemons.
+    #[serde(default)]
+    pub server_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

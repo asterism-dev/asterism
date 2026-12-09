@@ -35,7 +35,8 @@ The wire protocol shared by every other crate:
 - `types.rs`: all method names (the `method` module) and their parameter and result types, plus the `Event` notifications the daemon pushes to subscribed clients.
 - `client.rs`: an async client over a unix stream that matches responses to requests and hands out notifications as an event stream.
 - `paths.rs`: the layout of `ASTERISM_HOME` (see [Where state lives](#where-state-lives)).
-- `PROTO_VERSION` (currently 2) and `BUILD_ID`. Clients send `PROTO_VERSION` in `hello`; `BUILD_ID` is `git describe --always --dirty` at build time, used to tell two builds of the same version apart.
+- `PROTO_VERSION` (currently 3) and `BUILD_ID`. Clients send `PROTO_VERSION` in `hello`; `BUILD_ID` is `git describe --always --dirty` at build time, used to tell two builds of the same version apart.
+- **Server id and negotiation.** Each daemon stores a random `server_id` (the `meta` table) and returns it in `hello`, so clients can tell servers apart. A daemon accepts `PROTO_VERSION` and `PROTO_VERSION_PREVIOUS` and echoes the client's version; protocol-2 daemons return an empty `server_id`. Clients try `PROTO_VERSION` first and retry once with the previous version on `incompatible_version`.
 
 Messages are newline-delimited JSON, one message per line.
 

@@ -132,6 +132,7 @@ const MIGRATIONS: &[&str] = &[
         name TEXT NOT NULL,
         created_at INTEGER NOT NULL
      );",
+    "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
 ];
 
 const PROJECT_COLUMNS: &str =
@@ -981,6 +982,25 @@ impl Store {
         rows.collect()
     }
 
+    pub fn server_id(&self) -> rusqlite::Result<String> {
+        let stored = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'server_id'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(id) = stored {
+            return Ok(id);
+        }
+        let id = crate::remote::token::generate()
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('server_id', ?1)",
+            [&id],
+        )?;
+        Ok(id)
+    }
+
     pub fn machines(&self) -> rusqlite::Result<Vec<StoredMachine>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {MACHINE_COLUMNS} FROM machines ORDER BY id"
@@ -1195,6 +1215,20 @@ fn remote_device_row(row: &Row) -> rusqlite::Result<StoredRemoteDevice> {
 mod tests {
     use super::*;
     use asterism_proto::types::{DiffSide, SessionKind, SessionStatus};
+
+    #[test]
+    fn server_id_is_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        let id = {
+            let store = Store::open(&path).unwrap();
+            let id = store.server_id().unwrap();
+            assert!(!id.is_empty());
+            assert_eq!(store.server_id().unwrap(), id);
+            id
+        };
+        assert_eq!(Store::open(&path).unwrap().server_id().unwrap(), id);
+    }
 
     fn waiting(store: &Store, task_id: i64, session_id: i64) -> NotificationEntry {
         store
