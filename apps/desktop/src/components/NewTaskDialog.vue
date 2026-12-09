@@ -91,7 +91,7 @@ const serverOptions = computed(() =>
     .map(({ entry }) => ({
       value: SERVER_PREFIX + entry.id,
       label: entry.name || entry.id,
-      disabled: !serverOnline(entry.id),
+      disabled: !serverOnline(entry.id) || !findProject(state, projectKey.value)?.origin_url,
     })),
 );
 const agentOptions = computed(() =>
@@ -113,7 +113,13 @@ const localLabel = computed(() =>
 );
 const machineOptions = computed(() => [
   ...machineOptionsFor(machines.value, true).map((o) =>
-    o.value === LOCAL_MACHINE ? { ...o, label: localLabel.value || o.label } : o,
+    o.value === LOCAL_MACHINE
+      ? {
+          ...o,
+          label: localLabel.value || o.label,
+          disabled: !onHome.value && !serverOnline(project.value.server),
+        }
+      : o,
   ),
   ...(providersError.value && onHome.value
     ? [

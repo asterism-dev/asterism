@@ -81,6 +81,8 @@ const grouped = computed(() =>
 );
 const online = (server: string) =>
   server === homeServer() ? connected.value : serverOnline(server);
+// A remote-only row has nowhere to create a task while its server is offline.
+const newTaskBlocked = (p: Project) => p.server !== homeServer() && !online(p.server);
 // A row folds when all its servers' projects are folded, so expanding any member opens it.
 const isCollapsed = (g: ProjectGroup) => g.members.every((p) => state.collapsed[keyOf(p)]);
 const moreOpen = reactive<Record<number, boolean>>({});
@@ -189,7 +191,11 @@ function projectMenu(e: MouseEvent, p: Project) {
   const offline = !online(p.server);
   showMenu(e, [
     { label: 'Open project page', action: () => openProject(p) },
-    { label: 'New task…', action: () => (state.newTaskFor = keyOf(p)) },
+    {
+      label: 'New task…',
+      disabled: newTaskBlocked(p),
+      action: () => (state.newTaskFor = keyOf(p)),
+    },
     {
       label: 'Refresh PR status',
       disabled: offline,
@@ -322,6 +328,7 @@ function taskMenu(e: MouseEvent, t: Task) {
                   class="hover-action"
                   :icon="Plus"
                   :title="withHint('New task', 'newTask')"
+                  :disabled="newTaskBlocked(item.project)"
                   @click="state.newTaskFor = keyOf(item.project)"
                 >
                   Task

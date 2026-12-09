@@ -4,7 +4,7 @@ import { computed, onMounted, ref } from 'vue';
 import { apiFor, errorMessage } from '../../api';
 import { agentSessions, defaultTarget } from '../../review';
 import { entityKey } from '../../serverKey';
-import { state } from '../../store';
+import { agentsOf, state } from '../../store';
 import type { ReviewSource, ReviewThread } from '../../types';
 
 const props = defineProps<{
@@ -18,7 +18,7 @@ const emit = defineEmits<{ close: [] }>();
 const prompt = ref('');
 const taskKey = entityKey(props.server, props.taskId);
 const target = ref<number | 'new'>(defaultTarget(state.sessions, taskKey) ?? 'new');
-const agents = computed(() => state.agents.filter((a) => a.available));
+const agents = computed(() => agentsOf(state, props.server).filter((a) => a.available));
 const agent = ref(agents.value[0]?.name ?? '');
 const error = ref<string | null>(null);
 const busy = ref(false);

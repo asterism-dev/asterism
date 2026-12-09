@@ -2,7 +2,7 @@ import { ask } from '@tauri-apps/plugin-dialog';
 import { apiFor, errorMessage } from './api';
 import { placeNext, type Placement } from './dock/main';
 import { parseKey, withServer, keyOf } from './serverKey';
-import { addSession, sessionLabel, showMenu, state, toast, type MenuItem } from './store';
+import { addSession, agentsOf, sessionLabel, showMenu, state, toast, type MenuItem } from './store';
 import type { Session, SessionKind } from './types';
 
 const report = (e: unknown) => toast(errorMessage(e));
@@ -27,7 +27,7 @@ export function newSessionMenu(
   extra: MenuItem[] = [],
   floating = false,
 ) {
-  const agents = state.agents.filter((a) => a.available);
+  const agents = agentsOf(state, parseKey(taskKey).server).filter((a) => a.available);
   const shell: SessionKind = { type: 'shell' };
   const here: Placement | undefined = groupId
     ? { referenceGroup: groupId, direction: 'within' }
