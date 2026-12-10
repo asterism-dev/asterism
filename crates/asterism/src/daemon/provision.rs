@@ -28,6 +28,7 @@ impl Daemon {
         self: &Arc<Self>,
         provider: String,
         vm: ProviderVmChoice,
+        activity_token: Option<String>,
     ) -> Result<Machine> {
         let daemon = self.clone();
         tokio::spawn(async move {
@@ -38,7 +39,7 @@ impl Daemon {
             let activity = daemon.start_activity(
                 ActivityKind::CreateTask,
                 title,
-                None,
+                activity_token,
                 &[first, "Accept host key", "Install", "Connect"],
             );
             let _guard = activity::ActivityGuard {

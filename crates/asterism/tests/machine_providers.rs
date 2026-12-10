@@ -330,6 +330,7 @@ impl Provisioning {
             MachineProvisionParams {
                 provider: "vmfake".into(),
                 vm,
+                activity_token: Some("provision-token".into()),
             },
         )
         .await
@@ -965,6 +966,22 @@ async fn existing_vm_named_like_a_machine_is_not_resumed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn provisioning_reports_steps_under_the_callers_token() {
+    let p = provisioning().await;
+    p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    let activities: Vec<Activity> = p.call(method::ACTIVITY_LIST, Value::Null).await.unwrap();
+    let a = activities
+        .iter()
+        .find(|a| a.token.as_deref() == Some("provision-token"))
+        .expect("provisioning activity carries the token");
+    let labels: Vec<&str> = a.steps.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["Create VM", "Accept host key", "Install", "Connect"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn deleting_last_task_deletes_owned_vm() {
     let p = provisioning_with(|o, _| o.machine_idle_grace = SHORT_GRACE).await;
     let m = p.provision_rpc(new_vm(json!({}))).await.unwrap();
@@ -1092,6 +1109,7 @@ async fn restart_recounts_and_hibernates_idle_vm_once() {
             MachineProvisionParams {
                 provider: "vmfake".into(),
                 vm: new_vm_without_flag(),
+                activity_token: None,
             },
         )
         .await
@@ -1126,6 +1144,7 @@ async fn restart_deletes_vm_without_tasks_set_to_go_with_them() {
             MachineProvisionParams {
                 provider: "vmfake".into(),
                 vm: new_vm(json!({})),
+                activity_token: None,
             },
         )
         .await

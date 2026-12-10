@@ -1747,6 +1747,8 @@ pub struct MachinePairResult {
 pub struct MachineProvisionParams {
     pub provider: String,
     pub vm: ProviderVmChoice,
+    #[serde(default)]
+    pub activity_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

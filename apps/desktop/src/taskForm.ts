@@ -177,7 +177,10 @@ export async function provisionAndCreate(
   req: TaskCreateRequest,
   projects: Project[],
 ): Promise<{ server: string; result: TaskCreateResult }> {
-  const machine = withServer(home, await apiFor(home).provisionMachine(provider, vm));
+  const machine = withServer(
+    home,
+    await apiFor(home).provisionMachine(provider, vm, req.activity_token),
+  );
   let server: string | undefined;
   try {
     // Pairing goes through syncManaged's queue, so its own run on machine.changed cannot pair twice.

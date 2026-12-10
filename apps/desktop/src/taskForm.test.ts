@@ -177,6 +177,7 @@ describe('createTaskOn', () => {
 describe('provisionAndCreate', () => {
   let log: string[];
   let createFails: boolean;
+  let provisionParams: unknown;
   const vm: Machine = {
     id: 5,
     server: 'home',
@@ -193,9 +194,12 @@ describe('provisionAndCreate', () => {
     provider: { provider: 'obs', ref: 'r1', owned: true, delete_with_tasks: true },
   } as Machine;
   const home: Transport = {
-    call: async <T>(method: string) => {
+    call: async <T>(method: string, params?: unknown) => {
       log.push(`home:${method}`);
-      if (method === 'machine.provision') return vm as T;
+      if (method === 'machine.provision') {
+        provisionParams = params;
+        return vm as T;
+      }
       if (method === 'machine.pair')
         return { url: 'http://n1:7420/#token=t', server_id: 'N1' } as T;
       return null as T;
@@ -277,6 +281,18 @@ describe('provisionAndCreate', () => {
     expect(created.server).toBe('N1');
     expect(created.result.task.id).toBe(7);
     expect(servers.N1.entry.managedBy).toEqual({ server: 'home', machine: 5 });
+  });
+
+  it('provisionAndCreate reports provisioning under the dialog activity token', async () => {
+    await provisionAndCreate(
+      'home',
+      'obs',
+      choice,
+      'git@github.com:o/r.git',
+      { ...req, activity_token: 'tok' },
+      [],
+    );
+    expect(provisionParams).toMatchObject({ activity_token: 'tok' });
   });
 
   it('provisionAndCreate discards a VM whose task creation failed', async () => {

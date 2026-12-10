@@ -326,8 +326,8 @@ export function createApi(transport: Transport) {
     pairMachine: (id: number, name: string) =>
       call<{ url: string; server_id: string }>('machine.pair', { machine_id: id, name }),
     wakeMachine: (id: number) => call<Wire<Machine>>('machine.wake', { machine_id: id }),
-    provisionMachine: (provider: string, vm: ProviderVmChoice) =>
-      call<Wire<Machine>>('machine.provision', { provider, vm }),
+    provisionMachine: (provider: string, vm: ProviderVmChoice, activityToken?: string) =>
+      call<Wire<Machine>>('machine.provision', { provider, vm, activity_token: activityToken }),
     discardMachine: (id: number) => call<null>('machine.discard', { machine_id: id }),
     forgetMachine: (machineId: number) =>
       call<{ archived_task_ids: number[] }>('machine.forget', { machine_id: machineId }),

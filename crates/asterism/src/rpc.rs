@@ -317,7 +317,11 @@ async fn dispatch(daemon: &Arc<Daemon>, conn: &Conn, request: Request) -> Result
         }
         method::MACHINE_PROVISION => {
             let p: MachineProvisionParams = params(raw)?;
-            to_value(daemon.provision_detached(p.provider, p.vm).await?)
+            to_value(
+                daemon
+                    .provision_detached(p.provider, p.vm, p.activity_token)
+                    .await?,
+            )
         }
         method::MACHINE_DISCARD => {
             daemon
