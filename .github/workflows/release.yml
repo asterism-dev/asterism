@@ -212,8 +212,136 @@ jobs:
           VERSION: ${{ needs.bump.outputs.version }}
         run: gh release upload "v$VERSION" server/* scripts/install.sh --clobber
 
+  mobile-android:
+    needs: bump
+    if: needs.bump.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump.outputs.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - name: Install the NDK
+        run: |
+          sdkmanager "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: mobile-android
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/mobile/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm ci
+        working-directory: apps/mobile
+      - name: Write the signing config
+        if: env.KEYSTORE_B64 != ''
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          android=apps/mobile/src-tauri/gen/android
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          {
+            echo "storeFile=$RUNNER_TEMP/release.keystore"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > "$android/keystore.properties"
+      - name: Build the signed release
+        if: env.KEYSTORE_B64 != ''
+        working-directory: apps/mobile
+        run: npx tauri android build --apk --aab --target aarch64
+      - name: Build the unsigned debug APK
+        if: env.KEYSTORE_B64 == ''
+        working-directory: apps/mobile
+        run: npx tauri android build --apk --debug --target aarch64
+      - name: Collect the artifacts
+        run: |
+          out=apps/mobile/src-tauri/gen/android/app/build/outputs
+          mkdir -p dist-android
+          cp "$(find "$out/apk" -name '*.apk' | head -n 1)" dist-android/asterism-android.apk
+          if [ -n "$KEYSTORE_B64" ]; then cp "$(find "$out/bundle" -name '*.aab' | head -n 1)" dist-android/asterism-android.aab; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android
+          path: dist-android/
+          if-no-files-found: error
+      - name: Upload to the draft release
+        if: needs.bump.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.bump.outputs.version }}
+        run: gh release upload "v$VERSION" dist-android/* --clobber
+
+  mobile-ios:
+    needs: bump
+    if: needs.bump.outputs.released == 'true'
+    runs-on: macos-latest
+    env:
+      APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: mobile-ios
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/mobile/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm ci
+        working-directory: apps/mobile
+      # gen/apple is not committed; init regenerates it and picks up Info.ios.plist.
+      - name: Generate the Xcode project
+        working-directory: apps/mobile
+        run: npx tauri ios init
+      - name: Build for the simulator
+        if: env.APPLE_API_KEY_BASE64 == ''
+        working-directory: apps/mobile
+        run: npx tauri ios build --debug --target aarch64-sim
+      - name: Build and upload to TestFlight
+        if: env.APPLE_API_KEY_BASE64 != ''
+        working-directory: apps/mobile
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          key="$HOME/.appstoreconnect/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+          echo "$APPLE_API_KEY_BASE64" | base64 -d > "$key"
+          export APPLE_API_KEY_PATH="$key"
+          npx tauri ios build --export-method app-store-connect
+          ipa=$(find src-tauri/gen/apple/build -name '*.ipa' | head -n 1)
+          xcrun altool --upload-app --type ios --file "$ipa" --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+
   publish:
-    needs: [bump, build, server-publish]
+    needs: [bump, build, server-publish, mobile-android, mobile-ios]
     if: needs.bump.outputs.released == 'true' && needs.bump.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     env:
