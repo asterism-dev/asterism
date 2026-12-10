@@ -7,7 +7,10 @@ DEV_PORT ?= 1420
 DEV_NAME ?=
 APP := target/release/bundle/macos/asterism.app
 
-.PHONY: dev dev-stop build open test lint docs machine-bins
+ANDROID_HOME ?= $(HOME)/Android
+NDK_HOME ?= $(ANDROID_HOME)/ndk/27.2.12479018
+
+.PHONY: dev dev-stop build open test lint docs machine-bins android-debug
 
 dev:
 	@# tauri dev compiles the app while beforeDevCommand still builds the sidecars, so build them first.
@@ -22,6 +25,9 @@ dev-stop:
 build:
 	cd $(DESKTOP) && npx tauri build
 
+android-debug:
+	cd apps/mobile && ANDROID_HOME=$(ANDROID_HOME) NDK_HOME=$(NDK_HOME) npx tauri android build --apk --debug --target aarch64
+
 machine-bins:
 	./scripts/build-machine-bins.sh
 
@@ -33,7 +39,7 @@ test:
 	cd $(DESKTOP) && npm test
 
 lint:
-	cd $(DESKTOP) && npm run sidecars && npm run build:mobile && npm run typecheck && npm run lint && npm run format:check
+	cd $(DESKTOP) && npm run sidecars && npm run build:mobile && npm run build:native && npm run typecheck && npm run lint && npm run format:check
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --features test-fixtures -- -D warnings
 

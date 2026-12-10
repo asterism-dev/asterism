@@ -7,3 +7,6 @@
 /apps/desktop/src-tauri/machine
 /apps/desktop/src-tauri/gen
 /site
+/apps/mobile/node_modules
+/apps/mobile/src-tauri/gen/schemas
+/apps/mobile/src-tauri/gen/android/**/.kotlin

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "asterism",
+  "identifier": "dev.asterism.mobile",
+  "build": {
+    "beforeDevCommand": "cd ../desktop && npx vite -c vite.native.config.ts --port 1422 --strictPort --host",
+    "devUrl": "http://localhost:1422",
+    "beforeBuildCommand": "npm --prefix ../desktop run build:native",
+    "frontendDist": "../../desktop/dist-native"
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "asterism" }],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost ws: wss:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"]
+  }
+}
