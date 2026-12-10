@@ -410,7 +410,8 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
     let client = connect().await?;
     match cli.command {
         Cmd::Project(ProjectCmd::Add { path }) => {
-            let path = path.map_or_else(std::env::current_dir, Ok)?;
+            // The daemon resolves relative paths against its own cwd, not ours.
+            let path = std::path::absolute(path.unwrap_or_else(|| ".".into()))?;
             let project: Project = client
                 .call(
                     method::PROJECT_ADD,

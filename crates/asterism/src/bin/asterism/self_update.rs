@@ -410,6 +410,11 @@ async fn rollback(
     let restored = restored.await;
     // Nothing runs from it any more, and a retry must stage it afresh.
     let _ = std::fs::remove_dir_all(bin.join(new_key));
+    // The rollback error carries its own kind; repeating the inner one reads "InvalidParams: InvalidParams: …".
+    let error = match error {
+        ClientError::Rpc(e) => e.message,
+        e => e.to_string(),
+    };
     match restored {
         Ok(()) => invalid(format!("{error}; rolled back to {running_key}")),
         Err(e) => invalid(format!(
