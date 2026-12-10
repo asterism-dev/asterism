@@ -9,7 +9,7 @@
     "frontendDist": "../../desktop/dist-native"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "asterism" }],
+    "windows": [{ "label": "main", "title": "asterism", "url": "native.html" }],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost ws: wss:"
     }
