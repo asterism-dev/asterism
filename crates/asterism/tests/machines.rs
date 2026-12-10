@@ -250,8 +250,7 @@ async fn install_uploads_binaries_once_into_a_home_with_spaces() {
         &ssh,
         ".asterism",
         "hub",
-        &platform,
-        &fake.bins_dir(),
+        &fake.bins_dir().join(platform.to_string()),
         None,
         DEADLINE,
     )
@@ -271,8 +270,7 @@ async fn install_uploads_binaries_once_into_a_home_with_spaces() {
         &ssh,
         ".asterism",
         "hub",
-        &platform,
-        &fake.bins_dir(),
+        &fake.bins_dir().join(platform.to_string()),
         None,
         DEADLINE,
     )
@@ -297,8 +295,7 @@ async fn changed_cli_is_uploaded_again() {
         &ssh,
         ".asterism",
         "hub",
-        &platform,
-        &fake.bins_dir(),
+        &fake.bins_dir().join(platform.to_string()),
         None,
         DEADLINE,
     )
@@ -313,8 +310,7 @@ async fn changed_cli_is_uploaded_again() {
         &ssh,
         ".asterism",
         "hub",
-        &platform,
-        &fake.bins_dir(),
+        &fake.bins_dir().join(platform.to_string()),
         None,
         DEADLINE,
     )
@@ -330,18 +326,9 @@ async fn install_fails_without_binaries_for_the_platform() {
     let fake = FakeSsh::new();
     let empty = tempfile::tempdir().unwrap();
     let ssh = fake.ssh("vm");
-    let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let err = install::ensure_installed(
-        &ssh,
-        ".asterism",
-        "hub",
-        &platform,
-        empty.path(),
-        None,
-        DEADLINE,
-    )
-    .await
-    .unwrap_err();
+    let err = install::ensure_installed(&ssh, ".asterism", "hub", empty.path(), None, DEADLINE)
+        .await
+        .unwrap_err();
     assert!(matches!(err, InstallError::MissingBinaries(_)));
 }
 
@@ -365,8 +352,7 @@ async fn interrupted_install_is_uploaded_again() {
         &ssh,
         ".asterism",
         "hub",
-        &platform,
-        &fake.bins_dir(),
+        &fake.bins_dir().join(platform.to_string()),
         None,
         DEADLINE,
     )
@@ -379,8 +365,7 @@ async fn interrupted_install_is_uploaded_again() {
         &ssh,
         ".asterism",
         "hub",
-        &platform,
-        &fake.bins_dir(),
+        &fake.bins_dir().join(platform.to_string()),
         None,
         DEADLINE,
     )
@@ -487,8 +472,7 @@ async fn installed_key_without_web_gets_only_the_web_assets() {
         &ssh,
         ".asterism",
         "hub",
-        &platform,
-        &fake.bins_dir(),
+        &fake.bins_dir().join(platform.to_string()),
         None,
         DEADLINE,
     )
@@ -904,8 +888,7 @@ async fn fresh_host_is_marked_by_its_first_install() {
         &ssh,
         ".asterism",
         "hub",
-        &platform,
-        &fake.bins_dir(),
+        &fake.bins_dir().join(platform.to_string()),
         None,
         DEADLINE,
     )
@@ -1759,8 +1742,7 @@ async fn old_machine_role_daemon_with_sessions_is_not_restarted() {
         &ssh,
         ".asterism",
         "hub",
-        &platform,
-        &fake.bins_dir(),
+        &fake.bins_dir().join(platform.to_string()),
         None,
         DEADLINE,
     )

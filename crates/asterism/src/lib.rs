@@ -20,6 +20,7 @@ pub mod node_settings;
 pub mod paths;
 pub mod pr_status;
 pub mod proc_stats;
+pub mod release;
 pub mod remote;
 pub mod repo_source;
 pub mod review;

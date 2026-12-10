@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -9,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::layout::{self, MANAGED_MARKER};
 use crate::lock;
+use crate::release;
 use crate::store::NEW_MACHINE_HOME;
 
 const SSH_OPTIONS: &[&str] = &[
@@ -107,17 +109,106 @@ pub async fn forget_host_key(ssh_bin: &Path, keygen_bin: &Path, destination: &st
         .await;
 }
 
-/// Inside `asterism.app` the per-platform machine binaries sit in `Contents/Resources/machine`.
-pub fn default_bins_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("ASTERISM_MACHINE_BINS") {
-        return Some(dir.into());
-    }
-    bins_dir_for(&std::env::current_exe().ok()?)
+pub fn default_bins_override() -> Option<PathBuf> {
+    std::env::var_os("ASTERISM_MACHINE_BINS").map(PathBuf::from)
 }
 
-fn bins_dir_for(exe: &Path) -> Option<PathBuf> {
-    let dir = exe.parent()?.parent()?.join("Resources").join("machine");
-    dir.is_dir().then_some(dir)
+/// Finds the binaries to install on a machine of a given platform.
+#[derive(Debug, Clone)]
+pub struct MachineBins {
+    /// `<dir>/<platform>/`, used for the platforms it has.
+    pub override_dir: Option<PathBuf>,
+    /// The running daemon's directory, used for machines of its own platform.
+    pub own_dir: Option<PathBuf>,
+    /// `<home>/cache/machine/v<version>`, filled from the release.
+    pub cache: PathBuf,
+    pub version: String,
+    /// Release page to download from; `None` outside release builds.
+    pub download_base: Option<String>,
+}
+
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
+impl MachineBins {
+    pub fn new(override_dir: Option<PathBuf>, home: &Path) -> Self {
+        let version = env!("CARGO_PKG_VERSION");
+        Self {
+            override_dir,
+            own_dir: std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_path_buf)),
+            cache: home.join("cache/machine").join(format!("v{version}")),
+            version: version.into(),
+            download_base: release::is_release_build().then(release::release_base),
+        }
+    }
+
+    /// Returns a directory holding `asterismd` and `asterism` (and maybe `web/`); blocks while downloading.
+    pub fn resolve(&self, platform: Platform) -> Result<PathBuf, InstallError> {
+        let has_binaries = |dir: &Path| BINARIES.iter().all(|name| dir.join(name).is_file());
+        let mut tried = Vec::new();
+        if let Some(dir) = &self.override_dir {
+            let dir = dir.join(platform.to_string());
+            if dir.is_dir() {
+                return Ok(dir);
+            }
+            tried.push(dir.display().to_string());
+        }
+        if let Some(dir) = self
+            .own_dir
+            .as_ref()
+            .filter(|_| Platform::host() == Some(platform))
+        {
+            if has_binaries(dir) {
+                return Ok(dir.clone());
+            }
+            tried.push(dir.display().to_string());
+        }
+        let cached = self.cache.join(platform.to_string());
+        if cached.join("ok").is_file() {
+            return Ok(cached);
+        }
+        tried.push(cached.display().to_string());
+        let Some(base) = &self.download_base else {
+            return Err(InstallError::MissingBinaries(format!(
+                "no {platform} binaries in {} (a source build needs `make machine-bins`)",
+                tried.join(", ")
+            )));
+        };
+        self.download(base, platform).map_err(|e| {
+            InstallError::MissingBinaries(format!(
+                "no {platform} binaries in {}, and downloading release {} failed: {e}",
+                tried.join(", "),
+                self.version
+            ))
+        })
+    }
+
+    /// Unpacks under a unique name and renames into place, so concurrent downloads never leave a half-filled cache.
+    pub fn download(&self, base: &str, platform: Platform) -> std::io::Result<PathBuf> {
+        let dest = self.cache.join(platform.to_string());
+        let staging = self.cache.join(format!(
+            ".{platform}-{}-{}",
+            std::process::id(),
+            STAGING_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let staged = (|| {
+            let tarball =
+                release::download_verified(base, &self.version, &platform.to_string(), &staging)?;
+            let unpacked = staging.join("unpacked");
+            release::unpack(&tarball, &unpacked)?;
+            std::fs::write(unpacked.join("ok"), "")?;
+            if dest.exists() && !dest.join("ok").exists() {
+                std::fs::remove_dir_all(&dest)?;
+            }
+            match std::fs::rename(&unpacked, &dest) {
+                Err(_) if dest.join("ok").is_file() => Ok(()),
+                renamed => renamed,
+            }
+        })();
+        let _ = std::fs::remove_dir_all(&staging);
+        staged.map(|()| dest)
+    }
 }
 
 pub struct Ssh {
@@ -168,6 +259,19 @@ pub enum Platform {
     DarwinX86_64,
 }
 
+impl Platform {
+    /// The platform this binary was built for.
+    pub fn host() -> Option<Platform> {
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => Some(Platform::LinuxX86_64),
+            ("linux", "aarch64") => Some(Platform::LinuxAarch64),
+            ("macos", "aarch64") => Some(Platform::DarwinAarch64),
+            ("macos", "x86_64") => Some(Platform::DarwinX86_64),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for Platform {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -200,10 +304,9 @@ impl fmt::Display for InstallError {
         match self {
             InstallError::Ssh { line, .. } => write!(f, "ssh failed: {line}"),
             InstallError::Unsupported(uname) => write!(f, "unsupported platform: {uname}"),
-            InstallError::MissingBinaries(path) => write!(
-                f,
-                "missing machine binaries: {path} (a source build needs `make machine-bins`)"
-            ),
+            InstallError::MissingBinaries(detail) => {
+                write!(f, "missing machine binaries: {detail}")
+            }
             InstallError::Checksum => f.write_str("uploaded binaries failed the checksum"),
             InstallError::Foreign(home) => {
                 write!(f, "another Asterism server already runs in ~/{home}")
@@ -250,14 +353,12 @@ pub async fn ensure_installed(
     ssh: &Ssh,
     home: &str,
     manager: &str,
-    platform: &Platform,
-    bins_dir: &Path,
+    local: &Path,
     web_dir: Option<&Path>,
     deadline: Duration,
 ) -> Result<RemoteInstall, InstallError> {
-    let local = bins_dir.join(platform.to_string());
     let hashes = {
-        let local = local.clone();
+        let local = local.to_path_buf();
         tokio::task::spawn_blocking(move || local_hashes(&local))
             .await
             .map_err(|e| InstallError::MissingBinaries(e.to_string()))??
@@ -520,17 +621,157 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{bins_dir_for, quote};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::path::{Path, PathBuf};
+
+    use super::{quote, sha256_file, InstallError, MachineBins, Platform};
+
+    fn host() -> Platform {
+        Platform::host().unwrap()
+    }
+
+    fn other_platform() -> Platform {
+        match host() {
+            Platform::LinuxX86_64 => Platform::LinuxAarch64,
+            _ => Platform::LinuxX86_64,
+        }
+    }
+
+    fn bins(root: &Path) -> MachineBins {
+        MachineBins {
+            override_dir: Some(root.join("override")),
+            own_dir: Some(root.join("own")),
+            cache: root.join("cache/v1.2.3"),
+            version: "1.2.3".into(),
+            download_base: None,
+        }
+    }
+
+    fn fill(dir: &Path, names: &[&str]) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        for name in names {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        dir.to_path_buf()
+    }
 
     #[test]
-    fn default_bins_dir_finds_bundle_layout() {
+    fn resolve_prefers_override_then_own_then_cache() {
         let tmp = tempfile::tempdir().unwrap();
-        let contents = tmp.path().join("asterism.app/Contents");
-        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
-        std::fs::create_dir_all(contents.join("Resources/machine/linux-x86_64")).unwrap();
-        let exe = contents.join("MacOS/asterismd");
-        assert_eq!(bins_dir_for(&exe), Some(contents.join("Resources/machine")));
-        assert_eq!(bins_dir_for(&tmp.path().join("bin/asterismd")), None);
+        let bins = bins(tmp.path());
+        let own = fill(&tmp.path().join("own"), &["asterismd", "asterism"]);
+        let other = fill(
+            &tmp.path()
+                .join("override")
+                .join(other_platform().to_string()),
+            &[],
+        );
+        assert_eq!(bins.resolve(other_platform()).unwrap(), other);
+        assert_eq!(bins.resolve(host()).unwrap(), own);
+
+        let overridden = fill(&tmp.path().join("override").join(host().to_string()), &[]);
+        assert_eq!(bins.resolve(host()).unwrap(), overridden);
+
+        std::fs::remove_dir_all(&overridden).unwrap();
+        std::fs::remove_file(own.join("asterism")).unwrap();
+        let cached = fill(&bins.cache.join(host().to_string()), &["ok"]);
+        assert_eq!(bins.resolve(host()).unwrap(), cached);
+    }
+
+    #[test]
+    fn resolve_without_binaries_points_at_make_machine_bins() {
+        let tmp = tempfile::tempdir().unwrap();
+        fill(&tmp.path().join("own"), &["asterismd"]);
+        let err = bins(tmp.path()).resolve(host()).unwrap_err();
+        assert!(matches!(err, InstallError::MissingBinaries(_)));
+        assert!(err.to_string().contains("make machine-bins"), "{err}");
+    }
+
+    /// Serves `files` by URL path until the test ends; anything else is a 404.
+    fn serve(files: Vec<(String, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/releases", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap_or_default();
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let (status, body) = files
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .map_or(("404 Not Found", &[][..]), |(_, b)| ("200 OK", &b[..]));
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        base
+    }
+
+    fn release(platform: Platform, sums_for: impl FnOnce(&str) -> String) -> String {
+        let src = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(src.path().join("web")).unwrap();
+        fill(src.path(), &["asterismd", "asterism", "web/mobile.html"]);
+        let name = format!("asterism-server-{platform}.tar.gz");
+        let tarball = src.path().join(&name);
+        let status = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&tarball)
+            .arg("-C")
+            .arg(src.path())
+            .args(["asterismd", "asterism", "web"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let sums = format!("{}  {name}\n", sums_for(&sha256_file(&tarball).unwrap()));
+        serve(vec![
+            (
+                format!("/releases/download/v1.2.3/{name}"),
+                std::fs::read(&tarball).unwrap(),
+            ),
+            (
+                "/releases/download/v1.2.3/SHA256SUMS".into(),
+                sums.into_bytes(),
+            ),
+        ])
+    }
+
+    #[test]
+    fn resolve_downloads_the_release_into_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let platform = other_platform();
+        let mut bins = bins(tmp.path());
+        bins.download_base = Some(release(platform, str::to_string));
+        let dir = bins.resolve(platform).unwrap();
+        assert_eq!(dir, bins.cache.join(platform.to_string()));
+        assert!(dir.join("ok").is_file() && dir.join("asterismd").is_file());
+        assert!(dir.join("web/mobile.html").is_file());
+        assert_eq!(std::fs::read_dir(&bins.cache).unwrap().count(), 1);
+
+        bins.download_base = None;
+        assert_eq!(bins.resolve(platform).unwrap(), dir);
+    }
+
+    #[test]
+    fn checksum_mismatch_leaves_no_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let platform = other_platform();
+        let mut bins = bins(tmp.path());
+        bins.download_base = Some(release(platform, |_| "00".repeat(32)));
+        let err = bins.resolve(platform).unwrap_err();
+        assert!(err.to_string().contains("checksum mismatch"), "{err}");
+        assert!(!bins.cache.join(platform.to_string()).exists());
+        assert_eq!(std::fs::read_dir(&bins.cache).unwrap().count(), 0);
     }
 
     #[test]

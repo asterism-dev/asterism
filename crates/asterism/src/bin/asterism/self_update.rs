@@ -1,19 +1,19 @@
 use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use asterism_core::layout::{self, SERVICE_LABEL};
-use asterism_core::machines::install::sha256_file;
+use asterism_core::machines::install::{sha256_file, Platform};
 use asterism_core::machines::{running, split_preview};
 use asterism_core::paths::Paths;
+use asterism_core::release::{self, download_verified, unpack};
 use asterism_proto::client::{Client, ClientError};
 use asterism_proto::types::{method, *};
 
 use super::server::{daemon_key, installed_key, point_current, refuse_managed};
 use super::{hello_params, invalid, socket_path, spawn_daemon};
 
-const DEFAULT_RELEASE_URL: &str = "https://github.com/asterism-dev/asterism/releases";
 const RESTART_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 
@@ -23,7 +23,9 @@ pub async fn run(yes: bool, version: Option<String>) -> Result<(), ClientError> 
         invalid("this server isn't a standalone install; use the desktop app's updater".into())
     })?;
     refuse_managed(&paths.home)?;
-    let platform = platform().ok_or_else(|| invalid("no release for this platform".into()))?;
+    let platform = Platform::host()
+        .ok_or_else(|| invalid("no release for this platform".into()))?
+        .to_string();
     let bin = paths.home.join("bin");
 
     let socket = socket_path();
@@ -47,10 +49,7 @@ pub async fn run(yes: bool, version: Option<String>) -> Result<(), ClientError> 
         .and_then(|key| key.to_str().map(str::to_string))
         .unwrap_or(cli_key);
 
-    let base = std::env::var("ASTERISM_RELEASE_URL")
-        .unwrap_or_else(|_| DEFAULT_RELEASE_URL.into())
-        .trim_end_matches('/')
-        .to_string();
+    let base = release::release_base();
     let version = match version {
         Some(v) => v.trim_start_matches('v').to_string(),
         None => {
@@ -68,7 +67,8 @@ pub async fn run(yes: bool, version: Option<String>) -> Result<(), ClientError> 
     let key = if version == running_version() {
         current.clone()
     } else {
-        let tarball = download_verified(&base, &version, platform, &paths.home.join("tmp"))?;
+        let tarball = download_verified(&base, &version, &platform, &paths.home.join("tmp"))
+            .map_err(|e| invalid(e.to_string()))?;
         let staged = stage(&bin, &tarball);
         let _ = std::fs::remove_file(&tarball);
         staged?
@@ -119,16 +119,6 @@ fn older(version: &str, than: &str) -> bool {
     parts(version) < parts(than)
 }
 
-fn platform() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => Some("linux-x86_64"),
-        ("linux", "aarch64") => Some("linux-aarch64"),
-        ("macos", "aarch64") => Some("darwin-aarch64"),
-        ("macos", "x86_64") => Some("darwin-x86_64"),
-        _ => None,
-    }
-}
-
 /// Debug builds let tests pretend to run another version.
 fn running_version() -> String {
     #[cfg(debug_assertions)]
@@ -138,17 +128,11 @@ fn running_version() -> String {
     env!("CARGO_PKG_VERSION").into()
 }
 
-fn agent() -> ureq::AgentBuilder {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(60))
-}
-
 /// GitHub answers `<base>/latest` with a redirect to `<base>/tag/vX.Y.Z`.
 fn latest_version(base: &str) -> Result<String, ClientError> {
     let url = format!("{base}/latest");
     let fetch_error = |e: &dyn std::fmt::Display| invalid(format!("fetching {url} failed: {e}"));
-    let response = agent()
+    let response = release::agent()
         .redirects(0)
         .build()
         .get(&url)
@@ -166,80 +150,15 @@ fn latest_version(base: &str) -> Result<String, ClientError> {
         .ok_or_else(|| fetch_error(&"no release tag in the redirect"))
 }
 
-fn download(url: &str, to: &Path) -> Result<(), ClientError> {
-    let response = agent()
-        .build()
-        .get(url)
-        .call()
-        .map_err(|e| invalid(format!("downloading {url} failed: {e}")))?;
-    let mut file = std::fs::File::create(to)?;
-    std::io::copy(&mut response.into_reader(), &mut file)?;
-    file.flush()?;
-    Ok(())
-}
-
-/// Returns the downloaded tarball, deleting it again unless its checksum matches `SHA256SUMS`.
-fn download_verified(
-    base: &str,
-    version: &str,
-    platform: &str,
-    tmp: &Path,
-) -> Result<PathBuf, ClientError> {
-    std::fs::create_dir_all(tmp)?;
-    let release = format!("{base}/download/v{version}");
-    let name = format!("asterism-server-{platform}.tar.gz");
-    let sums_path = tmp.join("SHA256SUMS");
-    download(&format!("{release}/SHA256SUMS"), &sums_path)?;
-    let sums = std::fs::read_to_string(&sums_path);
-    let _ = std::fs::remove_file(&sums_path);
-    let expected = expected_sha256(&sums?, &name)
-        .ok_or_else(|| invalid(format!("SHA256SUMS has no entry for {name}")))?;
-    let tarball = tmp.join(&name);
-    let verified = download(&format!("{release}/{name}"), &tarball).and_then(|()| {
-        if sha256_file(&tarball)? == expected {
-            Ok(())
-        } else {
-            Err(invalid("checksum mismatch".into()))
-        }
-    });
-    if let Err(e) = verified {
-        let _ = std::fs::remove_file(&tarball);
-        return Err(e);
-    }
-    Ok(tarball)
-}
-
-/// Looks `file` up in `sha256sum` output (`<hex>  <file>`, or `<hex> *<file>` in binary mode).
-fn expected_sha256(sums: &str, file: &str) -> Option<String> {
-    sums.lines().find_map(|line| {
-        let (hex, name) = line.split_once(char::is_whitespace)?;
-        (name.trim_start().trim_start_matches('*') == file).then(|| hex.to_ascii_lowercase())
-    })
-}
-
 /// Unpacks the tarball to `bin/<key>` unless that install is already complete; returns the key.
 fn stage(bin: &Path, tarball: &Path) -> Result<String, ClientError> {
     let staging = bin.join(".staging");
     let _ = std::fs::remove_dir_all(&staging);
-    let staged = unpack(&staging, tarball).and_then(|()| install_staged(bin, &staging));
+    let staged = unpack(tarball, &staging)
+        .map_err(|e| invalid(e.to_string()))
+        .and_then(|()| install_staged(bin, &staging));
     let _ = std::fs::remove_dir_all(&staging);
     staged
-}
-
-fn unpack(staging: &Path, tarball: &Path) -> Result<(), ClientError> {
-    std::fs::create_dir_all(staging)?;
-    let status = Command::new("tar")
-        .arg("-xzf")
-        .arg(tarball)
-        .arg("-C")
-        .arg(staging)
-        .status()?;
-    if !status.success() {
-        return Err(invalid(format!(
-            "unpacking the release failed: tar {status}"
-        )));
-    }
-    Ok(())
 }
 
 fn install_staged(bin: &Path, staging: &Path) -> Result<String, ClientError> {
@@ -511,7 +430,7 @@ fn remove_other_installs(bin: &Path, key: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{expected_sha256, older};
+    use super::older;
 
     #[test]
     fn older_compares_release_numbers() {
@@ -519,13 +438,5 @@ mod tests {
         assert!(older("1.2.9", "1.10.0"));
         assert!(!older("1.0.0", "1.0.0"));
         assert!(!older("1.0.1-rc.1", "1.0.0"));
-    }
-
-    #[test]
-    fn expected_sha256_reads_sha256sum_lines() {
-        let sums = "AA  a.tar.gz\nbb *b.tar.gz\n";
-        assert_eq!(expected_sha256(sums, "a.tar.gz").as_deref(), Some("aa"));
-        assert_eq!(expected_sha256(sums, "b.tar.gz").as_deref(), Some("bb"));
-        assert_eq!(expected_sha256(sums, "c.tar.gz"), None);
     }
 }

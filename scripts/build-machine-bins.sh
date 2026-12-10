@@ -1,6 +1,5 @@
 #!/bin/sh
 # Builds target/machine/<platform>/{asterismd,asterism} for the platforms the daemon installs on machines.
-# --host-only skips the Linux builds in Docker and only copies this Mac's debug build (used by make dev).
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -9,7 +8,6 @@ BINS="asterismd asterism"
 
 # ponytail: amd64 builds run emulated on Apple silicon and are slow; switch to cargo-zigbuild if this gets in the way.
 linux_pairs="amd64:x86_64 arm64:aarch64"
-[ "${1:-}" = --host-only ] && linux_pairs=
 for pair in $linux_pairs; do
 	docker_arch=${pair%%:*}
 	arch=${pair#*:}

@@ -77,6 +77,7 @@ pub struct DaemonOptions {
     pub tailscale_bin: Option<PathBuf>,
     pub ssh_bin: PathBuf,
     pub keygen_bin: PathBuf,
+    /// `<dir>/<platform>/` takes precedence over the daemon's own binaries and the release download.
     pub machine_bins_dir: Option<PathBuf>,
     pub machine_health_interval: Duration,
     pub machine_health_timeout: Duration,
@@ -107,7 +108,7 @@ impl Default for DaemonOptions {
             tailscale_bin: Some(crate::remote::tailscale::default_bin()),
             ssh_bin: crate::machines::install::default_ssh_bin(),
             keygen_bin: crate::machines::install::default_keygen_bin(),
-            machine_bins_dir: crate::machines::install::default_bins_dir(),
+            machine_bins_dir: crate::machines::install::default_bins_override(),
             machine_health_interval: Duration::from_secs(15),
             machine_health_timeout: Duration::from_secs(5),
             machine_backoff_max: Duration::from_secs(30),
@@ -236,12 +237,16 @@ impl Daemon {
             .integrations
             .take()
             .unwrap_or_else(|| Integrations::builtin(default_cli(), &paths));
+        let machine_bins = crate::machines::install::MachineBins::new(
+            options.machine_bins_dir.clone(),
+            &paths.home,
+        );
         Ok(Arc::new_cyclic(move |daemon| {
             let machines = crate::machines::Machines::new(
                 daemon.clone(),
                 crate::machines::conn::Settings {
                     ssh_bin: options.ssh_bin.clone(),
-                    bins_dir: options.machine_bins_dir.clone(),
+                    bins: machine_bins,
                     web_dir: options.mobile_dir.clone(),
                     host_name: host_name(options.node_name.as_deref()),
                     health_interval: options.machine_health_interval,

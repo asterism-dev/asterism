@@ -41,7 +41,7 @@ const INCOMPATIBLE: &str = "incompatible version";
 
 pub(crate) struct Settings {
     pub ssh_bin: PathBuf,
-    pub bins_dir: Option<PathBuf>,
+    pub bins: install::MachineBins,
     pub web_dir: Option<PathBuf>,
     pub host_name: String,
     pub health_interval: Duration,
@@ -575,23 +575,28 @@ async fn ensure_installed(
     home: &str,
     platform: &install::Platform,
 ) -> Result<install::RemoteInstall, Failure> {
-    let Some(bins_dir) = &settings.bins_dir else {
-        return Err(Failure::Blocked(
-            "machine binaries are not bundled with this build".into(),
-        ));
-    };
     let guard = lock(&settings.installs)
         .entry(destination.to_string())
         .or_default()
         .clone();
     let _installing = guard.lock().await;
-    let web_dir = settings.web_dir.as_deref().filter(|dir| dir.is_dir());
+    let bins = settings.bins.clone();
+    let platform = *platform;
+    let local = tokio::task::spawn_blocking(move || bins.resolve(platform))
+        .await
+        .map_err(|e| Failure::Blocked(e.to_string()))?
+        .map_err(install_failure)?;
+    // A downloaded release brings its own web assets for a daemon that has none.
+    let release_web = local.join("web");
+    let web_dir = [settings.web_dir.as_deref(), Some(release_web.as_path())]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.is_dir());
     install::ensure_installed(
         ssh,
         home,
         &settings.host_name,
-        platform,
-        bins_dir,
+        &local,
         web_dir,
         settings.open_deadline,
     )
