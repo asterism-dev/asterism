@@ -64,36 +64,8 @@ impl Paths {
         self.agent_dir(agent).join("hooks.json")
     }
 
-    pub fn plugins_dir(&self) -> PathBuf {
-        self.home.join("plugins")
-    }
-
-    pub fn plugin_links(&self) -> PathBuf {
-        self.plugins_dir().join("links.toml")
-    }
-
-    pub fn plugin_data(&self, plugin: &str) -> PathBuf {
-        self.plugins_dir().join("data").join(plugin)
-    }
-
-    pub fn plugin_stores_file(&self) -> PathBuf {
-        self.plugins_dir().join("stores.toml")
-    }
-
-    pub fn plugin_stores_dir(&self) -> PathBuf {
-        self.plugins_dir().join("stores")
-    }
-
-    pub fn plugin_cache(&self) -> PathBuf {
-        self.plugins_dir().join("cache").join("git")
-    }
-
-    pub fn plugins_installed(&self) -> PathBuf {
-        self.plugins_dir().join("installed")
-    }
-
-    pub fn plugin_installed_file(&self) -> PathBuf {
-        self.plugins_dir().join("installed.toml")
+    pub fn integration_data(&self, name: &str) -> PathBuf {
+        self.home.join("integrations").join(name)
     }
 
     pub fn secrets(&self) -> PathBuf {

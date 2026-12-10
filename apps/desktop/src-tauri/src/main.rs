@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use asterism_node::{CallError, LocalNode, LocalNodeConfig, NodeSink, NodeStatus, PathEnv};
 use asterism_proto::paths::Paths;
-use asterism_proto::types::{method, Event, PluginUiFile, SessionAttachResult};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use asterism_proto::types::{Event, SessionAttachResult};
 use serde_json::Value;
 use tauri::ipc::Channel;
 #[cfg(target_os = "macos")]
@@ -13,10 +12,6 @@ use tauri::Wry;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 const QUIT_MENU_ID: &str = "quit";
-
-const PANEL_CSP: &str = "default-src 'self' asterism-plugin: http://asterism-plugin.localhost; \
-    style-src 'self' 'unsafe-inline' asterism-plugin: http://asterism-plugin.localhost; \
-    img-src 'self' data: asterism-plugin: http://asterism-plugin.localhost; connect-src 'none'";
 
 struct TauriSink(AppHandle);
 
@@ -142,6 +137,63 @@ fn open_in(app: String, path: String) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn keychain_entry(id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new("dev.asterism.desktop", id).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+const KEYCHAIN_UNAVAILABLE: &str = "keychain unavailable";
+
+// Async so a keychain access prompt blocks a worker thread, not the main thread.
+#[tauri::command]
+async fn server_token_get(id: String) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        match keychain_entry(&id)?.get_password() {
+            Ok(token) => Ok(Some(token)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = id;
+        Err(KEYCHAIN_UNAVAILABLE.into())
+    }
+}
+
+#[tauri::command]
+async fn server_token_set(id: String, token: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        keychain_entry(&id)?
+            .set_password(&token)
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (id, token);
+        Err(KEYCHAIN_UNAVAILABLE.into())
+    }
+}
+
+#[tauri::command]
+async fn server_token_delete(id: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        match keychain_entry(&id)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = id;
+        Err(KEYCHAIN_UNAVAILABLE.into())
+    }
+}
+
 #[tauri::command]
 fn app_pid() -> u32 {
     std::process::id()
@@ -176,45 +228,6 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     menu.remove_at(0)?;
     menu.prepend(&app_submenu)?;
     Ok(menu)
-}
-
-// ponytail: percent-encoded paths are not decoded; plugin names are slugs
-fn split_ui_path(path: &str) -> Option<(&str, &str)> {
-    let (plugin, file) = path.trim_start_matches('/').split_once('/')?;
-    (!plugin.is_empty() && !file.is_empty()).then_some((plugin, file))
-}
-
-async fn serve_ui_file(node: Arc<LocalNode>, path: String) -> tauri::http::Response<Vec<u8>> {
-    let not_found = || {
-        tauri::http::Response::builder()
-            .status(404)
-            .body(Vec::new())
-            .unwrap_or_default()
-    };
-    let Some((plugin, file)) = split_ui_path(&path) else {
-        return not_found();
-    };
-    let Ok(value) = node
-        .call(
-            method::PLUGIN_UI_FILE,
-            serde_json::json!({ "plugin": plugin, "path": file }),
-        )
-        .await
-    else {
-        return not_found();
-    };
-    let Ok(ui) = serde_json::from_value::<PluginUiFile>(value) else {
-        return not_found();
-    };
-    let Ok(body) = BASE64.decode(ui.data) else {
-        return not_found();
-    };
-    tauri::http::Response::builder()
-        .header("Content-Type", ui.mime)
-        .header("Content-Security-Policy", PANEL_CSP)
-        .header("Access-Control-Allow-Origin", "*")
-        .body(body)
-        .unwrap_or_default()
 }
 
 fn main() {
@@ -253,13 +266,6 @@ fn main() {
                 let _ = app.emit("quit-requested", ());
             }
         })
-        .register_asynchronous_uri_scheme_protocol("asterism-plugin", |ctx, request, responder| {
-            let node = ctx.app_handle().state::<Arc<LocalNode>>().inner().clone();
-            let path = request.uri().path().to_string();
-            tauri::async_runtime::spawn(async move {
-                responder.respond(serve_ui_file(node, path).await);
-            });
-        })
         .invoke_handler(tauri::generate_handler![
             node_status,
             node_call,
@@ -269,27 +275,14 @@ fn main() {
             quit,
             app_pid,
             installed_apps,
-            open_in
+            open_in,
+            server_token_get,
+            server_token_set,
+            server_token_delete
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {
         eprintln!("asterism: {e}");
         std::process::exit(1);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn splits_plugin_and_path_from_the_url_path() {
-        assert_eq!(
-            split_ui_path("/agents/ui/agents.html"),
-            Some(("agents", "ui/agents.html"))
-        );
-        assert_eq!(split_ui_path("/agents"), None);
-        assert_eq!(split_ui_path("/agents/"), None);
-        assert_eq!(split_ui_path(""), None);
     }
 }

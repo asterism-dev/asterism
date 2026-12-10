@@ -70,6 +70,9 @@ jobs:
     needs: bump
     if: needs.bump.outputs.released == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Lets a managing server download the binaries of this release for its machines.
+      ASTERISM_RELEASE: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,9 +92,9 @@ jobs:
       - name: Build static Linux machine binaries
         run: |
           for arch in x86_64 aarch64; do
-            cargo zigbuild -p asterism --release --target "$arch-unknown-linux-musl" --bin asterismd --bin asterism --bin asterism-plugin-claude
+            cargo zigbuild -p asterism --release --target "$arch-unknown-linux-musl" --bin asterismd --bin asterism
             mkdir -p "machine/linux-$arch"
-            for bin in asterismd asterism asterism-plugin-claude; do cp "target/$arch-unknown-linux-musl/release/$bin" "machine/linux-$arch/"; done
+            for bin in asterismd asterism; do cp "target/$arch-unknown-linux-musl/release/$bin" "machine/linux-$arch/"; done
           done
       # Artifacts drop the executable bit; the daemon chmods each binary when it installs it on a machine.
       - uses: actions/upload-artifact@v4
@@ -101,9 +104,11 @@ jobs:
           if-no-files-found: error
 
   build:
-    needs: [bump, machine-bins]
+    needs: bump
     if: needs.bump.outputs.released == 'true'
     runs-on: macos-15
+    env:
+      ASTERISM_RELEASE: "1"
     strategy:
       # tauri-action merges each platform into latest.json; parallel uploads could drop one.
       max-parallel: 1
@@ -126,17 +131,13 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - run: npm ci
         working-directory: apps/desktop
-      - uses: actions/download-artifact@v4
-        with:
-          name: machine-bins
-          path: apps/desktop/src-tauri/machine
-      - name: Build macOS machine binaries
+      - name: Build the macOS server binaries
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          for arch in aarch64 x86_64; do
-            cargo build -p asterism --release --target "$arch-apple-darwin" --bin asterismd --bin asterism --bin asterism-plugin-claude
-            mkdir -p "apps/desktop/src-tauri/machine/darwin-$arch"
-            for bin in asterismd asterism asterism-plugin-claude; do cp "target/$arch-apple-darwin/release/$bin" "apps/desktop/src-tauri/machine/darwin-$arch/"; done
-          done
+          cargo build -p asterism --release --target "$TARGET" --bin asterismd --bin asterism
+          mkdir -p "server-bins/darwin-${TARGET%%-*}"
+          for bin in asterismd asterism; do cp "target/$TARGET/release/$bin" "server-bins/darwin-${TARGET%%-*}/"; done
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -146,9 +147,218 @@ jobs:
           projectPath: apps/desktop
           releaseId: ${{ needs.bump.outputs.release_id }}
           args: --target ${{ matrix.target }} --config src-tauri/tauri.updater.conf.json
+      # tauri's beforeBuildCommand has built dist-mobile by now.
+      - name: Package the macOS server
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          platform="darwin-${TARGET%%-*}"
+          scripts/package-server.sh "$platform" "server-bins/$platform" apps/desktop/dist-mobile server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.target }}
+          path: server/
+          if-no-files-found: error
+
+  server-linux:
+    needs: [bump, machine-bins]
+    if: needs.bump.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump.outputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci && npm run build:mobile && npm run build:web
+        working-directory: apps/desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: machine-bins
+          path: machine
+      - name: Package the Linux servers
+        run: |
+          for arch in x86_64 aarch64; do
+            scripts/package-server.sh "linux-$arch" "machine/linux-$arch" apps/desktop/dist-mobile server
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-linux
+          path: server/
+          if-no-files-found: error
+
+  server-publish:
+    needs: [bump, build, server-linux]
+    if: needs.bump.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump.outputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: server-*
+          path: server
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        working-directory: server
+        run: sha256sum asterism-server-*.tar.gz > SHA256SUMS
+      - name: Upload to the draft release
+        if: needs.bump.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.bump.outputs.version }}
+        run: gh release upload "v$VERSION" server/* scripts/install.sh --clobber
+
+  mobile-android:
+    needs: bump
+    if: needs.bump.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      # Secrets stay in step env so third-party actions never see them.
+      - name: Check for the signing key
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: echo "has_key=$([ -n "$KEYSTORE_B64" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump.outputs.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - name: Install the NDK
+        run: |
+          sdkmanager "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: mobile-android
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/mobile/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm ci
+        working-directory: apps/mobile
+      - name: Write the signing config
+        if: steps.signing.outputs.has_key == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          android=apps/mobile/src-tauri/gen/android
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          {
+            echo "storeFile=$RUNNER_TEMP/release.keystore"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > "$android/keystore.properties"
+      - name: Build the signed release
+        if: steps.signing.outputs.has_key == 'true'
+        working-directory: apps/mobile
+        run: npx tauri android build --apk --aab --target aarch64
+      - name: Build the unsigned debug APK
+        if: steps.signing.outputs.has_key != 'true'
+        working-directory: apps/mobile
+        run: npx tauri android build --apk --debug --target aarch64
+      - name: Collect the artifacts
+        env:
+          SIGNED: ${{ steps.signing.outputs.has_key }}
+        run: |
+          out=apps/mobile/src-tauri/gen/android/app/build/outputs
+          mkdir -p dist-android
+          apk="$(find "$out/apk" -name '*.apk' | head -n 1)"
+          if [ "$SIGNED" = true ]; then
+            cp "$apk" dist-android/asterism-android.apk
+            cp "$(find "$out/bundle" -name '*.aab' | head -n 1)" dist-android/asterism-android.aab
+          else
+            cp "$apk" dist-android/asterism-android-debug.apk
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android
+          path: dist-android/
+          if-no-files-found: error
+      - name: Upload to the draft release
+        if: needs.bump.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.bump.outputs.version }}
+        run: gh release upload "v$VERSION" dist-android/* --clobber
+
+  mobile-ios:
+    needs: bump
+    if: needs.bump.outputs.released == 'true'
+    runs-on: macos-latest
+    steps:
+      - name: Check for the App Store Connect key
+        id: signing
+        env:
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+        run: echo "has_key=$([ -n "$APPLE_API_KEY_BASE64" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: mobile-ios
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/mobile/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm ci
+        working-directory: apps/mobile
+      # gen/apple is not committed; init regenerates it and picks up Info.ios.plist.
+      - name: Generate the Xcode project
+        working-directory: apps/mobile
+        run: npx tauri ios init
+      - name: Build for the simulator
+        if: steps.signing.outputs.has_key != 'true'
+        working-directory: apps/mobile
+        run: npx tauri ios build --debug --target aarch64-sim
+      - name: Build and upload to TestFlight
+        if: steps.signing.outputs.has_key == 'true'
+        working-directory: apps/mobile
+        env:
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          key="$HOME/.appstoreconnect/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+          echo "$APPLE_API_KEY_BASE64" | base64 -d > "$key"
+          export APPLE_API_KEY_PATH="$key"
+          npx tauri ios build --export-method app-store-connect
+          ipa=$(find src-tauri/gen/apple/build -name '*.ipa' | head -n 1)
+          xcrun altool --upload-app --type ios --file "$ipa" --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
 
   publish:
-    needs: [bump, build]
+    needs: [bump, build, server-publish, mobile-android, mobile-ios]
     if: needs.bump.outputs.released == 'true' && needs.bump.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     env:

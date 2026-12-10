@@ -1,8 +1,8 @@
 import type { AddPanelOptions, DockviewApi, DockviewGroupPanel } from 'dockview-vue';
 import { ref, shallowRef } from 'vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
+import { parseKey } from '../serverKey';
 import { toast } from '../store';
-import type { PanelInfo } from '../types';
 import {
   LEGACY_KEYS,
   TEMPLATE_KEY,
@@ -11,7 +11,6 @@ import {
   floatKey,
   keptSizes,
   placementPosition,
-  pluginPanelId,
   sessionIdOf,
   staleKeys,
   toggleAction,
@@ -25,7 +24,11 @@ import { keys, read, remove, write } from './storage';
 
 export type { Placement };
 
-const TITLES: Record<ToolPane, string> = { diff: 'Review', activity: 'Resources' };
+const TITLES: Record<ToolPane, string> = {
+  diff: 'Review',
+  activity: 'Resources',
+  agents: 'Agents',
+};
 
 // A session's placement is chosen before the daemon returns its id, so it waits here until its panel is added.
 const placements = new Map<number, Placement>();
@@ -34,7 +37,7 @@ export const mainApi = shallowRef<DockviewApi | null>(null);
 export const layoutVersion = ref(0);
 export const layoutEpoch = ref(0);
 export const floatUnlocked = ref(false);
-let currentTask: number | null = null;
+let currentTask: string | null = null;
 
 export function placeNext(sessionId: number, placement: Placement) {
   placements.set(sessionId, placement);
@@ -75,49 +78,28 @@ export function addTool(
   else addToMain(api, base);
 }
 
-/** Adds a plugin panel into `group`, else as a tab in the session group; an open one is brought to the front. */
-export function addPluginPanel(
-  api: DockviewApi,
-  plugin: string,
-  panel: PanelInfo,
-  options: { group?: string } = {},
-) {
-  const id = pluginPanelId(plugin, panel.id);
-  const existing = api.getPanel(id);
-  if (existing) return existing.api.setActive();
-  const base = {
-    id,
-    component: 'plugin',
-    tabComponent: 'pane',
-    title: panel.title,
-    params: { plugin, panel: panel.id },
-  };
-  if (options.group)
-    api.addPanel({ ...base, position: { referenceGroup: options.group, direction: 'within' } });
-  else addToMain(api, base);
-}
-
 /** Opens a file pane for `path`, or brings an open one to the front at `line`; unreadable files only toast. */
-export async function openFile(taskId: number, path: string, line?: number) {
+export async function openFile(taskKey: string, path: string, line?: number) {
   const dock = mainApi.value;
   if (!dock) return;
+  const { server, id: taskId } = parseKey(taskKey);
   let shown: string;
   try {
     // ponytail: the pane reads the file again; hand the content over if large files feel slow to open.
-    shown = (await api.file(taskId, path)).path;
+    shown = (await apiFor(server).file(taskId, path)).path;
   } catch (e) {
     toast(errorMessage(e));
     return;
   }
   const params = { taskId, path: shown, line };
-  const existing = dock.getPanel(filePanelId(taskId, shown));
+  const existing = dock.getPanel(filePanelId(taskKey, shown));
   if (existing) {
     existing.api.setActive();
     existing.api.updateParameters(params);
     return;
   }
   const base = {
-    id: filePanelId(taskId, shown),
+    id: filePanelId(taskKey, shown),
     component: 'file',
     tabComponent: 'pane',
     title: shown.slice(shown.lastIndexOf('/') + 1),
@@ -140,10 +122,10 @@ export function dockFloating(api: DockviewApi) {
     for (const panel of [...group.panels]) panel.api.moveTo({ group: target, position: 'center' });
 }
 
-export function attachMain(api: DockviewApi, taskId: number) {
+export function attachMain(api: DockviewApi, taskKey: string) {
   mainApi.value = api;
-  currentTask = taskId;
-  floatUnlocked.value = read(floatKey(taskId)) === '1';
+  currentTask = taskKey;
+  floatUnlocked.value = read(floatKey(taskKey)) === '1';
   if (!floatUnlocked.value) dockFloating(api);
   layoutVersion.value++;
 }
@@ -155,9 +137,9 @@ export function detachMain(api: DockviewApi) {
   layoutVersion.value++;
 }
 
-export function saveLayout(api: DockviewApi, taskId: number) {
+export function saveLayout(api: DockviewApi, taskKey: string) {
   const json = JSON.stringify(api.toJSON());
-  write(workspaceKey(taskId), json);
+  write(workspaceKey(taskKey), json);
   // The last arrangement anyone touched is the starting point for tasks without their own.
   write(TEMPLATE_KEY, json);
   layoutVersion.value++;
@@ -221,6 +203,6 @@ export function setFloatUnlocked(unlocked: boolean) {
   }
 }
 
-export function pruneLayouts(taskIds: number[]) {
-  [...staleKeys(keys(), taskIds), ...LEGACY_KEYS].forEach(remove);
+export function pruneLayouts(taskKeys: string[]) {
+  [...staleKeys(keys(), taskKeys), ...LEGACY_KEYS].forEach(remove);
 }

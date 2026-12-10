@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApi, registerServer, setTransport, type Transport } from './api';
+import type { SocketLike } from './mobile/wsTransport';
+import { removeServer, servers, startServers } from './servers';
 import {
   createRequest,
+  createTaskOn,
+  provisionAndCreate,
   filterBranches,
   defaultBranch,
   finalSlug,
@@ -11,7 +16,7 @@ import {
   randomSuffix,
   type TaskForm,
 } from './taskForm';
-import type { PrHit } from './types';
+import type { Machine, PrHit, Project } from './types';
 
 const form = (over: Partial<TaskForm> = {}): TaskForm => ({
   projectId: 1,
@@ -26,7 +31,6 @@ const form = (over: Partial<TaskForm> = {}): TaskForm => ({
   push: true,
   issue: null,
   onConflict: null,
-  machineId: null,
   ...over,
 });
 const pr = (over: Partial<PrHit> = {}): PrHit => ({
@@ -91,17 +95,13 @@ describe('taskForm', () => {
       checkout: null,
       push: true,
       on_conflict: null,
-      machine_id: null,
     });
   });
 
-  it('sends machine_id, agent and prompt for a machine task', () => {
-    expect(createRequest(form({ machineId: 3 }))).toMatchObject({
-      machine_id: 3,
-      agent: 'claude',
-      prompt: 'do it',
-    });
-    expect(createRequest(form()).machine_id).toBeNull();
+  it('task.create payload never carries machine fields', () => {
+    const req = createRequest(form());
+    expect(req).not.toHaveProperty('machine_id');
+    expect(req).not.toHaveProperty('provider_machine');
   });
 
   it('passes the conflict choice through', () => {
@@ -126,5 +126,186 @@ describe('taskForm', () => {
       agent: null,
       prompt: null,
     });
+  });
+});
+
+describe('createTaskOn', () => {
+  const calls: [string, Record<string, unknown>][] = [];
+  const replies: Record<string, unknown> = {
+    'project.ensure': { id: 42, name: 'r', workspace_id: 3 },
+    'task.create': { task: { id: 7 }, session: null, warning: null },
+  };
+  const transport: Transport = {
+    call: async <T>(method: string, params: Record<string, unknown>) => {
+      calls.push([method, params]);
+      return replies[method] as T;
+    },
+    attach: () => Promise.reject(new Error('unused')),
+    detach: () => Promise.reject(new Error('unused')),
+  };
+  registerServer('b', createApi(transport));
+  const req = createRequest(form({ projectId: 1 }));
+
+  it('ensures the project on a remote server', async () => {
+    calls.length = 0;
+    const created = await createTaskOn('b', 'git@github.com:o/r.git', [], req);
+    expect(calls.map(([m]) => m)).toEqual(['project.ensure', 'task.create']);
+    expect(calls[0][1]).toEqual({ url: 'git@github.com:o/r.git' });
+    expect(calls[1][1].project_id).toBe(42);
+    expect(created.server).toBe('b');
+    expect(created.result.task.id).toBe(7);
+  });
+
+  it('reuses the project a server has under another spelling of the origin', async () => {
+    calls.length = 0;
+    const projects = [
+      { server: 'home', id: 1, origin_url: 'git@github.com:o/r.git' },
+      { server: 'b', id: 9, origin_url: 'https://github.com/o/r' },
+    ] as Project[];
+    await createTaskOn('b', 'git@github.com:o/r.git', projects, req);
+    expect(calls.map(([m]) => m)).toEqual(['task.create']);
+    expect(calls[0][1].project_id).toBe(9);
+  });
+
+  it('refuses a remote without origin', async () => {
+    calls.length = 0;
+    await expect(createTaskOn('b', null, [], req)).rejects.toThrow('has no origin remote');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('provisionAndCreate', () => {
+  let log: string[];
+  let createFails: boolean;
+  let provisionParams: unknown;
+  const vm: Machine = {
+    id: 5,
+    server: 'home',
+    name: 'vm',
+    destination: 'dev@vm',
+    created_at: 0,
+    status: {
+      state: 'ready',
+      platform: 'linux',
+      error: null,
+      update_available: false,
+      server_id: 'N1',
+    },
+    provider: { provider: 'obs', ref: 'r1', owned: true, delete_with_tasks: true },
+  } as Machine;
+  const home: Transport = {
+    call: async <T>(method: string, params?: unknown) => {
+      log.push(`home:${method}`);
+      if (method === 'machine.provision') {
+        provisionParams = params;
+        return vm as T;
+      }
+      if (method === 'machine.pair')
+        return { url: 'http://n1:7420/#token=t', server_id: 'N1' } as T;
+      return null as T;
+    },
+    attach: () => Promise.reject(new Error('unused')),
+    detach: async () => {},
+  };
+  class NewServerSocket implements SocketLike {
+    readyState = 0;
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+    constructor() {
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this.onopen?.();
+      });
+    }
+    send(data: string) {
+      const { id, method } = JSON.parse(data);
+      if (id === undefined) return;
+      log.push(`N1:${method}`);
+      const reply =
+        method === 'task.create' && createFails
+          ? { error: { code: -32000, message: 'boom', data: { kind: 'internal' } } }
+          : { result: answer(method) };
+      queueMicrotask(() =>
+        this.onmessage?.({ data: JSON.stringify({ jsonrpc: '2.0', id, ...reply }) }),
+      );
+    }
+    close() {}
+  }
+  const answer = (method: string): unknown => {
+    if (method === 'hello') return { hostname: 'n1', server_id: 'N1' };
+    if (method === 'project.ensure') return { id: 42 };
+    if (method === 'task.create') return { task: { id: 7 }, session: null, warning: null };
+    if (method === 'subscribe') return null;
+    if (method === 'pr.list') return { prs: [], errors: [] };
+    return [];
+  };
+  const data: Record<string, string> = {};
+  const choice = { kind: 'new' as const, name: 'vm', options: {}, delete_with_tasks: true };
+  const req = createRequest(form({ projectId: 1 }));
+  const steps = () => log.filter((l) => /machine\.(provision|pair|discard)|task\.create/.test(l));
+
+  beforeEach(() => {
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    vi.stubGlobal('window', new EventTarget());
+    log = [];
+    createFails = false;
+    startServers({
+      secrets: {
+        get: async (id) => data[id] ?? null,
+        set: async (id, t) => void (data[id] = t),
+        delete: async (id) => void delete data[id],
+      },
+      storage: { getItem: () => null, setItem: () => {} },
+      home,
+      createSocket: () => new NewServerSocket(),
+    });
+  });
+
+  afterEach(async () => {
+    if (servers.N1) await removeServer('N1');
+    setTransport(home);
+    vi.unstubAllGlobals();
+  });
+
+  it('provisionAndCreate provisions, pairs and creates on the new server', async () => {
+    const created = await provisionAndCreate(
+      'home',
+      'obs',
+      choice,
+      'git@github.com:o/r.git',
+      req,
+      [],
+    );
+    expect(steps()).toEqual(['home:machine.provision', 'home:machine.pair', 'N1:task.create']);
+    expect(created.server).toBe('N1');
+    expect(created.result.task.id).toBe(7);
+    expect(servers.N1.entry.managedBy).toEqual({ server: 'home', machine: 5 });
+  });
+
+  it('provisionAndCreate reports provisioning under the dialog activity token', async () => {
+    await provisionAndCreate(
+      'home',
+      'obs',
+      choice,
+      'git@github.com:o/r.git',
+      { ...req, activity_token: 'tok' },
+      [],
+    );
+    expect(provisionParams).toMatchObject({ activity_token: 'tok' });
+  });
+
+  it('provisionAndCreate discards a VM whose task creation failed', async () => {
+    createFails = true;
+    await expect(
+      provisionAndCreate('home', 'obs', choice, 'git@github.com:o/r.git', req, []),
+    ).rejects.toThrow('boom');
+    expect(steps()).toEqual([
+      'home:machine.provision',
+      'home:machine.pair',
+      'N1:task.create',
+      'home:machine.discard',
+    ]);
+    expect(servers.N1).toBeUndefined();
   });
 });

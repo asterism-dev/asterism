@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onUnmounted, ref } from 'vue';
 import { relativeTime } from '../projects';
+import { keyOf } from '../serverKey';
 import { state } from '../store';
 import ActivitySteps from './ActivitySteps.vue';
 
@@ -12,7 +13,7 @@ onUnmounted(() => clearInterval(tick));
 <template>
   <div class="activity-menu">
     <p v-if="!state.activities.length" class="empty muted">No recent activity</p>
-    <section v-for="a in state.activities" :key="a.id" class="item">
+    <section v-for="a in state.activities" :key="keyOf(a)" class="item">
       <header>
         <span class="title">{{ a.title }}</span>
         <span class="muted">{{ relativeTime(a.started_at, now) }}</span>

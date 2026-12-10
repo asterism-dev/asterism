@@ -1,16 +1,13 @@
-import type { SettingsDraft } from './pluginsView';
+import type { SettingsDraft } from './settingsForm';
 import type {
-  AgentInfo,
+  IntegrationInfo,
   Machine,
   MachineProviderInfo,
   MachineSessionRef,
-  PluginInfo,
   MachineUpdatePreview,
-  Project,
   SessionKind,
   SettingSpec,
   SettingValue,
-  Task,
 } from './types';
 
 export function machineStatusLine(m: Machine): string {
@@ -29,57 +26,6 @@ export function machineStatusLine(m: Machine): string {
     case 'hibernated':
       return 'Hibernated';
   }
-}
-
-export const LOCAL_MACHINE = 0;
-
-export function machineOptions(machines: Machine[], disableUnready = false) {
-  return [
-    { value: LOCAL_MACHINE, label: 'Local' },
-    ...machines.map((m) => ({
-      value: m.id,
-      label: m.status.state === 'ready' ? m.name : `${m.name} — ${machineStatusLine(m)}`,
-      disabled: disableUnready && m.status.state !== 'ready' && m.status.state !== 'hibernated',
-    })),
-  ];
-}
-
-export function defaultMachineFor(project: Project | undefined, machines: Machine[]): number {
-  const id = project?.default_machine_id;
-  const ready = machines.some((m) => m.id === id && m.status.state === 'ready');
-  return ready && id != null ? id : LOCAL_MACHINE;
-}
-
-export function taskMachine(
-  task: Task,
-  machines: Machine[],
-): { name: string; ready: boolean } | null {
-  if (task.machine_id == null) return null;
-  const m = machines.find((x) => x.id === task.machine_id);
-  return { name: m?.name ?? `machine ${task.machine_id}`, ready: m?.status.state === 'ready' };
-}
-
-export function machineBlocksInput(task: Task, machines: Machine[], loaded: boolean): boolean {
-  return loaded && taskMachine(task, machines)?.ready === false;
-}
-
-export function machineAgents(machine: Machine | null, localAgents: AgentInfo[]): AgentInfo[] {
-  const agents = machine ? (machine.status.agents ?? []) : localAgents;
-  return agents.filter((a) => a.available);
-}
-
-/** Finder only works on this Mac; agents come from the task's machine. */
-export function localTaskActions(
-  task: Task,
-  machines: Machine[],
-  localAgents: AgentInfo[],
-): { agents: AgentInfo[]; reveal: boolean } {
-  const machine = machines.find((m) => m.id === task.machine_id) ?? null;
-  const remote = task.machine_id != null;
-  return {
-    agents: remote ? machineAgents(machine, []) : machineAgents(null, localAgents),
-    reveal: !remote,
-  };
 }
 
 export function canUpdateMachine(m: Machine): boolean {
@@ -111,41 +57,37 @@ export function updateConfirmText(p: MachineUpdatePreview): string {
   return lines.join('\n');
 }
 
-export function forgetConfirmText(name: string, tasks: Task[]): string {
-  const head = `Forget ${name}? Its tasks will be archived here and anything left on the machine is abandoned:`;
-  return [
-    head,
-    ...(tasks.length ? tasks.map((t) => `- ${t.title}`) : ['It has no active tasks.']),
-  ].join('\n');
+export function forgetConfirmText(name: string): string {
+  return `Forget ${name}? Anything left on the machine is abandoned.`;
 }
 
-export function machineTaskList(m: Machine, tasks: Task[]): Task[] {
-  return tasks.filter((t) => t.machine_id === m.id && !t.archived);
-}
-
-export function machineSummary(m: Machine, tasks: Task[]): string {
-  const count = machineTaskList(m, tasks).length;
-  return [
-    ...machineAgents(m, []).map((a) => a.display_name || a.name),
-    count > 0 && `${count} active ${count === 1 ? 'task' : 'tasks'}`,
-  ]
+export function machineSummary(m: Machine): string {
+  const { service, server_id } = m.status;
+  return [service && `${service} service`, server_id && `server ${server_id}`]
     .filter(Boolean)
     .join(' · ');
 }
 
-export function providerGroups(infos: MachineProviderInfo[]) {
-  return infos.map((info) => ({
-    provider: info.provider,
-    label: info.display_name,
-    error: info.error,
-    options: [
-      ...info.vms.map((vm) => ({
-        value: `provider:${info.provider}:vm:${vm.ref}`,
-        label: vm.state === 'hibernated' ? `${vm.name} (hibernated)` : vm.name,
-      })),
-      { value: `provider:${info.provider}:new`, label: '+ New VM…' },
-    ],
-  }));
+/** `machines` are the managing server's; a VM one of them already runs on is left out. */
+export function providerGroups(infos: MachineProviderInfo[], machines: Machine[]) {
+  const managed = (provider: string, ref: string) =>
+    machines.some((m) => m.provider?.provider === provider && m.provider.ref === ref);
+  return infos
+    .filter((info) => info.available)
+    .map((info) => ({
+      provider: info.provider,
+      label: info.display_name,
+      error: info.error,
+      options: [
+        ...info.vms
+          .filter((vm) => !managed(info.provider, vm.ref))
+          .map((vm) => ({
+            value: `provider:${info.provider}:vm:${vm.ref}`,
+            label: vm.state === 'hibernated' ? `${vm.name} (hibernated)` : vm.name,
+          })),
+        { value: `provider:${info.provider}:new`, label: '+ New VM…' },
+      ],
+    }));
 }
 
 export function parseProviderValue(
@@ -193,14 +135,7 @@ export function vmAgentsUnknown(machine: Machine | null, providerChoice: boolean
   return providerChoice || machine?.status.state === 'hibernated';
 }
 
-export function builtinAgents(agents: AgentInfo[], plugins: PluginInfo[]): AgentInfo[] {
-  const builtin = new Set(plugins.filter((p) => p.origin === 'builtin').map((p) => p.name));
-  return agents.filter((a) => a.available && builtin.has(a.plugin));
-}
-
-export function providerLabel(plugins: PluginInfo[], id: string): string {
-  const cap = plugins
-    .flatMap((p) => p.capabilities)
-    .find((c) => c.kind === 'machine_provider' && c.id === id);
-  return cap?.description || id;
+export function providerLabel(integrations: IntegrationInfo[], id: string): string {
+  const tag = `machine_provider:${id}`;
+  return integrations.find((i) => i.capabilities.includes(tag))?.display_name || id;
 }

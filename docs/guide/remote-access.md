@@ -1,6 +1,6 @@
 # Remote access
 
-Asterism's mobile app runs in the browser of your phone or tablet. The daemon serves it itself, so it keeps working while the desktop app is closed. You can check session status, watch and type into terminals, start and close sessions, create tasks and archive tasks from anywhere your device can reach the Mac.
+Asterism's mobile app runs in the browser of your phone or tablet. The daemon serves it itself, so it keeps working while the desktop app is closed. There is also a [native app](mobile.md) for Android and iOS. You can check session status, watch and type into terminals, start and close sessions, create tasks and archive tasks from anywhere your device can reach the Mac.
 
 Remote access is off by default.
 
@@ -42,6 +42,43 @@ The first connection after serve starts can take up to a minute while Tailscale 
 
 A device that is not paired, or whose token was replaced or removed, shows a message asking you to scan the QR code again.
 
+## Use the full app in a browser
+
+On a screen wider than 700 px, such as a laptop or a tablet, the pairing URL opens the full desktop app instead of the mobile layout: the sidebar, the dock with terminals and diffs, reviews and settings. Narrower screens are sent to the mobile layout, which is always reachable at `/mobile.html`.
+
+The browser works with the server that serves the page only. It cannot add other servers, open worktrees in an editor or Finder, restart or stop the daemon, show desktop notifications or install updates, and it has no **Remote access** or **Machines** settings.
+
+To serve only the mobile layout, untick **Serve the web app** in **Settings → Remote access** and click **Save**, or set it in `~/.asterism/config.toml`:
+
+```toml
+[remote]
+web_ui = false
+```
+
+## Pair the desktop app with another server
+
+The desktop app can work with projects, tasks and sessions on another computer running Asterism.
+
+1. On that server, create a device under **Settings → Remote access → Devices** and copy its pairing URL.
+2. In the desktop app, open **Settings → Servers**, paste the URL into **Add server** and click **Add server**.
+
+The server then appears in the sidebar and in **Settings → Servers**. If the token is replaced or the device is removed, the server shows **Pairing revoked, pair again**; paste a new pairing URL to restore it.
+
+## Pair a standalone server
+
+A [server installed on its own](install.md#server-on-linux-or-macos) has no settings window. The install
+script prints its pairing URLs, for example `http://192.168.1.20:7420/#token=…`. Open one in a browser, or
+paste it into **Settings → Servers → Add server** of the desktop app.
+
+To pair another device later, run on the server:
+
+```sh
+~/.asterism/bin/current/asterism server setup --name phone
+```
+
+It adds a device named `phone` and prints its pairing URLs; existing devices and settings stay as they are. Add `--json` for the URLs
+as a JSON list.
+
 ## Manage devices
 
 Each device lists when it was last seen and whether it is connected.
@@ -51,7 +88,7 @@ Each device lists when it was last seen and whether it is connected.
 
 Both disconnect the device immediately.
 
-## What works remotely
+## What works in the mobile layout
 
 - List and search projects and tasks, with status indicators and highlighting of sessions waiting for input.
 - Create tasks, including from pull requests and issues.
@@ -62,15 +99,15 @@ Both disconnect the device immediately.
 Not in this version:
 
 - Adding projects through a folder picker (cloning by URL works).
-- Managing plugins and stores, and node settings.
-- Plugin panes.
+- Managing integrations, custom agents and node settings.
 - Reviewing changes; use the desktop app for that.
-- The desktop dock layout on tablets; tablets get a two-column list and detail view.
+- The desktop dock layout on screens up to 700 px wide; use the [full app](#use-the-full-app-in-a-browser) on a wider screen.
 - Push notifications.
 
 ## Security
 
 - Every device has its own token. Only its SHA-256 hash is stored; the token itself exists only in the QR code and on the device.
 - A remote device cannot stop the daemon, change the remote access settings or manage devices. Those stay with the desktop app.
+- A device paired with a managing server can mint devices on the server of every machine it manages (`machine.pair`, which automatic pairing uses). Revoking that device on the managing server does not revoke the devices it minted; remove them on each machine's server, or remove the machine.
 - Choosing `0.0.0.0` listens on every network interface of the Mac, not only Tailscale, and Settings warns about it. Prefer the Tailscale interface.
 - Without Tailscale serve the connection is plain HTTP. Inside the tailnet WireGuard encrypts the traffic; on Wi-Fi or Ethernet anyone on that network can read it, including the device token. In both cases the browser does not treat the page as a secure context. Turn on [HTTPS with Tailscale serve](#https-with-tailscale-serve) for that.

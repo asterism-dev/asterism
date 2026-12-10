@@ -1,20 +1,16 @@
 use std::sync::Arc;
 
-use asterism_plugin::protocol::{
-    method as plugin_method, ProviderCreateParams, ProviderCreateResult, ProviderListResult,
-    ProviderParams, ProviderResumeResult, ProviderVmParams,
-};
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{
-    ActivityKind, ProviderMachineChoice, ProviderVm, ProviderVmChoice, ProviderVmState,
-    SettingType, TaskCreateParams, TaskCreateResult,
+    ActivityKind, Machine, ProviderVm, ProviderVmChoice, ProviderVmState, SettingType,
 };
 use serde_json::Value;
 
 use super::{activity, Daemon};
 use crate::error::{Error, Result};
+use crate::integration_settings as settings;
+use crate::machines::provider::CreatedVm;
 use crate::machines::{check_destination, install, PROVISION_READY_TIMEOUT};
-use crate::plugins::settings;
 use crate::store::StoredProvider;
 
 /// What a failed provisioning has to undo.
@@ -27,69 +23,63 @@ struct Undo {
 }
 
 impl Daemon {
-    /// Provisions the chosen VM as a machine, then creates the task on it; a failure leaves neither behind.
-    pub(super) async fn create_provider_task(
+    /// Runs detached, so a client that goes away cannot cancel provisioning or its undo halfway.
+    pub async fn provision_detached(
         self: &Arc<Self>,
-        choice: ProviderMachineChoice,
-        params: TaskCreateParams,
-    ) -> Result<TaskCreateResult> {
-        let first = match choice.vm {
-            ProviderVmChoice::New { .. } => "Create VM",
-            ProviderVmChoice::Existing { .. } => "Start VM",
-        };
-        let activity = self.start_activity(
-            ActivityKind::CreateTask,
-            params.title.clone(),
-            params.activity_token.clone(),
-            &[first, "Accept host key", "Connect"],
-        );
-        let guard = activity::ActivityGuard {
-            daemon: self,
-            id: activity,
-        };
-        let machine_id = match self.provision_machine(&choice, Some(activity)).await {
-            Ok(id) => id,
-            Err(e) => {
-                self.fail_activity_step(activity, e.message.clone(), true);
-                return Err(e);
+        provider: String,
+        vm: ProviderVmChoice,
+        activity_token: Option<String>,
+    ) -> Result<Machine> {
+        let daemon = self.clone();
+        tokio::spawn(async move {
+            let (first, title) = match &vm {
+                ProviderVmChoice::New { name, .. } => ("Create VM", name.trim().to_string()),
+                ProviderVmChoice::Existing { vm_ref } => ("Start VM", vm_ref.clone()),
+            };
+            let activity = daemon.start_activity(
+                ActivityKind::CreateTask,
+                title,
+                activity_token,
+                &[first, "Accept host key", "Install", "Connect"],
+            );
+            let _guard = activity::ActivityGuard {
+                daemon: &daemon,
+                id: activity,
+            };
+            match daemon
+                .provision_machine(&provider, &vm, Some(activity))
+                .await
+            {
+                Ok(id) => daemon.machines().get(id),
+                Err(e) => {
+                    daemon.fail_activity_step(activity, e.message.clone(), true);
+                    Err(e)
+                }
             }
-        };
-        drop(guard);
-        let params = TaskCreateParams {
-            machine_id: Some(machine_id),
-            provider_machine: None,
-            ..params
-        };
-        let created = self.create_remote_task(machine_id, params).await;
-        if created.is_err() {
-            // An agent that failed to start leaves its task behind, and the machine stays with it.
-            let tasks = self.store().machine_task_count(machine_id);
-            match tasks {
-                Ok(0) => self.undo_provisioned(&choice, machine_id).await,
-                Ok(_) => {}
-                Err(e) => eprintln!("asterismd: machine {machine_id}: counting tasks failed: {e}"),
-            }
-        }
-        created
+        })
+        .await
+        .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?
     }
 
     /// Adds the chosen provider VM as a machine and waits until it is ready; returns the machine id.
     pub async fn provision_machine(
         self: &Arc<Self>,
-        choice: &ProviderMachineChoice,
+        provider: &str,
+        vm: &ProviderVmChoice,
         activity: Option<i64>,
     ) -> Result<i64> {
         let mut undo = Undo::default();
-        let provisioned = self.provision(choice, activity, &mut undo).await;
+        let provisioned = self.provision(provider, vm, activity, &mut undo).await;
         if provisioned.is_err() {
-            self.undo(choice, undo).await;
+            self.undo(provider, vm, undo).await;
         }
         provisioned
     }
 
     async fn provision(
         self: &Arc<Self>,
-        choice: &ProviderMachineChoice,
+        provider: &str,
+        vm: &ProviderVmChoice,
         activity: Option<i64>,
         undo: &mut Undo,
     ) -> Result<i64> {
@@ -98,8 +88,7 @@ impl Daemon {
                 self.advance_activity(id, None);
             }
         };
-        let provider = &choice.provider;
-        let (name, destination, stored) = match &choice.vm {
+        let (name, destination, stored) = match vm {
             ProviderVmChoice::New {
                 name,
                 options,
@@ -108,19 +97,7 @@ impl Daemon {
                 let name = name.trim();
                 self.check_new_vm(provider, name, options).await?;
                 undo.pending = Some(self.store().add_pending_vm(provider, name)?);
-                let created: ProviderCreateResult = match self
-                    .provider_call(
-                        provider,
-                        plugin_method::MACHINE_PROVIDER_CREATE,
-                        ProviderCreateParams {
-                            provider: provider.clone(),
-                            name: name.to_string(),
-                            options: options.clone(),
-                        },
-                        None,
-                    )
-                    .await
-                {
+                let created = match self.create_vm(provider, name, options).await {
                     Ok(created) => created,
                     Err(e) => {
                         // The VM may exist anyway; the startup sweep finds it by its unique name.
@@ -130,7 +107,7 @@ impl Daemon {
                 };
                 undo.created = Some((created.vm_ref.clone(), created.destination.clone()));
                 let stored = StoredProvider {
-                    provider: provider.clone(),
+                    provider: provider.to_string(),
                     vm_ref: created.vm_ref,
                     owned: true,
                     delete_with_tasks: *delete_with_tasks,
@@ -160,7 +137,7 @@ impl Daemon {
                 }
                 let destination = self.start_vm(provider, &vm).await?;
                 let stored = StoredProvider {
-                    provider: provider.clone(),
+                    provider: provider.to_string(),
                     vm_ref: vm.vm_ref,
                     owned: false,
                     delete_with_tasks: false,
@@ -175,6 +152,9 @@ impl Daemon {
             .await
             .map_err(|e| Error::new(ErrorKind::MachineOffline, e.to_string()))?;
         step();
+        // Before the machine exists, so a failed install fails here instead of retrying offline.
+        self.machines().install(&destination).await?;
+        step();
         let machine = self.machines().add_provided(&name, &destination, stored)?;
         undo.machine_id = Some(machine.id);
         if let Some(id) = undo.pending.take() {
@@ -183,20 +163,20 @@ impl Daemon {
         self.machines()
             .wait_ready(machine.id, PROVISION_READY_TIMEOUT)
             .await?;
+        self.machines().check_remote(machine.id).await?;
         step();
         Ok(machine.id)
     }
 
-    async fn provider_list(&self, provider: &str) -> Result<ProviderListResult> {
-        self.provider_call(
-            provider,
-            plugin_method::MACHINE_PROVIDER_LIST,
-            ProviderParams {
-                provider: provider.to_string(),
-            },
-            Some(self.call_timeout()),
-        )
-        .await
+    async fn create_vm(
+        &self,
+        id: &str,
+        name: &str,
+        options: &serde_json::Map<String, Value>,
+    ) -> Result<CreatedVm> {
+        let (provider, settings) = (self.provider(id)?, self.provider_settings(id)?);
+        self.within(id, None, provider.create(name, options, &settings))
+            .await
     }
 
     async fn check_new_vm(
@@ -251,31 +231,26 @@ impl Daemon {
 
     /// Deletes a provider VM; one the provider no longer knows counts as deleted.
     pub(crate) async fn delete_vm(&self, provider: &str, vm_ref: &str) -> Result<()> {
-        let deleted: Result<Value> = self
-            .provider_call(
-                provider,
-                plugin_method::MACHINE_PROVIDER_DELETE,
-                ProviderVmParams {
-                    provider: provider.to_string(),
-                    vm_ref: vm_ref.to_string(),
-                },
-                None,
-            )
-            .await;
-        match deleted {
-            // A missing provider is NotFound too, and must not count as a deleted VM.
-            Err(e)
-                if e.kind == ErrorKind::NotFound
-                    && self
-                        .plugin_set()
-                        .registry
-                        .machine_provider(provider)
-                        .is_some() =>
-            {
-                Ok(())
-            }
-            other => other.map(drop),
+        let (p, settings) = (self.provider(provider)?, self.provider_settings(provider)?);
+        match self
+            .within(provider, None, p.delete(vm_ref, &settings))
+            .await
+        {
+            Err(e) if e.kind == ErrorKind::NotFound => Ok(()),
+            other => other,
         }
+    }
+
+    pub(crate) async fn resume_vm(&self, id: &str, vm_ref: &str) -> Result<String> {
+        let (provider, settings) = (self.provider(id)?, self.provider_settings(id)?);
+        self.within(id, None, provider.resume(vm_ref, &settings))
+            .await
+    }
+
+    pub(crate) async fn hibernate_vm(&self, id: &str, vm_ref: &str) -> Result<()> {
+        let (provider, settings) = (self.provider(id)?, self.provider_settings(id)?);
+        self.within(id, None, provider.hibernate(vm_ref, &settings))
+            .await
     }
 
     /// Resumes a hibernated or stopped VM; returns where it is reachable.
@@ -286,46 +261,14 @@ impl Daemon {
         ) {
             return Ok(vm.destination.clone());
         }
-        let resumed: ProviderResumeResult = self
-            .provider_call(
-                provider,
-                plugin_method::MACHINE_PROVIDER_RESUME,
-                ProviderVmParams {
-                    provider: provider.to_string(),
-                    vm_ref: vm.vm_ref.clone(),
-                },
-                None,
-            )
-            .await?;
-        Ok(resumed.destination)
-    }
-
-    async fn undo_provisioned(&self, choice: &ProviderMachineChoice, machine_id: i64) {
-        let stored = self.store().machine(machine_id);
-        let created = match stored {
-            Ok(m) => m.and_then(|m| {
-                m.provider
-                    .filter(|p| p.owned)
-                    .map(|p| (p.vm_ref, m.destination))
-            }),
-            Err(e) => {
-                eprintln!("asterismd: machine {machine_id}: reading it for cleanup failed: {e}");
-                None
-            }
-        };
-        let undo = Undo {
-            pending: None,
-            created,
-            machine_id: Some(machine_id),
-        };
-        self.undo(choice, undo).await;
+        self.resume_vm(provider, &vm.vm_ref).await
     }
 
     /// Best effort: the caller reports the original error, so cleanup failures are only logged.
-    async fn undo(&self, choice: &ProviderMachineChoice, undo: Undo) {
-        let provider = &choice.provider;
+    async fn undo(&self, provider: &str, vm: &ProviderVmChoice, undo: Undo) {
         if let Some(id) = undo.machine_id {
-            if let Err(e) = self.machines().remove(id).await {
+            // Not `remove`: that asks the machine's server, which a failed provisioning may never have reached.
+            if let Err(e) = self.machines().forget(id).await {
                 eprintln!(
                     "asterismd: removing machine {id} after a failed provisioning failed: {e}"
                 );
@@ -354,7 +297,7 @@ impl Daemon {
             }
         }
         // Leaves the VM to the startup sweep, which deletes it by name.
-        if let (false, ProviderVmChoice::New { name, .. }) = (deleted, &choice.vm) {
+        if let (false, ProviderVmChoice::New { name, .. }) = (deleted, vm) {
             if let Err(e) = store.add_pending_vm(provider, name.trim()) {
                 eprintln!("asterismd: recording VM {name} for deletion failed: {e}");
             }

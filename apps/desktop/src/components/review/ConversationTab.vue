@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { RadioGroup } from '@asterism-dev/lumen';
 import { computed, ref } from 'vue';
-import { api } from '../../api';
+import { apiFor } from '../../api';
 import { codeExcerpt, formatTime, splitPatch, timeline } from '../../review';
 import type { ReviewResult, ReviewThread } from '../../types';
 import CommentEditor from './CommentEditor.vue';
 import ThreadView from './ThreadView.vue';
 
-const props = defineProps<{ taskId: number; review: ReviewResult; selected: Set<string> }>();
+const props = defineProps<{
+  server: string;
+  taskId: number;
+  review: ReviewResult;
+  selected: Set<string>;
+}>();
 const emit = defineEmits<{
   select: [id: string, on: boolean];
   toAgent: [threads: ReviewThread[]];
@@ -40,7 +45,7 @@ const STATES: Record<string, string> = {
 const excerpt = (t: ReviewThread) =>
   t.outdated ? [] : codeExcerpt(patches.value.get(t.path) ?? '', t.side, t.line);
 const addComment = async (body: string) => {
-  await api.reviewAddComment(props.taskId, body);
+  await apiFor(props.server).reviewAddComment(props.taskId, body);
 };
 </script>
 
@@ -82,6 +87,7 @@ const addComment = async (body: string) => {
         >{{ l.tag }}{{ l.text }}
 </code></pre>
         <ThreadView
+          :server="server"
           :task-id="taskId"
           :thread="e.thread"
           :can-publish="isPr && review.reviews_supported"

@@ -2,7 +2,10 @@
 /apps/desktop/node_modules
 /apps/desktop/dist
 /apps/desktop/dist-mobile
+/apps/desktop/dist-native
 /apps/desktop/src-tauri/binaries
-/apps/desktop/src-tauri/machine
 /apps/desktop/src-tauri/gen
 /site
+/apps/mobile/node_modules
+/apps/mobile/src-tauri/gen/schemas
+/apps/mobile/src-tauri/gen/android/**/.kotlin

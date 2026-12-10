@@ -23,7 +23,7 @@ fn task_new_autostarts_the_daemon_and_creates_a_worktree() {
     assert!(node.home().join("asterismd.sock").exists());
 
     let status = node.json(&["daemon", "status"]);
-    assert_eq!(status["proto_version"], 2);
+    assert_eq!(status["proto_version"], asterism_proto::PROTO_VERSION);
 }
 
 #[test]
@@ -213,14 +213,14 @@ fn hook_with_hung_stdin_returns_promptly() {
 }
 
 #[test]
-fn claude_hook_payloads_are_normalized_by_the_plugin() {
+fn claude_hook_payloads_are_normalized_by_the_cli() {
     let node = Node::new();
     let task = node.json(&["task", "new", "--no-agent", "idle prompt"])["task"]["id"].to_string();
     let session =
         node.json(&["session", "start", &task, "--", "sh", "-c", "sleep 30"])["id"].to_string();
     let hook = |event: &str, payload: &[u8]| {
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_asterism-plugin-claude"))
-            .args(["hook", event])
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_asterism"))
+            .args(["claude-hook", event])
             .env("ASTERISM_HOME", node.home())
             .env("ASTERISM_SESSION", &session)
             .env("ASTERISM_CLI", env!("CARGO_BIN_EXE_asterism"))
@@ -258,8 +258,8 @@ fn claude_subagent_hooks_track_start_and_stop() {
     let session =
         node.json(&["session", "start", &task, "--", "sh", "-c", "sleep 30"])["id"].to_string();
     let hook = |event: &str, payload: &[u8]| {
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_asterism-plugin-claude"))
-            .args(["hook", event])
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_asterism"))
+            .args(["claude-hook", event])
             .env("ASTERISM_HOME", node.home())
             .env("ASTERISM_SESSION", &session)
             .env("ASTERISM_CLI", env!("CARGO_BIN_EXE_asterism"))
@@ -458,7 +458,7 @@ fn task_new_rejects_agent_with_no_agent() {
 }
 
 #[test]
-fn machine_add_list_remove_and_task_new_on_a_machine() {
+fn machine_add_list_remove_and_forget() {
     let node = Node::new();
     // The first call autostarts the daemon, which keeps this ssh so the machine stays unreachable.
     let out = node
@@ -471,16 +471,711 @@ fn machine_add_list_remove_and_task_new_on_a_machine() {
     assert_eq!(added["destination"], "vm.invalid");
     assert_eq!(node.json(&["machine", "list"])[0]["name"], "vm");
 
-    let unknown = node.cmd(&["task", "new", "--no-agent", "x", "--machine", "nope"]);
+    let unknown = node.cmd(&["machine", "remove", "nope"]);
     assert!(stderr(&unknown).contains("no machine with id or name nope"));
-    // Only the remote-task path needs an origin, so this shows the task was routed to the machine.
-    let remote = node.cmd(&["task", "new", "--no-agent", "x", "--machine", "vm"]);
+    // Removing asks the machine's own server for active tasks, which an unreachable machine cannot answer.
+    let offline = node.cmd(&["machine", "remove", "vm"]);
+    assert!(!offline.status.success());
+    assert_eq!(node.json(&["machine", "list"])[0]["name"], "vm");
+
+    assert!(node.cmd(&["machine", "forget", "vm"]).status.success());
+    assert_eq!(node.json(&["machine", "list"]), serde_json::json!([]));
+}
+
+/// A HOME whose `~/.asterism/bin/k1` holds copies of the test binaries, like an installed server.
+struct Installed {
+    home: tempfile::TempDir,
+    repo: tempfile::TempDir,
+}
+
+impl Installed {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        common::init_repo(repo.path());
+        let installed = Self { home, repo };
+        std::fs::create_dir_all(installed.key_dir()).unwrap();
+        for (name, path) in [
+            ("asterism", env!("CARGO_BIN_EXE_asterism")),
+            ("asterismd", env!("CARGO_BIN_EXE_asterismd")),
+        ] {
+            std::fs::copy(path, installed.key_dir().join(name)).unwrap();
+        }
+        installed
+    }
+
+    fn dir(&self) -> std::path::PathBuf {
+        self.home.path().join(".asterism")
+    }
+
+    fn key_dir(&self) -> std::path::PathBuf {
+        self.dir().join("bin/k1")
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        self.command_in("k1", args)
+    }
+
+    /// Runs the CLI of install `key`.
+    fn command_in(&self, key: &str, args: &[&str]) -> std::process::Command {
+        let mut cmd = std::process::Command::new(self.dir().join("bin").join(key).join("asterism"));
+        cmd.args(args)
+            .env("HOME", self.home.path())
+            .env("ASTERISM_TEST_REMOTE_PORT", "0")
+            .env_remove("ASTERISM_HOME")
+            .env_remove("ASTERISM_SOCKET")
+            .env_remove("ASTERISM_TASK")
+            .env_remove("ASTERISM_SESSION")
+            .current_dir(self.repo.path());
+        cmd
+    }
+
+    fn setup(&self) -> std::process::Output {
+        let out = self
+            .command(&["server", "setup", "--no-service"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        out
+    }
+
+    fn call(&self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use asterism_proto::types::*;
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client =
+                asterism_proto::client::Client::connect_unix(&self.dir().join("asterismd.sock"))
+                    .await
+                    .unwrap();
+            let _: HelloResult = client
+                .call(
+                    method::HELLO,
+                    HelloParams {
+                        proto_version: asterism_proto::PROTO_VERSION,
+                        client_kind: ClientKind::Cli,
+                    },
+                )
+                .await
+                .unwrap();
+            client.call(method, params).await.unwrap()
+        })
+    }
+}
+
+impl Installed {
+    /// A daemon on this home that runs from outside its `bin/`, like the desktop app's.
+    fn start_foreign_daemon(&self) -> std::process::Child {
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_asterismd"))
+            .env_clear()
+            .env("HOME", self.home.path())
+            .env("ASTERISM_HOME", self.dir())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .spawn()
+            .unwrap();
+        let socket = self.dir().join("asterismd.sock");
+        for _ in 0..250 {
+            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child
+    }
+
+    fn has_current(&self) -> bool {
+        std::fs::symlink_metadata(self.dir().join("bin/current")).is_ok()
+    }
+}
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        // After a self-update the CLI that started the daemon may be gone; `current` is the one that remains.
+        let current = self.dir().join("bin/current/asterism");
+        let mut cmd = self.command(&["daemon", "stop"]);
+        if current.exists() {
+            cmd = std::process::Command::new(current);
+            cmd.args(["daemon", "stop"])
+                .env("HOME", self.home.path())
+                .env_remove("ASTERISM_HOME")
+                .env_remove("ASTERISM_SOCKET");
+        }
+        let _ = cmd.output();
+    }
+}
+
+#[test]
+fn server_setup_enables_remote_and_prints_pairing_url() {
+    let installed = Installed::new();
+    let out = installed.setup();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("#token="), "{stdout}");
+    let port = installed.call("remote.status", serde_json::Value::Null)["address"]
+        .as_str()
+        .unwrap()
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .to_string();
     assert!(
-        stderr(&remote).contains("project has no origin remote"),
+        stdout
+            .lines()
+            .all(|l| l.starts_with("http://") && l.contains(&format!(":{port}/#token="))),
+        "{stdout}"
+    );
+    let config: toml::Value =
+        toml::from_str(&std::fs::read_to_string(installed.dir().join("config.toml")).unwrap())
+            .unwrap();
+    assert_eq!(config["remote"]["enabled"].as_bool(), Some(true));
+    assert_eq!(config["remote"]["bind"].as_str(), Some("0.0.0.0"));
+    assert_eq!(
+        std::fs::read_link(installed.dir().join("bin/current")).unwrap(),
+        Path::new("k1")
+    );
+    assert!(installed.key_dir().join("ok").exists());
+}
+
+#[test]
+fn server_setup_prints_json_urls() {
+    let installed = Installed::new();
+    let out = installed
+        .command(&["--json", "server", "setup", "--no-service"])
+        .output()
+        .unwrap();
+    let urls = json_stdout(&out);
+    let urls = urls.as_array().unwrap();
+    assert!(!urls.is_empty());
+    assert!(urls
+        .iter()
+        .all(|u| u.as_str().unwrap().contains("/#token=")));
+}
+
+#[test]
+fn server_setup_is_idempotent() {
+    let installed = Installed::new();
+    let first = String::from_utf8_lossy(&installed.setup().stdout).into_owned();
+    let task = installed
+        .command(&["--json", "task", "new", "--no-agent", "kept"])
+        .output()
+        .unwrap();
+    assert!(task.status.success(), "{}", stderr(&task));
+
+    let second = String::from_utf8_lossy(&installed.setup().stdout).into_owned();
+    assert!(second.contains("#token="), "{second}");
+    assert_ne!(first, second);
+    let devices = installed.call("remote.device_list", serde_json::json!({}));
+    assert_eq!(devices.as_array().unwrap().len(), 2, "{devices}");
+    let tasks = installed
+        .command(&["--json", "task", "list"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&tasks.stdout).contains("kept"));
+}
+
+#[test]
+fn server_setup_keeps_custom_remote_config() {
+    let installed = Installed::new();
+    let custom = "[remote]\nenabled = false\nbind = \"127.0.0.1\"\nport = 7555\n";
+    std::fs::write(installed.dir().join("config.toml"), custom).unwrap();
+    let out = installed.setup();
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .contains("remote access is disabled in config.toml; enable [remote] to pair"),
         "{}",
-        stderr(&remote)
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(installed.dir().join("config.toml")).unwrap(),
+        custom
+    );
+}
+
+#[test]
+fn server_setup_refuses_outside_layout() {
+    let node = Node::new();
+    let out = node.cmd(&["server", "setup", "--no-service"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("run setup from an installed server (~/.asterism/bin/…)"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!node.home().join("asterismd.sock").exists());
+}
+
+#[test]
+fn server_setup_refuses_managed_install() {
+    let installed = Installed::new();
+    std::fs::write(installed.dir().join("managed"), "mac\n").unwrap();
+    let out = installed
+        .command(&["server", "setup", "--no-service"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("managed by mac; update it there"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!installed.has_current());
+    assert!(!installed.dir().join("asterismd.sock").exists());
+}
+
+#[test]
+fn server_setup_refuses_another_server_in_the_home() {
+    let installed = Installed::new();
+    let mut other = installed.start_foreign_daemon();
+    let out = installed
+        .command(&["server", "setup", "--no-service"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("another Asterism server ("), "{err}");
+    assert!(err.contains(") uses ~/.asterism; stop it first"), "{err}");
+    assert!(!installed.has_current());
+    assert!(other.try_wait().unwrap().is_none());
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+#[test]
+fn server_setup_refuses_a_home_with_another_servers_data() {
+    let installed = Installed::new();
+    std::fs::write(installed.dir().join("state.db"), b"theirs").unwrap();
+    let out = installed
+        .command(&["server", "setup", "--no-service"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("another Asterism server uses ~/.asterism; stop it first"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!installed.has_current());
+    assert!(!installed.dir().join("asterismd.sock").exists());
+    assert_eq!(
+        std::fs::read(installed.dir().join("state.db")).unwrap(),
+        b"theirs"
+    );
+}
+
+#[test]
+fn server_key_prints_install_key() {
+    use sha2::{Digest, Sha256};
+    let sha = |path: &str| format!("{:x}", Sha256::digest(std::fs::read(path).unwrap()));
+    let (daemon, cli) = (
+        env!("CARGO_BIN_EXE_asterismd"),
+        env!("CARGO_BIN_EXE_asterism"),
+    );
+    let out = std::process::Command::new(cli)
+        .args(["server", "key", daemon, cli])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        asterism_core::layout::install_key(&sha(daemon), &sha(cli))
+    );
+}
+
+fn platform() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => "linux-x86_64",
+        ("linux", "aarch64") => "linux-aarch64",
+        ("macos", "aarch64") => "darwin-aarch64",
+        ("macos", "x86_64") => "darwin-x86_64",
+        other => panic!("unsupported test platform {other:?}"),
+    }
+}
+
+fn sha256_hex(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(std::fs::read(path).unwrap()))
+}
+
+fn test_install_key() -> String {
+    asterism_core::layout::install_key(
+        &sha256_hex(Path::new(env!("CARGO_BIN_EXE_asterismd"))),
+        &sha256_hex(Path::new(env!("CARGO_BIN_EXE_asterism"))),
+    )
+}
+
+#[derive(PartialEq)]
+enum Fake {
+    Good,
+    /// The tarball is corrupted after its checksum was taken.
+    Tampered,
+    /// A correctly checksummed release whose daemon exits right away.
+    BrokenDaemon,
+}
+
+/// A release `tag` of the test binaries laid out like GitHub's `download/<tag>/`.
+fn fake_release(tag: &str, fake: Fake) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("src");
+    std::fs::create_dir_all(src.join("web")).unwrap();
+    std::fs::write(src.join("web/mobile.html"), "<html></html>").unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_asterismd"), src.join("asterismd")).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_asterism"), src.join("asterism")).unwrap();
+    if fake == Fake::BrokenDaemon {
+        std::fs::write(src.join("asterismd"), "#!/bin/sh\nexit 1\n").unwrap();
+    }
+    let download = root.path().join("download").join(tag);
+    std::fs::create_dir_all(&download).unwrap();
+    let name = format!("asterism-server-{}.tar.gz", platform());
+    let tarball = download.join(&name);
+    let status = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(&src)
+        .args(["asterismd", "asterism", "web"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let sums = format!(
+        "{}  asterism-server-other.tar.gz\n{}  {name}\n",
+        "0".repeat(64),
+        sha256_hex(&tarball)
+    );
+    std::fs::write(download.join("SHA256SUMS"), sums).unwrap();
+    if fake == Fake::Tampered {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&tarball)
+            .unwrap();
+        file.write_all(b"tampered").unwrap();
+    }
+    root
+}
+
+/// Serves `dir` as `<base>/…` over HTTP, with `<base>/latest` redirecting to `<base>/tag/<latest>` like GitHub.
+fn serve_release(dir: &Path, latest: &str) -> String {
+    use std::io::{BufRead, BufReader};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/releases", listener.local_addr().unwrap());
+    let location = format!("{base}/tag/{latest}");
+    let dir = dir.to_path_buf();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            let _ = reader.read_line(&mut request);
+            let mut header = String::new();
+            while reader.read_line(&mut header).unwrap_or(0) > 2 {
+                header.clear();
+            }
+            let path = request.split_whitespace().nth(1).unwrap_or_default();
+            let (status, extra, body) = if path == "/releases/latest" {
+                ("302 Found", format!("Location: {location}\r\n"), Vec::new())
+            } else {
+                match path
+                    .strip_prefix("/releases/")
+                    .and_then(|p| std::fs::read(dir.join(p)).ok())
+                {
+                    Some(body) => ("200 OK", String::new(), body),
+                    None => ("404 Not Found", String::new(), Vec::new()),
+                }
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&[head.into_bytes(), body].concat());
+        }
+    });
+    base
+}
+
+impl Installed {
+    fn self_update(&self, base: &str, args: &[&str]) -> std::process::Output {
+        self.command(&[&["self-update"], args].concat())
+            .env("ASTERISM_RELEASE_URL", base)
+            .env("ASTERISM_TEST_VERSION", "1.0.0")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn hello(&self) -> serde_json::Value {
+        self.call(
+            "hello",
+            serde_json::json!({"proto_version": asterism_proto::PROTO_VERSION, "client_kind": "cli"}),
+        )
+    }
+
+    fn current(&self) -> std::path::PathBuf {
+        std::fs::read_link(self.dir().join("bin/current")).unwrap()
+    }
+
+    fn bin_entries(&self) -> Vec<String> {
+        let mut entries: Vec<String> = std::fs::read_dir(self.dir().join("bin"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        entries
+    }
+}
+
+#[test]
+fn self_update_installs_new_version() {
+    let installed = Installed::new();
+    installed.setup();
+    let release = fake_release("v99.0.0", Fake::Good);
+    let base = serve_release(release.path(), "v99.0.0");
+
+    let out = installed.self_update(&base, &["--yes"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let key = test_install_key();
+    assert_eq!(installed.current(), Path::new(&key));
+    let mut expected = vec![key.clone(), "current".to_string()];
+    expected.sort();
+    assert_eq!(installed.bin_entries(), expected);
+    let key_dir = installed.dir().join("bin").join(&key);
+    assert!(key_dir.join("ok").exists());
+    assert!(key_dir.join("web/mobile.html").exists());
+    let hello = installed.hello();
+    assert_eq!(
+        Path::new(hello["exe"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        key_dir.join("asterismd").canonicalize().unwrap()
+    );
+}
+
+#[test]
+fn self_update_rejects_checksum_mismatch() {
+    let installed = Installed::new();
+    installed.setup();
+    let pid = installed.hello()["pid"].clone();
+    let release = fake_release("v99.0.0", Fake::Tampered);
+    let base = serve_release(release.path(), "v99.0.0");
+
+    let out = installed.self_update(&base, &["--yes", "--version", "99.0.0"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("checksum mismatch"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(installed.current(), Path::new("k1"));
+    assert_eq!(installed.bin_entries(), ["current", "k1"]);
+    let leftovers: Vec<_> = std::fs::read_dir(installed.dir().join("tmp"))
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(
+        !leftovers
+            .iter()
+            .any(|n| n.to_string_lossy().ends_with(".tar.gz")),
+        "{leftovers:?}"
+    );
+    assert_eq!(installed.hello()["pid"], pid);
+}
+
+#[test]
+fn self_update_rolls_back_when_the_new_server_fails() {
+    let installed = Installed::new();
+    installed.setup();
+    let release = fake_release("v99.0.0", Fake::BrokenDaemon);
+    let base = serve_release(release.path(), "v99.0.0");
+
+    let out = installed.self_update(&base, &["--yes"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("rolled back to k1"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(installed.current(), Path::new("k1"));
+    assert_eq!(installed.bin_entries(), ["current", "k1"]);
+    assert_eq!(
+        Path::new(installed.hello()["exe"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        installed
+            .key_dir()
+            .join("asterismd")
+            .canonicalize()
+            .unwrap()
+    );
+}
+
+#[test]
+fn self_update_refuses_running_sessions_without_yes() {
+    let installed = Installed::new();
+    installed.setup();
+    let task = installed
+        .command(&["--json", "task", "new", "--no-agent", "busy work"])
+        .output()
+        .unwrap();
+    let task = json_stdout(&task)["task"]["id"].to_string();
+    let session = installed
+        .command(&[
+            "--json", "session", "start", &task, "--", "sh", "-c", "sleep 30",
+        ])
+        .output()
+        .unwrap();
+    let session = json_stdout(&session)["id"].to_string();
+    let pid = installed.hello()["pid"].clone();
+    let release = fake_release("v99.0.0", Fake::Good);
+    let base = serve_release(release.path(), "v99.0.0");
+
+    let out = installed.self_update(&base, &[]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(
+        err.contains("sessions are running; re-run with --yes to restart anyway"),
+        "{err}"
+    );
+    assert!(err.contains(&format!("session {session}")), "{err}");
+    assert!(err.contains("busy work"), "{err}");
+    assert_eq!(installed.current(), Path::new("k1"));
+    assert_eq!(installed.hello()["pid"], pid);
+}
+
+#[test]
+fn self_update_refuses_managed_install() {
+    let installed = Installed::new();
+    std::fs::write(installed.dir().join("managed"), "mac\n").unwrap();
+    let out = installed.self_update("http://127.0.0.1:9/releases", &["--yes"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("managed by mac; update it there"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn self_update_refuses_outside_layout() {
+    let node = Node::new();
+    let out = node.cmd(&["self-update", "--yes"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out)
+            .contains("this server isn't a standalone install; use the desktop app's updater"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!node.home().join("asterismd.sock").exists());
+}
+
+#[test]
+fn self_update_reports_up_to_date() {
+    let installed = Installed::new();
+    let release = fake_release("v99.0.0", Fake::Good);
+    let base = serve_release(release.path(), "v99.0.0");
+    let out = installed
+        .command(&["self-update"])
+        .env("ASTERISM_RELEASE_URL", &base)
+        .env("ASTERISM_TEST_VERSION", "99.0.0")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("already up to date"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn self_update_refuses_another_server_in_the_home() {
+    let installed = Installed::new();
+    let mut other = installed.start_foreign_daemon();
+    let release = fake_release("v99.0.0", Fake::Good);
+    let base = serve_release(release.path(), "v99.0.0");
+    let out = installed.self_update(&base, &["--yes"]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("another Asterism server ("), "{err}");
+    assert!(err.contains(") uses ~/.asterism; stop it first"), "{err}");
+    assert_eq!(installed.bin_entries(), ["k1"]);
+    assert!(other.try_wait().unwrap().is_none());
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+#[test]
+fn self_update_switches_the_server_left_on_an_older_install() {
+    let installed = Installed::new();
+    installed.setup();
+    let k2 = installed.dir().join("bin/k2");
+    std::fs::create_dir_all(&k2).unwrap();
+    for name in ["asterism", "asterismd"] {
+        std::fs::copy(installed.key_dir().join(name), k2.join(name)).unwrap();
+    }
+    let exe = |installed: &Installed| {
+        Path::new(installed.hello()["exe"].as_str().unwrap())
+            .canonicalize()
+            .unwrap()
+    };
+
+    let out = installed
+        .command_in("k2", &["server", "setup", "--no-service"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out)
+            .contains("restart pending: run `asterism self-update` to switch the running server"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(installed.current(), Path::new("k2"));
+    assert_eq!(
+        exe(&installed),
+        installed
+            .key_dir()
+            .join("asterismd")
+            .canonicalize()
+            .unwrap()
     );
 
-    assert!(node.cmd(&["machine", "remove", "vm"]).status.success());
-    assert_eq!(node.json(&["machine", "list"]), serde_json::json!([]));
+    let release = fake_release("v99.0.0", Fake::Good);
+    let base = serve_release(release.path(), "v99.0.0");
+    let out = installed
+        .command_in("k2", &["self-update", "--yes"])
+        .env("ASTERISM_RELEASE_URL", &base)
+        .env("ASTERISM_TEST_VERSION", "99.0.0")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("already up to date"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        exe(&installed),
+        k2.join("asterismd").canonicalize().unwrap()
+    );
+    assert_eq!(installed.bin_entries(), ["current", "k2"]);
+}
+
+#[test]
+fn self_update_refuses_an_older_latest_release_unless_asked() {
+    let installed = Installed::new();
+    installed.setup();
+    let release = fake_release("v0.9.0", Fake::Good);
+    let base = serve_release(release.path(), "v0.9.0");
+
+    let out = installed.self_update(&base, &["--yes"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains(
+            "the latest release (0.9.0) is older than this server (1.0.0); pass --version 0.9.0 to downgrade"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(installed.bin_entries(), ["current", "k1"]);
+
+    let out = installed.self_update(&base, &["--yes", "--version", "0.9.0"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(installed.current(), Path::new(&test_install_key()));
 }

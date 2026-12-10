@@ -14,13 +14,13 @@ nav = [
     "guide/sessions.md",
     "guide/settings.md",
     "guide/remote-access.md",
+    "guide/mobile.md",
     "guide/machines.md",
-    "guide/plugins.md",
+    "guide/integrations.md",
   ] },
   { "Developer" = [
     "developer/architecture.md",
     "developer/building.md",
-    "developer/writing-plugins.md",
   ] },
   { "Changelog" = "changelog.md" },
 ]

@@ -5,7 +5,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/', 'dist-mobile/', 'src-tauri/'] },
+  { ignores: ['dist/', 'dist-mobile/', 'dist-native/', 'src-tauri/'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   ...vue.configs['flat/recommended'],

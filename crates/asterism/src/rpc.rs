@@ -1,6 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use asterism_proto::rpc::{ErrorKind, Request, Response, RpcError};
@@ -13,15 +12,12 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::Instant;
 
 use crate::daemon::Daemon;
 use crate::error::{Error, Result};
 use crate::lock;
-use crate::machines;
-use crate::plugins::process::HostFn;
 use crate::remote;
 
 const MAX_OUTPUT_FRAME: usize = 64 * 1024;
@@ -35,26 +31,26 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 pub enum Peer {
     Local,
     Remote { device_id: i64 },
-    Machine { machine_id: i64 },
 }
 
 const REMOTE_DENIED: &[&str] = &[
     method::SHUTDOWN,
     method::SESSION_HOOK,
     method::SESSION_OPEN_URL,
-    method::PROJECT_ENSURE,
 ];
 
-/// A leaked device token must not be able to stop the daemon, rotate itself or reach other hosts.
-fn remote_denied(method_name: &str, params: &Value) -> bool {
+/// Machine methods a paired client needs to reach the managed servers directly.
+const REMOTE_MACHINE_ALLOWED: &[&str] = &[
+    method::MACHINE_LIST,
+    method::MACHINE_PAIR,
+    method::MACHINE_WAKE,
+];
+
+/// A leaked device token must not stop the daemon, rotate itself or manage hosts, though `machine.pair` lets it mint devices on managed servers.
+fn remote_denied(method_name: &str) -> bool {
     REMOTE_DENIED.contains(&method_name)
-        // Positional params could carry `provider_machine` too, so only null or an object without it pass.
-        || (method_name == method::TASK_CREATE
-            && params.as_object().map_or(!params.is_null(), |o| {
-                o.get("provider_machine").is_some_and(|p| !p.is_null())
-            }))
         || method_name.starts_with("remote.")
-        || method_name.starts_with("machine.")
+        || (method_name.starts_with("machine.") && !REMOTE_MACHINE_ALLOWED.contains(&method_name))
         || method_name.starts_with("machine_provider.")
 }
 
@@ -63,107 +59,6 @@ struct Conn {
     out: mpsc::Sender<String>,
     forwarders: Mutex<HashMap<String, JoinHandle<()>>>,
     peer: Peer,
-    /// Set once the hub registers this connection as a machine daemon's uplink.
-    uplink: OnceLock<Arc<Uplink>>,
-}
-
-/// The hub's connection on a machine daemon; the machine's calls to the hub go out over it.
-pub(crate) struct Uplink {
-    out: mpsc::Sender<String>,
-    next_id: AtomicU64,
-    /// `None` once the connection is gone, so no call can start waiting on it afterwards.
-    pending: Mutex<Option<HashMap<u64, oneshot::Sender<Response>>>>,
-    last_line: Mutex<Instant>,
-    timeout: Duration,
-}
-
-impl Uplink {
-    fn resolve(&self, line: &str) {
-        let Ok(response) = serde_json::from_str::<Response>(line) else {
-            return;
-        };
-        if let Some(tx) = lock(&self.pending)
-            .as_mut()
-            .and_then(|pending| pending.remove(&response.id))
-        {
-            let _ = tx.send(response);
-        }
-    }
-
-    /// A half-open link never reaches EOF, so silence past this instant counts as the hub being gone.
-    fn deadline(&self) -> Instant {
-        *lock(&self.last_line) + self.timeout
-    }
-
-    fn forget(&self, id: u64) {
-        if let Some(pending) = lock(&self.pending).as_mut() {
-            pending.remove(&id);
-        }
-    }
-
-    /// Drops every waiting call's sender, which fails it with `MachineOffline`.
-    pub(crate) fn close(&self) {
-        lock(&self.pending).take();
-    }
-}
-
-fn hub_offline() -> Error {
-    Error::new(ErrorKind::MachineOffline, "the hub is not connected")
-}
-
-/// Sends one call up to the hub and waits for its answer for as long as the uplink lives and keeps talking.
-async fn forward(daemon: &Daemon, method_name: &str, params: Value) -> Result<Value> {
-    let uplink = daemon.uplink().ok_or_else(hub_offline)?;
-    if uplink.deadline() <= Instant::now() {
-        return Err(hub_offline());
-    }
-    let id = uplink.next_id.fetch_add(1, Ordering::Relaxed);
-    let (tx, mut rx) = oneshot::channel();
-    lock(&uplink.pending)
-        .as_mut()
-        .ok_or_else(hub_offline)?
-        .insert(id, tx);
-    let line = serde_json::to_string(&Request::new(id, method_name, params))
-        .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
-    uplink.out.send(line).await.map_err(|_| hub_offline())?;
-    let response = loop {
-        tokio::select! {
-            response = &mut rx => break response.map_err(|_| hub_offline())?,
-            () = tokio::time::sleep_until(uplink.deadline()) => {
-                if uplink.deadline() <= Instant::now() {
-                    uplink.forget(id);
-                    return Err(hub_offline());
-                }
-            }
-        }
-    };
-    match response.error {
-        Some(e) => Err(Error::new(e.kind(), e.message)),
-        None => Ok(response.result.unwrap_or(Value::Null)),
-    }
-}
-
-/// On a machine, hub-owned calls from local clients go to the hub; the uplink's own calls never do, or they would loop.
-fn forwards(daemon: &Daemon, conn: &Conn, method_name: &str) -> bool {
-    daemon.role() == Role::Machine
-        && conn.uplink.get().is_none()
-        && method_name != method::HELLO
-        && machines::peer::machine_allowed(method_name)
-}
-
-const HUB_PROJECT_METHODS: &[&str] = &[
-    method::PROJECT_ADD,
-    method::PROJECT_REMOVE,
-    method::PROJECT_UPDATE,
-    method::PROJECT_SET_DEFAULT_MACHINE,
-    method::PROJECT_WORKTREES,
-];
-
-/// A CLI on a machine works with hub project ids, which mean nothing to these machine-local methods.
-fn refuses_project_call(daemon: &Daemon, conn: &Conn, method_name: &str) -> bool {
-    daemon.role() == Role::Machine
-        && conn.uplink.get().is_none()
-        && HUB_PROJECT_METHODS.contains(&method_name)
 }
 
 impl Conn {
@@ -241,7 +136,6 @@ pub async fn run_conn(
         out,
         forwarders: Mutex::new(HashMap::new()),
         peer,
-        uplink: OnceLock::new(),
     });
     // Dropping the set on disconnect aborts in-flight requests such as an unbounded `wait`.
     let mut requests = JoinSet::new();
@@ -251,20 +145,9 @@ pub async fn run_conn(
     }
     requests.shutdown().await;
     conn.stop_all();
-    if let Some(uplink) = conn.uplink.get() {
-        uplink.close();
-    }
 }
 
 async fn handle_line(daemon: Arc<Daemon>, conn: Arc<Conn>, line: String) {
-    if let Some(uplink) = conn.uplink.get() {
-        *lock(&uplink.last_line) = Instant::now();
-        // Lines without a method are the hub's answers to calls this machine forwarded.
-        if serde_json::from_str::<Value>(&line).is_ok_and(|v| v.get("method").is_none()) {
-            uplink.resolve(&line);
-            return;
-        }
-    }
     let request = match serde_json::from_str::<Request>(&line) {
         Ok(request) => request,
         Err(e) => {
@@ -277,18 +160,7 @@ async fn handle_line(daemon: Arc<Daemon>, conn: Arc<Conn>, line: String) {
         }
     };
     let id = request.id;
-    if let Peer::Machine { machine_id } = conn.peer {
-        let response =
-            match machines::peer::dispatch(&daemon, machine_id, &request.method, request.params)
-                .await
-            {
-                Ok(result) => Response::ok(id, result),
-                Err(e) => Response::err(id, e.into()),
-            };
-        conn.send(&response).await;
-        return;
-    }
-    if matches!(conn.peer, Peer::Remote { .. }) && remote_denied(&request.method, &request.params) {
+    if matches!(conn.peer, Peer::Remote { .. }) && remote_denied(&request.method) {
         let message = format!("{} is not available remotely", request.method);
         conn.send(&Response::err(
             id,
@@ -301,16 +173,7 @@ async fn handle_line(daemon: Arc<Daemon>, conn: Arc<Conn>, line: String) {
         attach(&daemon, &conn, id, request.params).await;
         return;
     }
-    let result = if forwards(&daemon, &conn, &request.method) {
-        forward(&daemon, &request.method, request.params).await
-    } else if refuses_project_call(&daemon, &conn, &request.method) {
-        Err(Error::new(
-            ErrorKind::InvalidParams,
-            "project commands are not available inside a remote session",
-        ))
-    } else {
-        dispatch(&daemon, &conn, request).await
-    };
+    let result = dispatch(&daemon, &conn, request).await;
     let response = match result {
         Ok(result) => Response::ok(id, result),
         Err(e) => Response::err(id, e.into()),
@@ -322,21 +185,11 @@ async fn handle_line(daemon: Arc<Daemon>, conn: Arc<Conn>, line: String) {
 async fn attach(daemon: &Arc<Daemon>, conn: &Conn, id: u64, raw: Value) {
     let result = async {
         let p = params::<SessionIdParams>(raw)?;
-        // Each attach subscribes on its own, so one connection's detach never ends another's stream.
-        let (result, rx) = match daemon.remote_session(p.session_id)? {
-            Some((machine, remote)) => {
-                let (result, rx) = daemon.machines().attach_output(machine, remote).await?;
-                (result, Output::Remote(rx))
-            }
-            None => {
-                let (snapshot, rx) = daemon.attach(p.session_id).await?;
-                let result = SessionAttachResult {
-                    snapshot: BASE64.encode(&snapshot.screen),
-                    rows: snapshot.rows,
-                    cols: snapshot.cols,
-                };
-                (result, Output::Local(rx))
-            }
+        let (snapshot, rx) = daemon.attach(p.session_id).await?;
+        let result = SessionAttachResult {
+            snapshot: BASE64.encode(&snapshot.screen),
+            rows: snapshot.rows,
+            cols: snapshot.cols,
         };
         Ok::<_, Error>((p.session_id, to_value(result)?, rx))
     }
@@ -425,35 +278,11 @@ async fn dispatch(daemon: &Arc<Daemon>, conn: &Conn, request: Request) -> Result
                     .set_delete_with_tasks(p.machine_id, p.delete_with_tasks)?,
             )
         }
-        method::MACHINE_TASKS => to_value(
-            daemon
-                .machines()
-                .tasks(params::<MachineIdParams>(raw)?.machine_id)?,
-        ),
         method::MACHINE_RETRY => {
             daemon
                 .machines()
                 .retry(params::<MachineIdParams>(raw)?.machine_id)
                 .await?;
-            Ok(Value::Null)
-        }
-        method::UPLINK_REGISTER => {
-            if daemon.role() != Role::Machine || conn.peer != Peer::Local {
-                return Err(Error::new(
-                    ErrorKind::Forbidden,
-                    "only the hub can register as a machine daemon's uplink",
-                ));
-            }
-            let uplink = conn.uplink.get_or_init(|| {
-                Arc::new(Uplink {
-                    out: conn.out.clone(),
-                    next_id: AtomicU64::new(1),
-                    pending: Mutex::new(Some(HashMap::new())),
-                    last_line: Mutex::new(Instant::now()),
-                    timeout: daemon.uplink_timeout(),
-                })
-            });
-            daemon.set_uplink(uplink);
             Ok(Value::Null)
         }
         method::MACHINE_UPDATE_PREVIEW => to_value(
@@ -469,6 +298,38 @@ async fn dispatch(daemon: &Arc<Daemon>, conn: &Conn, request: Request) -> Result
                 .await?;
             Ok(Value::Null)
         }
+        method::MACHINE_PAIR => {
+            let p: MachinePairParams = params(raw)?;
+            to_value(daemon.machines().pair(p.machine_id, &p.name).await?)
+        }
+        method::MACHINE_WAKE => {
+            let id = params::<MachineIdParams>(raw)?.machine_id;
+            let machines = daemon.machines();
+            machines.wake(id).await?;
+            let machine = machines.get(id)?;
+            if machine.status.state != MachineState::Ready {
+                return Err(Error::new(
+                    ErrorKind::MachineOffline,
+                    format!("machine {} is not ready", machine.name),
+                ));
+            }
+            to_value(machine)
+        }
+        method::MACHINE_PROVISION => {
+            let p: MachineProvisionParams = params(raw)?;
+            to_value(
+                daemon
+                    .provision_detached(p.provider, p.vm, p.activity_token)
+                    .await?,
+            )
+        }
+        method::MACHINE_DISCARD => {
+            daemon
+                .machines()
+                .discard(params::<MachineIdParams>(raw)?.machine_id)
+                .await?;
+            Ok(Value::Null)
+        }
         method::MACHINE_TEST => to_value(
             daemon
                 .machines()
@@ -479,7 +340,7 @@ async fn dispatch(daemon: &Arc<Daemon>, conn: &Conn, request: Request) -> Result
     }
 }
 
-/// Every method that does not need the client connection; plugins reach these through the host API.
+/// Every method that does not need the client connection.
 pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value) -> Result<Value> {
     match method_name {
         method::HELLO => to_value(daemon.hello(params(raw)?)?),
@@ -492,89 +353,13 @@ pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value
             daemon.remove_project(params::<ProjectIdParams>(raw)?.project_id)?;
             Ok(Value::Null)
         }
-        method::STORE_LIST => to_value(daemon.store_list()),
-        method::STORE_ADD => to_value(
-            daemon
-                .store_add(&params::<StoreAddParams>(raw)?.source)
-                .await?,
-        ),
-        method::STORE_REMOVE => {
-            let p: StoreRemoveParams = params(raw)?;
-            daemon.store_remove(&p.name, p.uninstall_plugins).await?;
-            Ok(Value::Null)
+        method::INTEGRATION_LIST => to_value(daemon.integration_list()?),
+        method::INTEGRATION_SETTINGS => {
+            to_value(daemon.integration_settings(&params::<IntegrationNameParams>(raw)?.name)?)
         }
-        method::STORE_REFRESH => {
-            daemon
-                .refresh_stores(params::<StoreRefreshParams>(raw)?.name.as_deref())
-                .await?;
-            Ok(Value::Null)
-        }
-        method::STORE_SET_AUTO_UPDATE => {
-            daemon
-                .set_auto_update(params::<AutoUpdateParams>(raw)?.enabled)
-                .await?;
-            Ok(Value::Null)
-        }
-        method::PLUGIN_SEARCH => {
-            to_value(daemon.plugin_search(&params::<PluginSearchParams>(raw)?)?)
-        }
-        method::PLUGIN_DETAILS => {
-            let p: PluginRefParams = params(raw)?;
-            to_value(daemon.plugin_details(&p.store, &p.name).await?)
-        }
-        method::PLUGIN_INSTALL => {
-            let p: PluginInstallParams = params(raw)?;
-            to_value(
-                daemon
-                    .plugin_install(&p.store, &p.name, p.accept_permissions)
-                    .await?,
-            )
-        }
-        method::PLUGIN_UPDATE => {
-            let p: PluginUpdateParams = params(raw)?;
-            to_value(daemon.plugin_update(&p.name, p.accept_permissions).await?)
-        }
-        method::PLUGIN_ROLLBACK => to_value(
-            daemon
-                .plugin_rollback(&params::<PluginNameParams>(raw)?.name)
-                .await?,
-        ),
-        method::PLUGIN_UNINSTALL => {
-            daemon
-                .plugin_uninstall(&params::<PluginNameParams>(raw)?.name)
-                .await?;
-            Ok(Value::Null)
-        }
-        method::PLUGIN_SET_ENABLED => {
-            let p: PluginEnableParams = params(raw)?;
-            daemon.plugin_set_enabled(&p.name, p.enabled).await?;
-            Ok(Value::Null)
-        }
-        method::PLUGIN_UI_FILE => to_value(daemon.plugin_ui_file(params(raw)?)?),
-        method::PLUGIN_LIST => to_value(daemon.plugin_list()?),
-        method::PLUGIN_LINK => to_value(
-            daemon
-                .plugin_link(&params::<PluginPathParams>(raw)?.path)
-                .await?,
-        ),
-        method::PLUGIN_UNLINK => {
-            daemon
-                .plugin_unlink(&params::<PluginNameParams>(raw)?.name)
-                .await?;
-            Ok(Value::Null)
-        }
-        method::PLUGIN_RELOAD => {
-            daemon
-                .reload_plugins(params::<PluginReloadParams>(raw)?.name.as_deref())
-                .await?;
-            Ok(Value::Null)
-        }
-        method::PLUGIN_SETTINGS => {
-            to_value(daemon.plugin_settings(&params::<PluginNameParams>(raw)?.name)?)
-        }
-        method::PLUGIN_SET_SETTINGS => {
-            let p: PluginSetSettingsParams = params(raw)?;
-            daemon.set_plugin_settings(&p.name, &p.values).await?;
+        method::INTEGRATION_SET_SETTINGS => {
+            let p: IntegrationSetSettingsParams = params(raw)?;
+            daemon.set_integration_settings(&p.name, &p.values)?;
             Ok(Value::Null)
         }
         method::NODE_CONFIG_GET => {
@@ -628,9 +413,6 @@ pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value
             blocking(move || to_value(daemon.project_branches(id)?)).await
         }
         method::PROJECT_UPDATE => to_value(daemon.update_project(params(raw)?)?),
-        method::PROJECT_SET_DEFAULT_MACHINE => {
-            to_value(daemon.set_project_default_machine(params(raw)?)?)
-        }
         method::PROJECT_MOVE => to_value(daemon.move_project(params(raw)?)?),
         method::WORKSPACE_LIST => to_value(daemon.workspaces()?),
         method::WORKSPACE_CREATE => to_value(daemon.create_workspace(params(raw)?)?),
@@ -706,6 +488,24 @@ pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value
             blocking(move || {
                 let p: AgentConfigSetParams = params(raw)?;
                 daemon.set_agent_config(&p.agent, &p.config)?;
+                Ok(Value::Null)
+            })
+            .await
+        }
+        method::AGENT_PRESETS => to_value(crate::integrations::presets::agent_presets()),
+        method::CUSTOM_AGENT_SET => {
+            let daemon = daemon.clone();
+            blocking(move || {
+                let p: CustomAgentSetParams = params(raw)?;
+                daemon.set_custom_agent(&p.id, &p.agent, p.replace)?;
+                Ok(Value::Null)
+            })
+            .await
+        }
+        method::CUSTOM_AGENT_REMOVE => {
+            let daemon = daemon.clone();
+            blocking(move || {
+                daemon.remove_custom_agent(&params::<CustomAgentRemoveParams>(raw)?.id)?;
                 Ok(Value::Null)
             })
             .await
@@ -839,41 +639,6 @@ pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value
     }
 }
 
-const HOST_DENIED: &[&str] = &[
-    method::SHUTDOWN,
-    method::SUBSCRIBE,
-    method::SESSION_ATTACH,
-    method::SESSION_DETACH,
-];
-
-pub fn host_fn(daemon: Weak<Daemon>) -> HostFn {
-    Arc::new(move |_plugin: String, method_name: String, params: Value| {
-        let daemon = daemon.clone();
-        Box::pin(async move {
-            if method_name.starts_with("plugin.")
-                || method_name.starts_with("store.")
-                || method_name.starts_with("task_source.")
-                || method_name.starts_with("pr.")
-                || HOST_DENIED.contains(&method_name.as_str())
-            {
-                return Err(RpcError::new(
-                    ErrorKind::MethodNotFound,
-                    format!("{method_name} is not available to plugins"),
-                ));
-            }
-            let Some(daemon) = daemon.upgrade() else {
-                return Err(RpcError::new(
-                    ErrorKind::Internal,
-                    "the daemon is shutting down",
-                ));
-            };
-            dispatch_method(&daemon, &method_name, params)
-                .await
-                .map_err(Into::into)
-        })
-    })
-}
-
 async fn forward_events(mut rx: broadcast::Receiver<Event>, out: mpsc::Sender<String>) {
     loop {
         match rx.recv().await {
@@ -891,41 +656,22 @@ async fn forward_events(mut rx: broadcast::Receiver<Event>, out: mpsc::Sender<St
     }
 }
 
-/// A session's output: the local PTY, or this attach's own subscriber on the session's machine.
-enum Output {
-    Local(broadcast::Receiver<Vec<u8>>),
-    Remote(mpsc::Receiver<Vec<u8>>),
-}
-
-impl Output {
-    async fn recv(&mut self) -> Option<Vec<u8>> {
-        match self {
-            Output::Local(rx) => loop {
-                match rx.recv().await {
-                    Ok(chunk) => return Some(chunk),
-                    // ponytail: lagging drops bytes and garbles the client screen until it re-attaches.
-                    Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => return None,
-                }
-            },
-            Output::Remote(rx) => rx.recv().await,
-        }
-    }
-
-    fn try_recv(&mut self) -> Option<Vec<u8>> {
-        match self {
-            Output::Local(rx) => rx.try_recv().ok(),
-            Output::Remote(rx) => rx.try_recv().ok(),
-        }
-    }
-}
-
-async fn forward_output(session_id: i64, mut rx: Output, out: mpsc::Sender<String>) {
-    while let Some(mut frame) = rx.recv().await {
+async fn forward_output(
+    session_id: i64,
+    mut rx: broadcast::Receiver<Vec<u8>>,
+    out: mpsc::Sender<String>,
+) {
+    loop {
+        let mut frame = match rx.recv().await {
+            Ok(chunk) => chunk,
+            // ponytail: lagging drops bytes and garbles the client screen until it re-attaches.
+            Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Closed) => break,
+        };
         while frame.len() < MAX_OUTPUT_FRAME {
             match rx.try_recv() {
-                Some(more) => frame.extend_from_slice(&more),
-                None => break,
+                Ok(more) => frame.extend_from_slice(&more),
+                Err(_) => break,
             }
         }
         let event = Event::SessionOutput {
@@ -972,26 +718,22 @@ mod tests {
             method::MACHINE_UPDATE,
             method::MACHINE_UPDATE_PREVIEW,
             method::MACHINE_PROVIDER_LIST,
+            method::MACHINE_PROVISION,
+            method::MACHINE_DISCARD,
+            method::MACHINE_REMOVE,
         ] {
-            assert!(remote_denied(name, &Value::Null), "{name}");
+            assert!(remote_denied(name), "{name}");
         }
         for name in [
             method::HELLO,
             method::SUBSCRIBE,
             method::SESSION_SEND,
             method::TASK_CREATE,
+            method::MACHINE_LIST,
+            method::MACHINE_PAIR,
+            method::MACHINE_WAKE,
         ] {
-            assert!(!remote_denied(name, &Value::Null), "{name}");
+            assert!(!remote_denied(name), "{name}");
         }
-        let provider_task = serde_json::json!({"provider_machine": {"provider": "p"}});
-        assert!(remote_denied(method::TASK_CREATE, &provider_task));
-        assert!(remote_denied(
-            method::TASK_CREATE,
-            &serde_json::json!([1, "t"])
-        ));
-        assert!(!remote_denied(
-            method::TASK_CREATE,
-            &serde_json::json!({"title": "t"})
-        ));
     }
 }

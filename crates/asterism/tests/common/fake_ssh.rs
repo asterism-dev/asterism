@@ -3,6 +3,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use asterism_core::machines::install::Ssh;
+use asterism_proto::types::RemoteConfig;
 use tempfile::TempDir;
 
 /// A stand-in `ssh` that runs the remote command locally with `HOME` set to a temp dir.
@@ -32,6 +33,13 @@ if [ -f "$root/fail" ]; then
   echo "$line" >&2
   exit "$code"
 fi
+if [ -f "$root/fail_on" ]; then
+  case "$*" in *"$(cat "$root/fail_on")"*) echo "fake ssh: forced failure" >&2; exit 1 ;; esac
+fi
+if [ "$1" = -G ]; then
+  [ -f "$root/hostname" ] && echo "hostname $(cat "$root/hostname")"
+  exit 0
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
     -T) shift ;;
@@ -59,11 +67,6 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
         std::fs::create_dir_all(&bins).unwrap();
         symlink(env!("CARGO_BIN_EXE_asterismd"), bins.join("asterismd")).unwrap();
         symlink(env!("CARGO_BIN_EXE_asterism"), bins.join("asterism")).unwrap();
-        symlink(
-            env!("CARGO_BIN_EXE_asterism-plugin-claude"),
-            bins.join("asterism-plugin-claude"),
-        )
-        .unwrap();
         Self { root, home }
     }
 
@@ -92,6 +95,11 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
         .unwrap();
     }
 
+    /// Every later invocation whose command line contains `pattern` fails.
+    pub fn fail_on(&self, pattern: &str) {
+        std::fs::write(self.root.path().join("fail_on"), pattern).unwrap();
+    }
+
     pub fn recover(&self) {
         let _ = std::fs::remove_file(self.root.path().join("fail"));
         let _ = std::fs::remove_file(self.root.path().join("hang"));
@@ -116,6 +124,15 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
         std::fs::write(self.root.path().join("env"), format!("{name}={value}")).unwrap();
     }
 
+    /// `ssh -G` reports `hostname` for every destination, like a `Host` alias in `~/.ssh/config`.
+    pub fn set_hostname(&self, hostname: &str) {
+        std::fs::write(self.root.path().join("hostname"), hostname).unwrap();
+    }
+
+    pub fn calls(&self) -> String {
+        std::fs::read_to_string(self.root.path().join("calls")).unwrap_or_default()
+    }
+
     pub fn invocations(&self) -> usize {
         std::fs::read_to_string(self.root.path().join("calls"))
             .map_or(0, |calls| calls.lines().count())
@@ -127,6 +144,11 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
     }
 
     pub fn machine_home(&self) -> PathBuf {
+        self.home.join(".asterism")
+    }
+
+    /// Where machines added before managed servers keep their data.
+    pub fn old_machine_home(&self) -> PathBuf {
         self.home.join(".asterism-machine")
     }
 
@@ -145,7 +167,7 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
     }
 
     fn signal_link(&self, signal: &str) {
-        let pattern = format!("{}/bin/.*/asterism attach", self.machine_home().display());
+        let pattern = format!("{}/[^/]*/bin/.*/asterism attach", self.home.display());
         std::process::Command::new("pkill")
             .args([signal, "-f", &pattern])
             .status()
@@ -154,11 +176,15 @@ exec env -i $extra HOME={home} PATH="$PATH" sh -c "$*"
 
     /// Sends `shutdown` to the machine daemon, if one is listening.
     pub fn stop_daemon(&self) {
-        let socket = self.machine_home().join("asterismd.sock");
-        if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) {
-            let _ = stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\"}\n");
-            let _ = stream.read(&mut [0; 512]);
-        }
+        stop_daemon_in(&self.machine_home());
+    }
+}
+
+fn stop_daemon_in(home: &Path) {
+    let socket = home.join("asterismd.sock");
+    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) {
+        let _ = stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\"}\n");
+        let _ = stream.read(&mut [0; 512]);
     }
 }
 
@@ -166,6 +192,17 @@ impl Drop for FakeSsh {
     fn drop(&mut self) {
         // The machine daemon runs detached and would outlive the test.
         self.stop_daemon();
+        stop_daemon_in(&self.old_machine_home());
+    }
+}
+
+/// Managed servers listen on loopback with a free port, so parallel tests never fight over 0.0.0.0:7420.
+pub fn managed_remote() -> RemoteConfig {
+    RemoteConfig {
+        enabled: true,
+        bind: "127.0.0.1".into(),
+        port: 0,
+        ..RemoteConfig::default()
     }
 }
 

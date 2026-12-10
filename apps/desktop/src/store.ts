@@ -1,7 +1,8 @@
 import { reactive } from 'vue';
 import { upsertActivity } from './activity';
-import { api } from './api';
-import { updateCount } from './pluginsView';
+import { apiFor } from './api';
+import { projectWorkspaces } from './projects';
+import { entityKey, homeServer, keyOf, parseKey, setHomeServer, withServer } from './serverKey';
 import type {
   Activity,
   AgentInfo,
@@ -14,6 +15,7 @@ import type {
   PullRequest,
   Session,
   SessionStatus,
+  Subagent,
   Task,
   Workspace,
 } from './types';
@@ -32,6 +34,7 @@ export interface MenuItem {
   action: () => void;
   danger?: boolean;
   checked?: boolean;
+  disabled?: boolean;
 }
 export interface Toast {
   id: number;
@@ -43,32 +46,32 @@ export interface State {
   projects: Project[];
   workspaces: Workspace[];
   machines: Machine[];
-  /** Only the desktop app loads machines; elsewhere an empty list means unknown. */
-  machinesLoaded: boolean;
   activeWorkspace: number | null;
-  workspaceTasks: Record<number, number>;
+  /** Workspace id → entityKey of the task last selected there. */
+  workspaceTasks: Record<number, string>;
   tasks: Task[];
   sessions: Session[];
   agents: AgentInfo[];
-  pluginsVersion: number;
-  storesVersion: number;
-  pluginUpdates: number;
-  selectedTaskId: number | null;
-  selectedTab: Record<number, number>;
-  tabOrder: Record<number, number[]>;
+  /** Paired servers' agents by server id; the home server's are `agents`. */
+  serverAgents: Record<string, AgentInfo[]>;
+  // String-keyed maps below use `entityKey`; session ids in values belong to the key's server.
+  subagents: Record<string, Subagent[]>;
+  selectedTask: string | null;
+  selectedTab: Record<string, number>;
+  tabOrder: Record<string, number[]>;
   toasts: Toast[];
   menu: { x: number; y: number; items: MenuItem[] } | null;
-  newTaskFor: number | null;
+  newTaskFor: string | null;
   settingsOpen: boolean;
-  pluginSettingsRequest: string | null;
+  integrationsRequested: boolean;
   settingsDirty: boolean;
-  projectPage: number | null;
+  projectPage: string | null;
   tasksVersion: number;
-  collapsed: Record<number, boolean>;
+  collapsed: Record<string, boolean>;
   projectDialog: ProjectDialogTab | null;
-  prs: Record<number, PullRequest>;
-  prErrors: Record<number, string>;
-  reviewVersion: Record<number, number>;
+  prs: Record<string, PullRequest>;
+  prErrors: Record<string, string>;
+  reviewVersion: Record<string, number>;
   notifications: NotificationEntry[];
   notificationsOpen: boolean;
   activities: Activity[];
@@ -80,23 +83,21 @@ export function initialState(): State {
     projects: [],
     workspaces: [],
     machines: [],
-    machinesLoaded: false,
     activeWorkspace: null,
     workspaceTasks: {},
     tasks: [],
     sessions: [],
     agents: [],
-    pluginsVersion: 0,
-    storesVersion: 0,
-    pluginUpdates: 0,
-    selectedTaskId: null,
+    serverAgents: {},
+    subagents: {},
+    selectedTask: null,
     selectedTab: {},
     tabOrder: {},
     toasts: [],
     menu: null,
     newTaskFor: null,
     settingsOpen: false,
-    pluginSettingsRequest: null,
+    integrationsRequested: false,
     settingsDirty: false,
     projectPage: null,
     tasksVersion: 0,
@@ -134,42 +135,65 @@ export function aggregate(statuses: SessionStatus[]): SessionStatus | null {
   return best;
 }
 
-export function taskStatus(s: State, taskId: number): SessionStatus | null {
-  return aggregate(s.sessions.filter((x) => x.task_id === taskId).map((x) => x.status));
+const matches = (key: string) => {
+  const { server, id } = parseKey(key);
+  return (x: { server: string; id: number }) => x.server === server && x.id === id;
+};
+
+export const findTask = (s: State, key: string) => s.tasks.find(matches(key));
+export const findSession = (s: State, key: string) => s.sessions.find(matches(key));
+export const findProject = (s: State, key: string) => s.projects.find(matches(key));
+
+/** Dock panes only ever show the selected task, so their session ids belong to its server. */
+export function selectedSession(s: State, sessionId: number | undefined): Session | undefined {
+  if (s.selectedTask === null || sessionId === undefined) return undefined;
+  return findSession(s, entityKey(parseKey(s.selectedTask).server, sessionId));
 }
 
-export function taskSessions(s: State, taskId: number): Session[] {
-  const order = s.tabOrder[taskId] ?? [];
+export const sessionTaskKey = (x: Session) => entityKey(x.server, x.task_id);
+export const taskProjectKey = (t: Task) => entityKey(t.server, t.project_id);
+
+export function taskStatus(s: State, taskKey: string): SessionStatus | null {
+  return aggregate(s.sessions.filter((x) => sessionTaskKey(x) === taskKey).map((x) => x.status));
+}
+
+export function taskSessions(s: State, taskKey: string): Session[] {
+  const order = s.tabOrder[taskKey] ?? [];
   const position = (id: number) => {
     const i = order.indexOf(id);
     return i === -1 ? Number.POSITIVE_INFINITY : i;
   };
   return s.sessions
-    .filter((x) => x.task_id === taskId)
+    .filter((x) => sessionTaskKey(x) === taskKey)
     .sort((a, b) => position(a.id) - position(b.id) || a.id - b.id);
 }
 
 /** The tab a task shows: the chosen one if it still exists, else its first live session, else the diff. */
-export function activeTab(s: State, taskId: number): Tab {
-  const sessions = taskSessions(s, taskId);
-  const chosen = s.selectedTab[taskId];
+export function activeTab(s: State, taskKey: string): Tab {
+  const sessions = taskSessions(s, taskKey);
+  const chosen = s.selectedTab[taskKey];
   if (sessions.some((x) => x.id === chosen)) return chosen;
   return sessions.find((x) => x.status !== 'exited')?.id ?? sessions[0]?.id ?? null;
 }
 
+type ServerRef = { server: string; id: number };
+const byServerAndId = (a: ServerRef, b: ServerRef) =>
+  a.server < b.server ? -1 : a.server > b.server ? 1 : a.id - b.id;
+
 export function waitingSessions(s: State): Session[] {
-  const known = new Set(s.tasks.map((t) => t.id));
+  const known = new Set(s.tasks.map(keyOf));
   return s.sessions
-    .filter((x) => x.status === 'waiting_input' && known.has(x.task_id))
-    .sort((a, b) => a.id - b.id);
+    .filter((x) => x.status === 'waiting_input' && known.has(sessionTaskKey(x)))
+    .sort(byServerAndId);
 }
 
 export function nextWaiting(s: State): Session | null {
   const waiting = waitingSessions(s);
   if (!waiting.length) return null;
-  const tab = s.selectedTaskId === null ? undefined : s.selectedTab[s.selectedTaskId];
-  const current = tab ?? -1;
-  return waiting.find((x) => x.id > current) ?? waiting[0];
+  const tab = s.selectedTask === null ? undefined : s.selectedTab[s.selectedTask];
+  if (s.selectedTask === null || tab === undefined) return waiting[0];
+  const current = { server: parseKey(s.selectedTask).server, id: tab };
+  return waiting.find((x) => byServerAndId(x, current) > 0) ?? waiting[0];
 }
 
 const isActiveWaiting = (n: NotificationEntry) => n.kind === 'waiting' && n.resolved_at === null;
@@ -193,12 +217,14 @@ export function notificationBadgeCount(s: State): number {
 export function notificationTarget(
   s: State,
   n: NotificationEntry,
-): { session: Session } | { taskId: number } | null {
-  const taskId = n.task_id;
+): { session: Session } | { taskKey: string } | null {
+  if (n.task_id === null) return null;
+  const taskKey = entityKey(n.server, n.task_id);
   // Sessions of archived tasks are still listed, so the task decides whether the row is live.
-  if (taskId === null || !s.tasks.some((t) => t.id === taskId)) return null;
-  const session = s.sessions.find((x) => x.id === n.session_id);
-  return session ? { session } : { taskId };
+  if (!findTask(s, taskKey)) return null;
+  const session =
+    n.session_id === null ? undefined : findSession(s, entityKey(n.server, n.session_id));
+  return session ? { session } : { taskKey };
 }
 
 export function sessionLabel(session: Session): string {
@@ -207,36 +233,44 @@ export function sessionLabel(session: Session): string {
   return session.kind.argv[0] ?? 'command';
 }
 
-export function taskWorkspace(s: State, taskId: number): number | null {
-  const projectId = s.tasks.find((t) => t.id === taskId)?.project_id;
-  return s.projects.find((p) => p.id === projectId)?.workspace_id ?? null;
+/** Workspace ids are per server, so only the home server's workspaces are shown and switched between. */
+export const homeWorkspaces = (s: State) => s.workspaces.filter((w) => w.server === homeServer());
+
+export const agentsOf = (s: State, server: string) =>
+  server === homeServer() ? s.agents : (s.serverAgents[server] ?? []);
+
+export function taskWorkspace(s: State, taskKey: string): number | null {
+  const task = findTask(s, taskKey);
+  if (!task) return null;
+  return projectWorkspaces(s.projects, s.workspaces).get(taskProjectKey(task)) ?? null;
 }
 
 export function switchWorkspace(s: State, id: number) {
   if (s.activeWorkspace === id) return;
-  if (s.activeWorkspace !== null && s.selectedTaskId !== null)
-    s.workspaceTasks[s.activeWorkspace] = s.selectedTaskId;
+  if (s.activeWorkspace !== null && s.selectedTask !== null)
+    s.workspaceTasks[s.activeWorkspace] = s.selectedTask;
   s.activeWorkspace = id;
   s.projectPage = null;
   const remembered = s.workspaceTasks[id];
-  s.selectedTaskId =
+  s.selectedTask =
     remembered !== undefined && taskWorkspace(s, remembered) === id ? remembered : null;
   saveActiveWorkspace(id);
   saveWorkspaceTasks(s.workspaceTasks);
 }
 
 export function selectSession(s: State, session: Session) {
-  const ws = taskWorkspace(s, session.task_id);
+  const taskKey = sessionTaskKey(session);
+  const ws = taskWorkspace(s, taskKey);
   if (ws !== null) switchWorkspace(s, ws);
   s.projectPage = null;
-  s.selectedTaskId = session.task_id;
-  s.selectedTab[session.task_id] = session.id;
-  const projectId = s.tasks.find((t) => t.id === session.task_id)?.project_id;
-  if (projectId !== undefined) delete s.collapsed[projectId];
+  s.selectedTask = taskKey;
+  s.selectedTab[taskKey] = session.id;
+  const task = findTask(s, taskKey);
+  if (task) delete s.collapsed[taskProjectKey(task)];
 }
 
-function upsert<T extends { id: number }>(list: T[], item: T) {
-  const i = list.findIndex((x) => x.id === item.id);
+function upsert<T extends { server: string; id: number }>(list: T[], item: T) {
+  const i = list.findIndex((x) => x.server === item.server && x.id === item.id);
   if (i === -1) list.push(item);
   else list[i] = item;
 }
@@ -250,114 +284,132 @@ export function addSession(s: State, session: Session) {
   selectSession(s, session);
 }
 
-function dropTask(s: State, taskId: number) {
-  s.tasks = s.tasks.filter((t) => t.id !== taskId);
-  s.sessions = s.sessions.filter((x) => x.task_id !== taskId);
-  delete s.selectedTab[taskId];
-  delete s.tabOrder[taskId];
-  if (s.selectedTaskId === taskId) s.selectedTaskId = null;
+function dropTask(s: State, server: string, taskId: number) {
+  const key = entityKey(server, taskId);
+  s.tasks = s.tasks.filter((t) => keyOf(t) !== key);
+  s.sessions = s.sessions.filter((x) => sessionTaskKey(x) !== key);
+  delete s.selectedTab[key];
+  delete s.tabOrder[key];
+  if (s.selectedTask === key) s.selectedTask = null;
 }
 
-/** Applies a daemon event; returns the session that just started waiting for the user, if any. */
-export function applyEvent(s: State, event: NodeEvent): Session | null {
+/** Applies a daemon event from `server`; returns the session that just started waiting for the user, if any. */
+export function applyEvent(s: State, server: string, event: NodeEvent): Session | null {
+  const key = (id: number) => entityKey(server, id);
   switch (event.method) {
-    case 'plugins.changed':
-      s.pluginsVersion++;
+    case 'review.changed': {
+      const task = key(event.params.task_id);
+      s.reviewVersion[task] = (s.reviewVersion[task] ?? 0) + 1;
       return null;
-    case 'stores.changed':
-      s.storesVersion++;
-      return null;
-    case 'review.changed':
-      s.reviewVersion[event.params.task_id] = (s.reviewVersion[event.params.task_id] ?? 0) + 1;
-      return null;
+    }
     case 'pr.changed':
-      if (event.params.pr) s.prs[event.params.task_id] = event.params.pr;
-      else delete s.prs[event.params.task_id];
+      if (event.params.pr) s.prs[key(event.params.task_id)] = event.params.pr;
+      else delete s.prs[key(event.params.task_id)];
       return null;
     case 'session.status_changed': {
-      const session = s.sessions.find((x) => x.id === event.params.session_id);
+      const session = findSession(s, key(event.params.session_id));
       if (!session) return null;
       const started = session.status !== 'waiting_input' && event.params.status === 'waiting_input';
       session.status = event.params.status;
       return started ? session : null;
     }
     case 'session.changed':
-      upsert(s.sessions, event.params);
+      upsert(s.sessions, withServer(server, event.params));
       return null;
     case 'session.removed': {
-      const removed = s.sessions.find((x) => x.id === event.params.session_id);
+      const removed = findSession(s, key(event.params.session_id));
       if (!removed) return null;
-      s.sessions = s.sessions.filter((x) => x.id !== removed.id);
-      const order = s.tabOrder[removed.task_id];
-      if (order) s.tabOrder[removed.task_id] = order.filter((id) => id !== removed.id);
-      if (s.selectedTab[removed.task_id] === removed.id) delete s.selectedTab[removed.task_id];
+      s.sessions = s.sessions.filter((x) => x !== removed);
+      delete s.subagents[keyOf(removed)];
+      const task = sessionTaskKey(removed);
+      const order = s.tabOrder[task];
+      if (order) s.tabOrder[task] = order.filter((id) => id !== removed.id);
+      if (s.selectedTab[task] === removed.id) delete s.selectedTab[task];
       return null;
     }
     case 'task.changed':
       s.tasksVersion++;
-      if (event.params.archived) dropTask(s, event.params.id);
-      else upsert(s.tasks, event.params);
+      if (event.params.archived) dropTask(s, server, event.params.id);
+      else upsert(s.tasks, withServer(server, event.params));
       return null;
     case 'task.removed':
       s.tasksVersion++;
-      dropTask(s, event.params.task_id);
+      dropTask(s, server, event.params.task_id);
       return null;
     case 'workspace.changed':
-      upsert(s.workspaces, event.params);
+      upsert(s.workspaces, withServer(server, event.params));
       s.workspaces.sort((a, b) => a.position - b.position || a.id - b.id);
       return null;
     case 'workspace.removed':
-      s.workspaces = s.workspaces.filter((w) => w.id !== event.params.workspace_id);
-      if (s.activeWorkspace === event.params.workspace_id)
-        s.activeWorkspace = resolveWorkspace(s.workspaces, null);
+      s.workspaces = s.workspaces.filter(
+        (w) => !(w.server === server && w.id === event.params.workspace_id),
+      );
+      if (server === homeServer() && s.activeWorkspace === event.params.workspace_id)
+        s.activeWorkspace = resolveWorkspace(homeWorkspaces(s), null);
       return null;
     case 'project.changed': {
-      upsert(s.projects, event.params);
-      if (s.activeWorkspace !== null && event.params.workspace_id !== s.activeWorkspace) {
-        const selected = s.tasks.find((t) => t.id === s.selectedTaskId);
-        if (selected?.project_id === event.params.id) s.selectedTaskId = null;
-        if (s.projectPage === event.params.id) s.projectPage = null;
+      const project = withServer(server, event.params);
+      upsert(s.projects, project);
+      const workspace = projectWorkspaces(s.projects, s.workspaces).get(keyOf(project));
+      if (s.activeWorkspace !== null && workspace !== s.activeWorkspace) {
+        const selected = s.selectedTask === null ? undefined : findTask(s, s.selectedTask);
+        if (selected && taskProjectKey(selected) === keyOf(project)) s.selectedTask = null;
+        if (s.projectPage === keyOf(project)) s.projectPage = null;
       }
       return null;
     }
-    case 'project.removed':
-      if (s.projectPage === event.params.project_id) s.projectPage = null;
-      s.projects = s.projects.filter((p) => p.id !== event.params.project_id);
-      for (const t of s.tasks.filter((t) => t.project_id === event.params.project_id))
-        dropTask(s, t.id);
+    case 'project.removed': {
+      const project = key(event.params.project_id);
+      if (s.projectPage === project) s.projectPage = null;
+      s.projects = s.projects.filter((p) => keyOf(p) !== project);
+      for (const t of s.tasks.filter((t) => taskProjectKey(t) === project))
+        dropTask(s, server, t.id);
       return null;
+    }
     case 'session.open_url':
-    case 'subagent.started':
-    case 'subagent.updated':
       return null;
+    case 'subagent.started':
+    case 'subagent.updated': {
+      const session = key(event.params.session_id);
+      const subagent = withServer(server, event.params.subagent);
+      const list = s.subagents[session] ?? [];
+      s.subagents[session] = [...list.filter((x) => x.id !== subagent.id), subagent];
+      return null;
+    }
     case 'notification.changed':
-      upsert(s.notifications, event.params);
+      upsert(s.notifications, withServer(server, event.params));
       return null;
     case 'activity.changed':
-      s.activities = upsertActivity(s.activities, event.params);
+      s.activities = upsertActivity(s.activities, withServer(server, event.params));
       return null;
     case 'machine.changed':
-      upsert(s.machines, event.params);
+      upsert(s.machines, withServer(server, event.params));
       return null;
     case 'machine.removed':
-      s.machines = s.machines.filter((m) => m.id !== event.params.machine_id);
+      s.machines = s.machines.filter(
+        (m) => !(m.server === server && m.id === event.params.machine_id),
+      );
       return null;
     case 'notification.removed':
-      s.notifications = s.notifications.filter((n) => n.id !== event.params.id);
+      s.notifications = s.notifications.filter(
+        (n) => !(n.server === server && n.id === event.params.id),
+      );
       return null;
   }
 }
 
-/** A project list replaces only that project's error; the full list (`null`) replaces everything. */
-export function applyPrList(s: State, list: PrList, projectId: number | null) {
+/** A project list replaces only that project's error; the full list (`null`) replaces everything from `server`. */
+export function applyPrList(s: State, server: string, list: PrList, projectId: number | null) {
+  const key = (id: number) => entityKey(server, id);
   if (projectId === null) {
-    s.prs = {};
-    s.prErrors = {};
+    const fromServer = (k: string) => parseKey(k).server === server;
+    for (const k of Object.keys(s.prs).filter(fromServer)) delete s.prs[k];
+    for (const k of Object.keys(s.prErrors).filter(fromServer)) delete s.prErrors[k];
   } else {
-    delete s.prErrors[projectId];
+    delete s.prErrors[key(projectId)];
   }
-  for (const p of list.prs) s.prs[p.task_id] = p.pr;
-  for (const e of list.errors) s.prErrors[e.project_id] = e.message;
+  for (const p of list.prs) s.prs[key(p.task_id)] = p.pr;
+  for (const e of list.errors) s.prErrors[key(e.project_id)] = e.message;
 }
 
 export function showMenu(event: MouseEvent, items: MenuItem[]) {
@@ -376,12 +428,30 @@ export function toast(message: string) {
   }, TOAST_MS);
 }
 
-/** Daemons without plugin stores leave the badge at zero. */
-export async function refreshPluginUpdates() {
-  state.pluginUpdates = updateCount(await api.plugins());
+/** Merges into what events already delivered, which is newer than the reply. */
+export async function loadSubagents(sessionKey: string) {
+  const { server, id } = parseKey(sessionKey);
+  const loaded = (await apiFor(server).subagents(id)).map((x) => withServer(server, x));
+  const current = state.subagents[sessionKey] ?? [];
+  state.subagents[sessionKey] = [
+    ...loaded.filter((x) => !current.some((c) => c.id === x.id)),
+    ...current,
+  ];
 }
 
-export async function refresh() {
+/** Sets the home server's id; a home daemon that comes back with a new id (e.g. upgraded) takes over what was loaded. */
+export function adoptHomeServer(id: string) {
+  const prev = homeServer();
+  setHomeServer(id);
+  if (prev === id) return;
+  const { projects, workspaces, machines, tasks, sessions, notifications, activities } = state;
+  for (const list of [projects, workspaces, machines, tasks, sessions, notifications, activities])
+    for (const x of list) if (x.server === prev) x.server = id;
+}
+
+/** Reloads `server`'s entities; other servers' entities stay. */
+export async function refreshServer(server: string) {
+  const api = apiFor(server);
   const [projects, workspaces, tasks, sessions, agents, notifications, activities] =
     await Promise.all([
       api.projects(),
@@ -392,24 +462,66 @@ export async function refresh() {
       api.notifications(),
       api.activities(),
     ]);
-  state.notifications = notifications;
-  state.activities = activities;
-  state.agents = agents;
-  state.projects = projects;
-  state.workspaces = workspaces;
-  state.activeWorkspace = resolveWorkspace(workspaces, loadActiveWorkspace());
-  state.workspaceTasks = loadWorkspaceTasks();
-  state.tasks = tasks;
-  state.sessions = sessions;
-  refreshPluginUpdates().catch(() => {});
+  const merge = <T extends { server: string }>(current: T[], fresh: Omit<T, 'server'>[]): T[] => [
+    ...current.filter((x) => x.server !== server),
+    ...fresh.map((x) => withServer(server, x) as T),
+  ];
+  state.notifications = merge(state.notifications, notifications);
+  state.activities = merge(state.activities, activities);
+  const home = server === homeServer();
+  if (home) state.agents = agents;
+  else state.serverAgents[server] = agents;
+  state.projects = merge(state.projects, projects);
+  state.workspaces = merge(state.workspaces, workspaces);
+  if (home) {
+    state.activeWorkspace = resolveWorkspace(homeWorkspaces(state), loadActiveWorkspace());
+    state.workspaceTasks = loadWorkspaceTasks();
+  }
+  state.tasks = merge(state.tasks, tasks);
+  state.sessions = merge(state.sessions, sessions);
   api
     .prList()
-    .then((l) => applyPrList(state, l, null))
+    .then((l) => applyPrList(state, server, l, null))
     .catch(() => {});
-  const inActive = (id: number) => taskWorkspace(state, id) === state.activeWorkspace;
-  if (state.selectedTaskId !== null && !inActive(state.selectedTaskId)) state.selectedTaskId = null;
-  if (state.selectedTaskId === null && state.activeWorkspace !== null) {
+  if (!home) {
+    // A paired server coming back must not move the user; only its own vanished task is let go.
+    if (state.selectedTask !== null && !findTask(state, state.selectedTask))
+      state.selectedTask = null;
+    return;
+  }
+  const inActive = (key: string) => taskWorkspace(state, key) === state.activeWorkspace;
+  if (state.selectedTask !== null && !inActive(state.selectedTask)) state.selectedTask = null;
+  if (state.selectedTask === null && state.activeWorkspace !== null) {
     const last = state.workspaceTasks[state.activeWorkspace];
-    if (last !== undefined && inActive(last)) state.selectedTaskId = last;
+    if (last !== undefined && inActive(last)) state.selectedTask = last;
   }
 }
+
+/** Forgets everything loaded from `server`. */
+export function dropServer(s: State, server: string) {
+  const keep = <T extends { server: string }>(list: T[]) => list.filter((x) => x.server !== server);
+  s.projects = keep(s.projects);
+  s.workspaces = keep(s.workspaces);
+  s.machines = keep(s.machines);
+  s.tasks = keep(s.tasks);
+  s.sessions = keep(s.sessions);
+  s.notifications = keep(s.notifications);
+  s.activities = keep(s.activities);
+  const fromServer = (k: string) => parseKey(k).server === server;
+  for (const map of [
+    s.subagents,
+    s.selectedTab,
+    s.tabOrder,
+    s.collapsed,
+    s.prs,
+    s.prErrors,
+    s.reviewVersion,
+  ])
+    for (const k of Object.keys(map).filter(fromServer)) delete map[k];
+  if (s.selectedTask !== null && fromServer(s.selectedTask)) s.selectedTask = null;
+  if (s.projectPage !== null && fromServer(s.projectPage)) s.projectPage = null;
+  if (s.newTaskFor !== null && fromServer(s.newTaskFor)) s.newTaskFor = null;
+  delete s.serverAgents[server];
+}
+
+export const refresh = () => refreshServer(homeServer());

@@ -3,7 +3,7 @@ import { Button, Checkbox } from '@asterism-dev/lumen';
 import { DiffModeEnum, DiffView, SplitSide } from '@git-diff-view/vue';
 import '@git-diff-view/vue/styles/diff-view-pure.css';
 import { computed, ref, shallowRef, watch } from 'vue';
-import { api, errorMessage } from '../../api';
+import { apiFor, errorMessage } from '../../api';
 import {
   blobIds,
   editorButtons,
@@ -18,6 +18,7 @@ import CommentEditor from './CommentEditor.vue';
 import ThreadView from './ThreadView.vue';
 
 const props = defineProps<{
+  server: string;
   taskId: number;
   file: FileDiff;
   index: number;
@@ -55,7 +56,9 @@ async function loadContents() {
   const ids = blobIds(patch);
   if (!open.value || !ids || contentsFor === patch) return;
   contentsFor = patch;
-  const c = await api.reviewFileContents(props.taskId, ids.old).catch(() => null);
+  const c = await apiFor(props.server)
+    .reviewFileContents(props.taskId, ids.old)
+    .catch(() => null);
   if (props.file.patch !== patch || c?.old == null) return;
   data.value = diffData(c.old);
 }
@@ -71,7 +74,12 @@ async function toggleViewed(viewed: boolean) {
   open.value = !viewed;
   viewedError.value = null;
   try {
-    await api.reviewSetViewed(props.taskId, props.review.source, props.file.path, viewed);
+    await apiFor(props.server).reviewSetViewed(
+      props.taskId,
+      props.review.source,
+      props.file.path,
+      viewed,
+    );
   } catch (e) {
     isViewed.value = !viewed;
     open.value = viewed;
@@ -86,7 +94,7 @@ async function comment(
   side: SplitSide,
   close: () => void,
 ) {
-  await api.reviewComment({
+  await apiFor(props.server).reviewComment({
     task_id: props.taskId,
     source: props.review.source,
     path: props.file.path,
@@ -154,6 +162,7 @@ async function comment(
         <ThreadView
           v-for="t in lineThreads as ReviewThread[]"
           :key="t.id"
+          :server="server"
           :task-id="taskId"
           :thread="t"
           :can-publish="review.source === 'pr' && review.reviews_supported"

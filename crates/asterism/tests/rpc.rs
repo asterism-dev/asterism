@@ -548,6 +548,48 @@ async fn agent_config_and_session_remove_are_routed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn custom_agent_methods_are_routed() {
+    let (_home, socket) = start_daemon().await;
+    let client = client(&socket).await;
+    let presets: serde_json::Value = client
+        .call(method::AGENT_PRESETS, serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(presets[0]["id"], "opencode");
+    let agent = CustomAgent {
+        binary: "sh".into(),
+        start: vec!["{binary}".into()],
+        ..Default::default()
+    };
+    let set = |id: &str| CustomAgentSetParams {
+        id: id.into(),
+        agent: agent.clone(),
+        replace: false,
+    };
+    client
+        .call::<_, ()>(method::CUSTOM_AGENT_SET, set("mine"))
+        .await
+        .unwrap();
+    let err = client
+        .call::<_, ()>(method::CUSTOM_AGENT_SET, set("claude"))
+        .await
+        .unwrap_err();
+    assert_eq!(rpc_kind(err), ErrorKind::InvalidParams);
+    let agents: Vec<AgentInfo> = client
+        .call(method::AGENT_LIST, serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert!(agents.iter().any(|a| a.name == "mine" && a.custom));
+    client
+        .call::<_, ()>(
+            method::CUSTOM_AGENT_REMOVE,
+            CustomAgentRemoveParams { id: "mine".into() },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn project_and_path_methods_are_routed() {
     let (_home, socket) = start_daemon().await;
     let client = client(&socket).await;

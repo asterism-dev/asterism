@@ -96,7 +96,7 @@ pub async fn run(daemon: Arc<Daemon>) {
         }
         let mut lookup_failed = status.state == RemoteState::Error;
         daemon.remote.set(status.clone());
-        let serving = axum::serve(listener, router(daemon.clone())).into_future();
+        let serving = axum::serve(listener, router(daemon.clone(), &config)).into_future();
         tokio::pin!(serving);
         let failure = loop {
             tokio::select! {
@@ -170,24 +170,37 @@ async fn bind(config: &RemoteConfig) -> Result<TcpListener, String> {
         .map_err(|e| format!("cannot listen on {addr}: {e}"))
 }
 
-fn router(daemon: Arc<Daemon>) -> Router {
+fn router(daemon: Arc<Daemon>, config: &RemoteConfig) -> Router {
     let assets = daemon
         .mobile_dir()
         .filter(|dir| dir.join("mobile.html").is_file())
         .map(Path::to_path_buf);
     let router = Router::new().route("/ws", get(upgrade));
     let router = match assets {
-        Some(dir) => router
-            // Hashed assets are cacheable, but a stale page would reference missing ones.
-            .merge(
-                Router::new()
-                    .route_service("/", ServeFile::new(dir.join("mobile.html")))
-                    .layer(SetResponseHeaderLayer::overriding(
-                        header::CACHE_CONTROL,
-                        HeaderValue::from_static("no-cache"),
-                    )),
-            )
-            .fallback_service(ServeDir::new(dir)),
+        Some(dir) => {
+            let web = dir.join("web.html");
+            let root = if config.web_ui && web.is_file() {
+                web.clone()
+            } else {
+                dir.join("mobile.html")
+            };
+            let pages = Router::new()
+                .route_service("/", ServeFile::new(root))
+                .route_service("/mobile.html", ServeFile::new(dir.join("mobile.html")));
+            // An explicit 404, or the ServeDir fallback would still serve the file.
+            let pages = if config.web_ui {
+                pages.route_service("/web.html", ServeFile::new(web))
+            } else {
+                pages.route("/web.html", get(|| async { StatusCode::NOT_FOUND }))
+            };
+            router
+                // Hashed assets are cacheable, but a stale page would reference missing ones.
+                .merge(pages.layer(SetResponseHeaderLayer::overriding(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("no-cache"),
+                )))
+                .fallback_service(ServeDir::new(dir))
+        }
         None => {
             router.fallback(|| async { (StatusCode::SERVICE_UNAVAILABLE, Html(MISSING_ASSETS)) })
         }
@@ -216,6 +229,13 @@ async fn upgrade(
         .on_upgrade(move |socket| serve_socket(daemon, socket, closing))
 }
 
+/// Webview origins of the paired apps; the token is still required.
+const APP_ORIGINS: &[&str] = &[
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+];
+
 /// Browsers always send `Origin` on WebSocket requests; non-browser clients may omit it.
 fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
@@ -224,9 +244,24 @@ fn same_origin(headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
         return false;
     };
-    origin
-        .to_str()
-        .is_ok_and(|o| o == format!("http://{host}") || o == format!("https://{host}"))
+    origin.to_str().is_ok_and(|o| {
+        o == format!("http://{host}")
+            || o == format!("https://{host}")
+            || APP_ORIGINS.contains(&o)
+            || loopback_origin(o)
+    })
+}
+
+/// The desktop app's dev build serves its page from a local Vite server.
+fn loopback_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let host = match rest.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host,
+        _ => rest,
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
 #[derive(Deserialize)]
@@ -356,5 +391,32 @@ mod tests {
             Some("http://100.1.2.3:7421"),
             "100.1.2.3:7420"
         )));
+        for app in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ] {
+            assert!(same_origin(&headers(Some(app), "100.1.2.3:7420")), "{app}");
+        }
+    }
+
+    #[test]
+    fn loopback_dev_origins_are_accepted() {
+        for o in [
+            "http://localhost:1420",
+            "http://localhost",
+            "http://127.0.0.1:1420",
+            "http://[::1]:1420",
+        ] {
+            assert!(same_origin(&headers(Some(o), "100.1.2.3:7420")), "{o}");
+        }
+        for o in [
+            "http://localhost.evil.example",
+            "http://localhost:1420.evil.example",
+            "https://evil.example/http://localhost",
+            "http://127.0.0.2:1420",
+        ] {
+            assert!(!same_origin(&headers(Some(o), "100.1.2.3:7420")), "{o}");
+        }
     }
 }

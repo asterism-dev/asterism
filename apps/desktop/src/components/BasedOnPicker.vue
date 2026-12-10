@@ -10,18 +10,21 @@ import {
   type ComboboxOption,
   type MenuItem,
 } from '@asterism-dev/lumen';
-import { api, errorMessage, RpcError } from '../api';
+import { apiFor, errorMessage, RpcError } from '../api';
+import { parseKey } from '../serverKey';
 import { issueStateClass, prDisabledReason } from '../taskForm';
 import { searchParams } from '../taskSources';
 import type { IssueDetails, IssueHit, PrHit, PrListState, TaskSourceInfo } from '../types';
 import ProviderIcon from './ProviderIcon.vue';
 
-const props = defineProps<{ projectId: number; sources: TaskSourceInfo[] }>();
+const props = defineProps<{ projectKey: string; sources: TaskSourceInfo[] }>();
+const project = computed(() => parseKey(props.projectKey));
+const api = () => apiFor(project.value.server);
 const kind = defineModel<'issue' | 'pr'>('kind', { required: true });
 const emit = defineEmits<{
   issue: [IssueDetails | null];
   pr: [PrHit | null];
-  openSettings: [plugin: string];
+  openSettings: [];
 }>();
 
 const open = ref(false);
@@ -33,7 +36,7 @@ const prHits = ref<PrHit[]>([]);
 const repo = ref<string | null>(null);
 const forge = ref('');
 const picked = ref<{ value: string; key: string; label: string } | null>(null);
-const failure = ref<{ message: string; plugin: string | null; setup: boolean } | null>(null);
+const failure = ref<{ message: string; setup: boolean } | null>(null);
 const searching = ref(false);
 let seq = 0;
 let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -93,8 +96,8 @@ async function search() {
   failure.value = null;
   try {
     if (kind.value === 'pr') {
-      const result = await api.searchPullRequests(
-        props.projectId,
+      const result = await api().searchPullRequests(
+        project.value.id,
         query.value.trim(),
         prState.value,
       );
@@ -104,7 +107,12 @@ async function search() {
       forge.value = result.forge;
     } else if (source.value) {
       const p = searchParams(query.value);
-      const hits = await api.searchIssues(props.projectId, source.value, p.query, p.assigned_to_me);
+      const hits = await api().searchIssues(
+        project.value.id,
+        source.value,
+        p.query,
+        p.assigned_to_me,
+      );
       if (mine === seq) issueHits.value = hits;
     } else {
       issueHits.value = [];
@@ -113,10 +121,8 @@ async function search() {
     if (mine !== seq) return;
     issueHits.value = [];
     prHits.value = [];
-    const plugin = kind.value === 'issue' ? (sourceInfo.value?.plugin ?? null) : null;
     failure.value = {
       message: errorMessage(e),
-      plugin,
       setup: needsSetup(e),
     };
   } finally {
@@ -142,7 +148,7 @@ function clear() {
 }
 
 function fetchIssue(key: string) {
-  return api.getIssue(props.projectId, source.value, key);
+  return api().getIssue(project.value.id, source.value, key);
 }
 
 function onSelect(value: string, details: IssueDetails | undefined) {
@@ -171,7 +177,7 @@ watch(kind, (now, before) => {
   if (now === 'pr') search();
 });
 watch(
-  () => props.projectId,
+  () => props.projectKey,
   () => {
     reset();
     repo.value = null;
@@ -264,22 +270,14 @@ onUnmounted(() => clearTimeout(debounce));
         </template>
         <template #error="{ error }">
           {{ errorMessage(error) }}
-          <Button
-            v-if="sourceInfo && needsSetup(error)"
-            @click="emit('openSettings', sourceInfo.plugin)"
-          >
+          <Button v-if="sourceInfo && needsSetup(error)" @click="emit('openSettings')">
             Open settings
           </Button>
         </template>
         <template #empty>
           <span v-if="failure" class="error">
             {{ failure.message }}
-            <Button
-              v-if="failure.setup && failure.plugin"
-              @click="emit('openSettings', failure.plugin)"
-            >
-              Open settings
-            </Button>
+            <Button v-if="failure.setup" @click="emit('openSettings')"> Open settings </Button>
           </span>
           <template v-else-if="searching">Loading…</template>
           <template v-else>{{ kind === 'pr' ? 'No pull requests.' : 'No issues.' }}</template>

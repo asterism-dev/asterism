@@ -5,20 +5,40 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { Button } from '@asterism-dev/lumen';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { api, decodeBase64, errorMessage, RpcError } from '../api';
+import { apiFor, decodeBase64, errorMessage, RpcError } from '../api';
+import { entityKey } from '../serverKey';
 import { openFile } from '../dock/main';
 import { findFileLinks } from '../fileLinks';
-import { machineBlocksInput } from '../machines';
 import { matchAction } from '../shortcuts';
-import { isConnected, refresh, state, toast } from '../store';
+import { managedState, serverOnline, servers, serverStatusLabel, wakeManaged } from '../servers';
+import { refreshServer, toast } from '../store';
 
-const props = defineProps<{ sessionId: number; taskId: number; live: boolean }>();
+const props = defineProps<{ server: string; sessionId: number; taskId: number; live: boolean }>();
+const taskKey = entityKey(props.server, props.taskId);
+const api = () => apiFor(props.server);
 
-const offline = computed(() => {
-  const task = state.tasks.find((t) => t.id === props.taskId);
-  return !!task && machineBlocksInput(task, state.machines, state.machinesLoaded);
+const online = computed(() => serverOnline(props.server));
+const hibernated = computed(() => managedState(props.server) === 'hibernated');
+const offlineDetail = computed(() => {
+  const conn = servers[props.server];
+  const label = conn ? serverStatusLabel(conn) : '';
+  return label.length <= 80 ? label : '';
 });
+const connecting = computed(() => servers[props.server]?.status.state === 'connecting');
+const waking = ref(false);
+
+async function wake() {
+  waking.value = true;
+  try {
+    await wakeManaged(props.server);
+  } catch (e) {
+    toast(errorMessage(e));
+  } finally {
+    waking.value = false;
+  }
+}
 
 const RESIZE_DEBOUNCE_MS = 50;
 const FINAL_SCREEN_LINES = 2000;
@@ -42,7 +62,10 @@ function syncSize() {
   const { rows, cols } = term;
   clearTimeout(resizeTimer);
   resizeTimer = window.setTimeout(
-    () => api.resize(props.sessionId, rows, cols).catch(() => {}),
+    () =>
+      api()
+        .resize(props.sessionId, rows, cols)
+        .catch(() => {}),
     RESIZE_DEBOUNCE_MS,
   );
 }
@@ -60,7 +83,7 @@ async function attach() {
     else pending.push(data);
   };
   try {
-    const result = await api.attach(props.sessionId, onOutput);
+    const result = await api().attach(props.sessionId, onOutput);
     if (disposed || mine !== generation) return;
     term.resize(result.cols, result.rows);
     // Replayed output repeats old terminal queries; xterm's answers to them must not reach the process.
@@ -76,14 +99,14 @@ async function attach() {
     if (disposed || mine !== generation) return;
     // The session ended while detached; the refreshed status swaps this pane for its exited view.
     if (e instanceof RpcError && e.kind === 'not_found')
-      refresh().catch((err) => toast(errorMessage(err)));
+      refreshServer(props.server).catch((err) => toast(errorMessage(err)));
     else toast(errorMessage(e));
   }
 }
 
 async function showFinalScreen() {
   try {
-    const read = await api.read(props.sessionId, FINAL_SCREEN_LINES);
+    const read = await api().read(props.sessionId, FINAL_SCREEN_LINES);
     term?.write(read.text.replace(/\n/g, '\r\n'));
   } catch (e) {
     // A just-removed session has no final screen; its tab is about to disappear.
@@ -98,7 +121,7 @@ onMounted(() => {
     fontSize: 13,
     scrollback: 2000,
     cursorBlink: props.live,
-    disableStdin: !props.live,
+    disableStdin: !props.live || !online.value,
   });
   fit = new FitAddon();
   term.loadAddon(fit);
@@ -118,7 +141,7 @@ onMounted(() => {
           range: { start: { x: link.start + 1, y }, end: { x: link.end, y } },
           text: link.path,
           activate: (e: MouseEvent) => {
-            if (e.metaKey || e.ctrlKey) void openFile(props.taskId, link.path, link.line);
+            if (e.metaKey || e.ctrlKey) void openFile(taskKey, link.path, link.line);
           },
         })),
       );
@@ -138,29 +161,30 @@ onMounted(() => {
   fit.fit();
   if (props.live) {
     term.onData((data) => {
-      if (!replaying && !offline.value) void api.send(props.sessionId, data);
+      if (!replaying && online.value) void api().send(props.sessionId, data);
     });
-    if (isConnected(state.node)) attach();
+    if (online.value) attach();
   } else {
     showFinalScreen();
   }
   term.focus();
 });
 
-watch(
-  () => isConnected(state.node),
-  (connected) => {
-    if (connected && props.live) attach();
-    else attached = false;
-  },
-);
+watch(online, (connected) => {
+  if (term) term.options.disableStdin = !props.live || !connected;
+  if (connected && props.live) attach();
+  else attached = false;
+});
 
 onBeforeUnmount(() => {
   disposed = true;
   observer?.disconnect();
   clearTimeout(resizeTimer);
   // Unconditional: it must enter the session's queue before any later instance's attach.
-  if (props.live) api.detach(props.sessionId).catch(() => {});
+  if (props.live)
+    api()
+      .detach(props.sessionId)
+      .catch(() => {});
   term?.dispose();
   term = null;
   fit = null;
@@ -169,7 +193,16 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="el" class="terminal"></div>
-  <div v-if="offline && live" class="offline">Machine offline</div>
+  <div v-if="live && !online" class="blocked">
+    <template v-if="hibernated">
+      <p>Hibernated</p>
+      <Button :disabled="waking" @click="wake">Wake VM</Button>
+    </template>
+    <template v-else>
+      <p>{{ connecting ? 'Connecting…' : 'Server offline' }}</p>
+      <p v-if="!connecting && offlineDetail" class="muted">{{ offlineDetail }}</p>
+    </template>
+  </div>
 </template>
 
 <style scoped>
@@ -179,14 +212,18 @@ onBeforeUnmount(() => {
   padding: 6px;
   background: #111217;
 }
-.offline {
+.blocked {
   position: absolute;
-  top: 8px;
-  right: 14px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-size: 12px;
-  background: var(--select);
-  color: var(--muted);
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgb(17 18 23 / 80%);
+  color: #e6e6e6;
+}
+.muted {
+  opacity: 0.7;
 }
 </style>

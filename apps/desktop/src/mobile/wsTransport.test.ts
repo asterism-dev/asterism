@@ -93,6 +93,21 @@ describe('WsTransport', () => {
     expect(statuses.map((x) => x.state)).toEqual(['connecting', 'connected']);
   });
 
+  it('falls back to the previous protocol', async () => {
+    const t = transport();
+    t.start();
+    const s = sockets[0];
+    s.open();
+    s.fail(s.lastId(), 'incompatible_version', 'daemon speaks protocol 2');
+    await flush();
+    expect(s.sent[2]).toMatchObject({ method: 'hello', params: { proto_version: 2 } });
+    s.reply(s.lastId(), { daemon_version: '1' });
+    await flush();
+    s.reply(s.lastId(), null);
+    await flush();
+    expect(statuses.map((x) => x.state)).toEqual(['connecting', 'connected']);
+  });
+
   it('matches responses by id and maps errors to RpcError', async () => {
     const { t, s } = await connected();
     const a = t.call<number>('a', {});
@@ -141,10 +156,80 @@ describe('WsTransport', () => {
     expect(sockets).toHaveLength(3);
   });
 
+  it('does not reconnect when stopped from its status handler', async () => {
+    const t = new WsTransport({
+      url: 'ws://mac:7420/ws',
+      token: 'tok',
+      createSocket: () => {
+        const s = new FakeSocket();
+        sockets.push(s);
+        return s;
+      },
+      onStatus: (s) => s.state === 'disconnected' && t.stop(),
+      onEvent: () => {},
+      onUnauthorized: () => {},
+    });
+    t.start();
+    sockets[0].drop();
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(1);
+  });
+
   it('wake_skips_backoff', async () => {
     const { t, s } = await connected();
     s.drop();
     t.wake();
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('fails a call that gets no reply in time', async () => {
+    const { t, s } = await connected();
+    const pending = t.call('task.list', {});
+    const rejected = expect(pending).rejects.toMatchObject({ kind: 'disconnected' });
+    vi.advanceTimersByTime(30_000);
+    await rejected;
+    expect(s.closed).toBe(false);
+  });
+
+  it('lets long calls such as task.create outlast the timeout', async () => {
+    const { t, s } = await connected();
+    const pending = t.call('task.create', {});
+    vi.advanceTimersByTime(120_000);
+    s.reply(s.lastId(), 'made');
+    await expect(pending).resolves.toBe('made');
+  });
+
+  it('session.send outlives the request timeout', async () => {
+    const { t, s } = await connected();
+    const pending = t.call('session.send', {});
+    vi.advanceTimersByTime(45_000);
+    s.reply(s.lastId(), null);
+    await expect(pending).resolves.toBeNull();
+  });
+
+  it('wake keeps a connection that answers the liveness check', async () => {
+    const { t, s } = await connected();
+    t.wake();
+    expect(s.sent[s.sent.length - 1]).toMatchObject({ method: 'workspace.list' });
+    s.reply(s.lastId(), []);
+    await flush();
+    vi.advanceTimersByTime(30_000);
+    expect(statuses[statuses.length - 1].state).toBe('connected');
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('wake drops a silently dead connection and reconnects', async () => {
+    const { t, s } = await connected();
+    const rejected = expect(t.call('task.create', {})).rejects.toMatchObject({
+      kind: 'disconnected',
+    });
+    t.wake();
+    vi.advanceTimersByTime(10_000);
+    await flush();
+    expect(s.closed).toBe(true);
+    expect(statuses[statuses.length - 1].state).toBe('disconnected');
+    await rejected;
+    vi.advanceTimersByTime(1000);
     expect(sockets).toHaveLength(2);
   });
 
@@ -162,6 +247,8 @@ describe('WsTransport', () => {
     t.start();
     const s = sockets[0];
     s.open();
+    s.fail(s.lastId(), 'incompatible_version', 'reload the page');
+    await flush();
     s.fail(s.lastId(), 'incompatible_version', 'reload the page');
     await flush();
     expect(statuses[statuses.length - 1]).toEqual({

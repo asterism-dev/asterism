@@ -200,7 +200,7 @@ pub fn interfaces() -> Result<Vec<RemoteInterface>> {
     Ok(list)
 }
 
-fn is_routable(ip: IpAddr) -> bool {
+pub fn is_routable(ip: IpAddr) -> bool {
     let link_local = match ip {
         IpAddr::V4(v4) => v4.is_link_local(),
         IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,

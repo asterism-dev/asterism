@@ -3,20 +3,22 @@ import { Button, Tabs } from '@asterism-dev/lumen';
 import { Archive, ChevronLeft } from '@lucide/vue';
 import { computed } from 'vue';
 import StatusIndicator from '../components/StatusIndicator.vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
+import { parseKey } from '../serverKey';
 import { closeSession } from '../sessionActions';
-import { addSession, sessionLabel, state, taskSessions, toast } from '../store';
+import { addSession, agentsOf, findTask, sessionLabel, state, taskSessions, toast } from '../store';
 import { archiveTask } from '../taskActions';
 import type { Session, SessionKind } from '../types';
 import MobileTerminal from './MobileTerminal.vue';
 import type { DetailTab } from './route';
 import { go } from './useRoute';
 
-const props = defineProps<{ taskId: number; tab: DetailTab; sessionId: number | null }>();
+const props = defineProps<{ taskKey: string; tab: DetailTab; sessionId: number | null }>();
 
-const task = computed(() => state.tasks.find((t) => t.id === props.taskId) ?? null);
-const sessions = computed(() => taskSessions(state, props.taskId));
-const agents = computed(() => state.agents.filter((a) => a.available));
+const target = computed(() => parseKey(props.taskKey));
+const task = computed(() => findTask(state, props.taskKey) ?? null);
+const sessions = computed(() => taskSessions(state, props.taskKey));
+const agents = computed(() => agentsOf(state, target.value.server).filter((a) => a.available));
 const terminal = computed<Session | null>(
   () =>
     sessions.value.find((s) => s.id === props.sessionId) ??
@@ -30,7 +32,7 @@ const TABS = [
 ];
 
 function show(tab: DetailTab, sessionId: number | null = null) {
-  go({ name: 'task', taskId: props.taskId, tab, sessionId });
+  go({ name: 'task', taskKey: props.taskKey, tab, sessionId });
 }
 
 function selectTab(tab: string) {
@@ -40,10 +42,11 @@ function selectTab(tab: string) {
 
 // Not sessionActions.startSession: on mobile a new session should open its terminal right away.
 function start(kind: SessionKind) {
-  api
-    .startSession(props.taskId, kind)
+  const { server, id } = target.value;
+  apiFor(server)
+    .startSession(id, kind)
     .then((s) => {
-      addSession(state, s);
+      addSession(state, { ...s, server });
       show('terminal', s.id);
     })
     .catch((e) => toast(errorMessage(e)));
@@ -100,7 +103,10 @@ function archive() {
       </template>
     </Tabs>
   </div>
-  <p v-else class="empty">This task no longer exists.</p>
+  <div v-else class="gone">
+    <p class="empty">This task no longer exists.</p>
+    <Button @click="go({ name: 'list' })">Back</Button>
+  </div>
 </template>
 
 <style scoped>
@@ -121,6 +127,9 @@ h1 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.gone {
+  padding: 8px;
 }
 .tabs {
   flex: 1;

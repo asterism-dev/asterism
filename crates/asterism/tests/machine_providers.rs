@@ -1,15 +1,20 @@
+#![cfg(feature = "test-fixtures")]
+
 mod common;
 
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use asterism_core::daemon::{Daemon, DaemonOptions};
+use asterism_core::integrations::fixtures::VmFake;
+use asterism_core::integrations::observatory::Observatory;
+use asterism_core::integrations::{Integration, Integrations};
 use asterism_core::paths::Paths;
 use asterism_core::store::StoredProvider;
-use asterism_proto::client::Client;
+use asterism_proto::client::{Client, ClientError};
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{method, *};
 use asterism_proto::PROTO_VERSION;
@@ -18,49 +23,40 @@ use serde_json::{json, Value};
 use tokio::net::UnixStream;
 use tokio_tungstenite::tungstenite::Message;
 
-fn vmfake_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins/vmfake")
+fn integrations(list: Vec<Arc<dyn Integration>>) -> Option<Integrations> {
+    Some(Integrations::with(list))
 }
 
-fn options(vms: &Path, fail: &str) -> DaemonOptions {
-    DaemonOptions {
-        plugin_env: vec![
-            ("FIXTURE_VMS".into(), vms.display().to_string()),
-            ("FIXTURE_FAIL".into(), fail.into()),
-        ],
-        ..common::daemon_options()
-    }
-}
-
-fn link_vmfake(paths: &Paths) {
-    std::fs::create_dir_all(paths.plugins_dir()).unwrap();
-    std::fs::write(
-        paths.plugin_links(),
-        format!(
-            "[links]\nvmfake = {:?}\n",
-            vmfake_dir().display().to_string()
-        ),
-    )
-    .unwrap();
-}
-
-fn daemon(home: &Path, fail: &str) -> Arc<Daemon> {
+fn daemon_with(home: &Path, fail: &str, extra: Vec<Arc<dyn Integration>>) -> Arc<Daemon> {
     let paths = Paths {
         home: home.join("h"),
     };
     paths.ensure_dirs().unwrap();
-    link_vmfake(&paths);
     let vms = home.join("vms.json");
-    std::fs::write(
-        &vms,
-        json!({"vms": {
-            "a": {"name": "one", "state": "running", "destination": "u@one"},
-            "b": {"name": "two", "state": "hibernated", "destination": "u@two"},
-        }, "calls": []})
-        .to_string(),
-    )
-    .unwrap();
-    Daemon::with_options(paths, options(&vms, fail)).unwrap()
+    std::fs::write(&vms, fixture_vms().to_string()).unwrap();
+    let mut list: Vec<Arc<dyn Integration>> = vec![Arc::new(VmFake {
+        vms,
+        fail: fail.into(),
+        ..VmFake::default()
+    })];
+    list.extend(extra);
+    let options = DaemonOptions {
+        integrations: integrations(list),
+        ..Default::default()
+    };
+    Daemon::with_options(paths, options).unwrap()
+}
+
+fn daemon(home: &Path, fail: &str) -> Arc<Daemon> {
+    daemon_with(home, fail, Vec::new())
+}
+
+#[tokio::test]
+async fn provider_resolves_by_id() {
+    let home = tempfile::tempdir().unwrap();
+    let d = daemon(home.path(), "");
+    assert_eq!(d.provider("vmfake").unwrap().display_name(), "Fake VMs");
+    assert_eq!(d.provider("nope").err().unwrap().kind, ErrorKind::NotFound);
 }
 
 #[tokio::test]
@@ -90,6 +86,23 @@ async fn machine_provider_list_reports_plugin_errors_per_provider() {
 }
 
 #[tokio::test]
+async fn machine_providers_reports_failing_provider() {
+    let home = tempfile::tempdir().unwrap();
+    let observatory = Observatory::with_bin(PathBuf::from("/nonexistent"), Duration::ZERO);
+    let d = daemon_with(home.path(), "", vec![Arc::new(observatory)]);
+    let all = d.machine_providers().await.unwrap();
+    assert_eq!(all.len(), 2);
+    let find = |id: &str| all.iter().find(|p| p.provider == id).unwrap();
+    assert_eq!(
+        find("observatory").error.as_deref(),
+        Some("observatory CLI not found on PATH")
+    );
+    assert!(!find("observatory").available);
+    assert!(find("vmfake").available);
+    assert_eq!(find("vmfake").vms.len(), 2);
+}
+
+#[tokio::test]
 async fn machine_provider_list_denied_to_remote_devices() {
     let home = tempfile::tempdir().unwrap();
     let paths = Paths {
@@ -100,7 +113,7 @@ async fn machine_provider_list_denied_to_remote_devices() {
         paths,
         DaemonOptions {
             remote_retry: Duration::from_millis(100),
-            ..common::daemon_options()
+            ..Default::default()
         },
     ));
     for _ in 0..100 {
@@ -158,15 +171,7 @@ async fn machine_provider_list_denied_to_remote_devices() {
     ws.send(Message::Text(json!({ "auth": token }).to_string().into()))
         .await
         .unwrap();
-    let provider_task = json!({
-        "project_id": 1,
-        "title": "t",
-        "provider_machine": {"provider": "vmfake", "vm": {"kind": "existing", "ref": "a"}},
-    });
-    for (id, method, params) in [
-        (1, method::MACHINE_PROVIDER_LIST, json!({})),
-        (2, method::TASK_CREATE, provider_task),
-    ] {
+    for (id, method, params) in [(1, method::MACHINE_PROVIDER_LIST, json!({}))] {
         let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         ws.send(Message::Text(request.to_string().into()))
             .await
@@ -252,7 +257,8 @@ async fn hibernated_machine_survives_restart_without_connecting() {
         paths,
         DaemonOptions {
             ssh_bin: fake.bin(),
-            ..common::daemon_options()
+            machine_service: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -267,7 +273,8 @@ struct Provisioning {
     d: Arc<Daemon>,
     home: tempfile::TempDir,
     fake: common::FakeSsh,
-    project_id: i64,
+    /// A client of `d` over its socket.
+    rpc: Client,
 }
 
 impl Provisioning {
@@ -289,20 +296,6 @@ impl Provisioning {
         self.d.machines().list().unwrap().remove(0)
     }
 
-    /// Another task on the same machine.
-    async fn second_task(&self, machine_id: i64) -> Task {
-        self.d
-            .create_task(TaskCreateParams {
-                project_id: self.project_id,
-                title: "Second".into(),
-                machine_id: Some(machine_id),
-                ..Default::default()
-            })
-            .await
-            .unwrap()
-            .task
-    }
-
     fn calls(&self) -> Vec<String> {
         self.vms()["calls"]
             .as_array()
@@ -319,26 +312,84 @@ impl Provisioning {
         asterism_core::store::Store::open(&paths.db()).unwrap()
     }
 
-    fn break_origin(&self) {
-        let missing = format!("file://{}/missing.git", self.home.path().display());
-        common::run_git(
-            &self.home.path().join("hub/demo"),
-            &["remote", "set-url", "origin", &missing],
-        );
+    async fn provision(&self, vm: ProviderVmChoice) -> asterism_core::error::Result<i64> {
+        self.d.provision_machine("vmfake", &vm, None).await
     }
 
-    async fn create(&self, vm: ProviderVmChoice) -> asterism_core::error::Result<TaskCreateResult> {
-        self.d
-            .create_task(TaskCreateParams {
-                project_id: self.project_id,
-                title: "On a VM".into(),
-                provider_machine: Some(ProviderMachineChoice {
-                    provider: "vmfake".into(),
-                    vm,
-                }),
-                ..Default::default()
-            })
+    async fn call<P: serde::Serialize, T: serde::de::DeserializeOwned>(
+        &self,
+        name: &str,
+        params: P,
+    ) -> Result<T, ClientError> {
+        self.rpc.call(name, params).await
+    }
+
+    async fn provision_rpc(&self, vm: ProviderVmChoice) -> Result<Machine, ClientError> {
+        self.call(
+            method::MACHINE_PROVISION,
+            MachineProvisionParams {
+                provider: "vmfake".into(),
+                vm,
+                activity_token: Some("provision-token".into()),
+            },
+        )
+        .await
+    }
+
+    async fn eventually_count(&self, method: &str, n: usize) -> bool {
+        common::eventually_within(Duration::from_secs(20), || self.count(method) >= n).await
+    }
+
+    /// A client of the provisioned machine's own server.
+    async fn managed(&self) -> Client {
+        let client = Client::connect_unix(&self.fake.machine_home().join("asterismd.sock"))
             .await
+            .unwrap();
+        let _: HelloResult = client
+            .call(
+                method::HELLO,
+                HelloParams {
+                    proto_version: PROTO_VERSION,
+                    client_kind: ClientKind::Cli,
+                },
+            )
+            .await
+            .unwrap();
+        client
+    }
+
+    /// A task created directly on the managed server.
+    async fn managed_task(&self) -> (Client, Task) {
+        let client = self.managed().await;
+        let project: Project = client
+            .call(
+                method::PROJECT_ADD,
+                ProjectAddParams {
+                    path: self.home.path().join("work").display().to_string(),
+                    workspace_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        let created: TaskCreateResult = client
+            .call(
+                method::TASK_CREATE,
+                TaskCreateParams {
+                    project_id: project.id,
+                    title: "On the VM".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        (client, created.task)
+    }
+
+    async fn hibernated(&self) -> i64 {
+        let id = self.provision(new_vm(json!({}))).await.unwrap();
+        self.d.machines().hibernate_if_idle(id).await.unwrap();
+        assert_eq!(self.machine().status.state, MachineState::Hibernated);
+        id
     }
 }
 
@@ -347,6 +398,15 @@ fn fixture_vms() -> Value {
         "a": {"name": "one", "state": "running", "destination": "u@one"},
         "b": {"name": "two", "state": "hibernated", "destination": "u@two"},
     }, "calls": []})
+}
+
+fn provisioning_vmfake(home: &Path) -> VmFake {
+    VmFake {
+        vms: home.join("vms.json"),
+        destination: "u@created".into(),
+        resume_destination: "u@resumed".into(),
+        ..VmFake::default()
+    }
 }
 
 fn provisioning_options(home: &Path, fake: &common::FakeSsh) -> DaemonOptions {
@@ -362,71 +422,71 @@ fn provisioning_options(home: &Path, fake: &common::FakeSsh) -> DaemonOptions {
     std::fs::set_permissions(&keygen, std::fs::Permissions::from_mode(0o755)).unwrap();
     DaemonOptions {
         keygen_bin: keygen,
-        plugin_env: vec![
-            (
-                "FIXTURE_VMS".into(),
-                home.join("vms.json").display().to_string(),
-            ),
-            ("FIXTURE_DESTINATION".into(), "u@created".into()),
-            ("FIXTURE_RESUME_DESTINATION".into(), "u@resumed".into()),
-        ],
+        integrations: integrations(vec![Arc::new(provisioning_vmfake(home))]),
         ssh_bin: fake.bin(),
         machine_bins_dir: Some(fake.bins_dir()),
+        machine_service: false,
+        managed_remote: common::managed_remote(),
+        machine_idle_grace: Duration::from_secs(60),
         machine_health_interval: Duration::from_millis(200),
         machine_health_timeout: Duration::from_secs(2),
         machine_backoff_max: Duration::from_millis(300),
-        ..common::daemon_options()
+        ..Default::default()
     }
 }
 
 async fn provisioning() -> Provisioning {
-    provisioning_with(|_| {}).await
+    provisioning_with(|_, _| {}).await
 }
 
-async fn provisioning_with(configure: impl FnOnce(&mut DaemonOptions)) -> Provisioning {
+async fn provisioning_with(
+    configure: impl FnOnce(&mut DaemonOptions, &mut VmFake),
+) -> Provisioning {
     let home = tempfile::tempdir().unwrap();
     let fake = common::FakeSsh::new();
     let paths = Paths {
         home: home.path().join("h"),
     };
     paths.ensure_dirs().unwrap();
-    link_vmfake(&paths);
     std::fs::write(home.path().join("vms.json"), fixture_vms().to_string()).unwrap();
     let mut options = provisioning_options(home.path(), &fake);
-    configure(&mut options);
+    let mut vmfake = provisioning_vmfake(home.path());
+    configure(&mut options, &mut vmfake);
+    options.integrations = integrations(vec![Arc::new(vmfake)]);
     let d = Daemon::with_options(paths, options).unwrap();
-
+    // The managed server's tasks are created in this repository.
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
     common::init_repo(&work);
-    let bare = home.path().join("demo.git");
-    common::run_git(
-        home.path(),
-        &[
-            "clone",
-            "-q",
-            "--bare",
-            &work.display().to_string(),
-            &bare.display().to_string(),
-        ],
-    );
-    let repo = home.path().join("hub/demo");
-    std::fs::create_dir_all(repo.parent().unwrap()).unwrap();
-    common::run_git(
-        home.path(),
-        &[
-            "clone",
-            "-q",
-            &format!("file://{}", bare.display()),
-            &repo.display().to_string(),
-        ],
-    );
-    let project_id = d.add_project(&repo.display().to_string()).unwrap().id;
-    Provisioning {
-        d,
-        home,
-        fake,
-        project_id,
+    let socket = home.path().join("h").join("asterismd.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(asterism_core::rpc::serve(d.clone(), listener));
+    let rpc = Client::connect_unix(&socket).await.unwrap();
+    let _: HelloResult = rpc
+        .call(
+            method::HELLO,
+            HelloParams {
+                proto_version: PROTO_VERSION,
+                client_kind: ClientKind::Cli,
+            },
+        )
+        .await
+        .unwrap();
+    Provisioning { d, home, fake, rpc }
+}
+
+fn kind(err: ClientError) -> ErrorKind {
+    match err {
+        ClientError::Rpc(e) => e.kind(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn new_vm_without_flag() -> ProviderVmChoice {
+    ProviderVmChoice::New {
+        name: "vm-1".into(),
+        options: Default::default(),
+        delete_with_tasks: false,
     }
 }
 
@@ -439,9 +499,9 @@ fn new_vm(options: Value) -> ProviderVmChoice {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn task_on_new_vm_creates_machine_and_task() {
+async fn new_vm_becomes_an_owned_machine() {
     let p = provisioning().await;
-    let created = p.create(new_vm(json!({"cpus": 4}))).await.unwrap();
+    let id = p.provision(new_vm(json!({"cpus": 4}))).await.unwrap();
 
     let vms = p.vms();
     let create = vms["calls"]
@@ -455,20 +515,19 @@ async fn task_on_new_vm_creates_machine_and_task() {
     assert_eq!(machines.len(), 1);
     let m = &machines[0];
     assert_eq!(
-        (m.name.as_str(), m.destination.as_str()),
-        ("vm-1", "u@created")
+        (m.id, m.name.as_str(), m.destination.as_str()),
+        (id, "vm-1", "u@created")
     );
+    assert_eq!(m.status.state, MachineState::Ready);
     let provider = m.provider.as_ref().unwrap();
     assert!(provider.owned && provider.delete_with_tasks);
-    assert_eq!(created.task.machine_id, Some(m.id));
     assert!(p.store().pending_vms().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn task_on_existing_vm_is_unowned() {
+async fn existing_vm_is_unowned() {
     let p = provisioning().await;
-    let created = p
-        .create(ProviderVmChoice::Existing { vm_ref: "a".into() })
+    p.provision(ProviderVmChoice::Existing { vm_ref: "a".into() })
         .await
         .unwrap();
 
@@ -476,14 +535,13 @@ async fn task_on_existing_vm_is_unowned() {
     assert_eq!(machines.len(), 1);
     assert_eq!(machines[0].name, "one");
     assert!(!machines[0].provider.as_ref().unwrap().owned);
-    assert_eq!(created.task.machine_id, Some(machines[0].id));
     assert!(!p.calls().iter().any(|c| c == "machine_provider.create"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn existing_hibernated_vm_is_resumed_first() {
     let p = provisioning().await;
-    p.create(ProviderVmChoice::Existing { vm_ref: "b".into() })
+    p.provision(ProviderVmChoice::Existing { vm_ref: "b".into() })
         .await
         .unwrap();
 
@@ -497,7 +555,7 @@ async fn new_vm_name_clash_creates_nothing() {
     let p = provisioning().await;
     p.d.machines().add("vm-1", "u@elsewhere").unwrap();
 
-    let err = p.create(new_vm(json!({}))).await.unwrap_err();
+    let err = p.provision(new_vm(json!({}))).await.unwrap_err();
 
     assert_eq!(err.kind, ErrorKind::InvalidParams);
     assert!(!p.calls().iter().any(|c| c == "machine_provider.create"));
@@ -508,52 +566,20 @@ async fn new_vm_name_clash_creates_nothing() {
 async fn invalid_create_option_is_rejected() {
     let p = provisioning().await;
 
-    let err = p.create(new_vm(json!({"cpus": "four"}))).await.unwrap_err();
+    let err = p
+        .provision(new_vm(json!({"cpus": "four"})))
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidParams);
-    let err = p.create(new_vm(json!({"gpus": 1}))).await.unwrap_err();
+    let err = p.provision(new_vm(json!({"gpus": 1}))).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidParams);
     let err = p
-        .create(new_vm(json!({"token": "s3cret"})))
+        .provision(new_vm(json!({"token": "s3cret"})))
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidParams);
 
     assert!(!p.calls().iter().any(|c| c == "machine_provider.create"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn failed_task_creation_deletes_new_vm() {
-    let p = provisioning().await;
-    p.break_origin();
-
-    p.create(new_vm(json!({}))).await.unwrap_err();
-
-    assert_eq!(p.calls().last().unwrap(), "machine_provider.delete");
-    assert_eq!(p.keygen_runs().trim(), "-R created");
-    let vms = p.vms();
-    assert!(!vms["vms"]
-        .as_object()
-        .unwrap()
-        .values()
-        .any(|vm| vm["name"] == "vm-1"));
-    assert!(p.d.machines().list().unwrap().is_empty());
-    let store = p.store();
-    assert!(store.tasks(None, true).unwrap().is_empty());
-    assert!(store.pending_vms().unwrap().is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn failed_task_creation_keeps_existing_vm() {
-    let p = provisioning().await;
-    p.break_origin();
-
-    p.create(ProviderVmChoice::Existing { vm_ref: "a".into() })
-        .await
-        .unwrap_err();
-
-    assert!(p.d.machines().list().unwrap().is_empty());
-    assert!(!p.calls().iter().any(|c| c == "machine_provider.delete"));
-    assert!(p.store().tasks(None, true).unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -564,7 +590,6 @@ async fn pending_vm_is_cleaned_up_at_startup() {
         home: home.path().join("h"),
     };
     paths.ensure_dirs().unwrap();
-    link_vmfake(&paths);
     let mut vms = fixture_vms();
     vms["vms"]["x"] = json!({"name": "vm-x", "state": "running", "destination": "u@x"});
     std::fs::write(home.path().join("vms.json"), vms.to_string()).unwrap();
@@ -612,7 +637,7 @@ async fn pending_vm_is_cleaned_up_at_startup() {
 async fn new_vm_named_like_a_provider_vm_creates_nothing() {
     let p = provisioning().await;
     let err = p
-        .create(ProviderVmChoice::New {
+        .provision(ProviderVmChoice::New {
             name: "one".into(),
             options: Default::default(),
             delete_with_tasks: true,
@@ -626,40 +651,20 @@ async fn new_vm_named_like_a_provider_vm_creates_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_required_create_option_is_rejected() {
-    let p = provisioning_with(|o| o.plugin_env.push(("FIXTURE_REQUIRED".into(), "1".into()))).await;
+    let p = provisioning_with(|_, f| f.require_region = true).await;
 
-    let err = p.create(new_vm(json!({}))).await.unwrap_err();
+    let err = p.provision(new_vm(json!({}))).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidParams);
     assert!(!p.calls().iter().any(|c| c == "machine_provider.create"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn machine_id_excludes_provider_machine() {
-    let p = provisioning().await;
-    let err =
-        p.d.create_task(TaskCreateParams {
-            project_id: p.project_id,
-            title: "Both".into(),
-            machine_id: Some(1),
-            provider_machine: Some(ProviderMachineChoice {
-                provider: "vmfake".into(),
-                vm: ProviderVmChoice::Existing { vm_ref: "a".into() },
-            }),
-            ..Default::default()
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::InvalidParams);
-    assert!(p.calls().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_connect_deletes_new_vm() {
     let empty_bins = tempfile::tempdir().unwrap();
     let bins = empty_bins.path().to_path_buf();
-    let p = provisioning_with(|o| o.machine_bins_dir = Some(bins)).await;
+    let p = provisioning_with(|o, _| o.machine_bins_dir = Some(bins)).await;
 
-    let err = p.create(new_vm(json!({}))).await.unwrap_err();
+    let err = p.provision(new_vm(json!({}))).await.unwrap_err();
 
     assert_eq!(err.kind, ErrorKind::MachineOffline, "{}", err.message);
     assert_eq!(p.calls().last().unwrap(), "machine_provider.delete");
@@ -672,13 +677,9 @@ async fn failed_connect_deletes_new_vm() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_create_keeps_pending_vm_for_the_sweep() {
-    let p = provisioning_with(|o| {
-        o.plugin_env
-            .push(("FIXTURE_FAIL".into(), "machine_provider.create".into()))
-    })
-    .await;
+    let p = provisioning_with(|_, f| f.fail = "machine_provider.create".into()).await;
 
-    p.create(new_vm(json!({}))).await.unwrap_err();
+    p.provision(new_vm(json!({}))).await.unwrap_err();
 
     let pending = p.store().pending_vms().unwrap();
     assert_eq!(pending.len(), 1);
@@ -689,32 +690,33 @@ async fn failed_create_keeps_pending_vm_for_the_sweep() {
     assert!(p.keygen_runs().is_empty());
 }
 
-fn vm_with_flag(delete_with_tasks: bool) -> ProviderVmChoice {
-    ProviderVmChoice::New {
-        name: "vm-1".into(),
-        options: Default::default(),
-        delete_with_tasks,
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn archiving_last_active_task_hibernates_vm() {
+async fn idle_owned_vm_hibernates() {
     let p = provisioning().await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
+    let id = p.provision(new_vm(json!({}))).await.unwrap();
 
-    p.d.archive_task(task.id).await.unwrap();
+    p.d.machines().hibernate_if_idle(id).await.unwrap();
 
     assert_eq!(p.count("machine_provider.hibernate"), 1);
     assert_eq!(p.machine().status.state, MachineState::Hibernated);
+    assert!(
+        p.store()
+            .machine(id)
+            .unwrap()
+            .unwrap()
+            .provider
+            .unwrap()
+            .hibernated
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn archiving_keeps_vm_awake_while_other_tasks_active() {
+async fn vm_with_an_active_task_stays_awake() {
     let p = provisioning().await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    p.second_task(task.machine_id.unwrap()).await;
+    let id = p.provision(new_vm(json!({}))).await.unwrap();
+    p.managed_task().await;
 
-    p.d.archive_task(task.id).await.unwrap();
+    p.d.machines().hibernate_if_idle(id).await.unwrap();
 
     assert_eq!(p.count("machine_provider.hibernate"), 0);
     assert_eq!(p.machine().status.state, MachineState::Ready);
@@ -723,29 +725,31 @@ async fn archiving_keeps_vm_awake_while_other_tasks_active() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unowned_vm_is_never_hibernated_or_deleted() {
     let p = provisioning().await;
-    let task = p
-        .create(ProviderVmChoice::Existing { vm_ref: "a".into() })
+    let id = p
+        .provision(ProviderVmChoice::Existing { vm_ref: "a".into() })
         .await
-        .unwrap()
-        .task;
+        .unwrap();
 
-    p.d.archive_task(task.id).await.unwrap();
-    p.d.delete_task(task.id, false).await.unwrap();
+    p.d.machines().hibernate_if_idle(id).await.unwrap();
+    let err = p.d.machines().delete_vm(id).await.unwrap_err();
 
+    assert_eq!(err.kind, ErrorKind::InvalidParams);
     assert_eq!(p.count("machine_provider.hibernate"), 0);
     assert_eq!(p.count("machine_provider.delete"), 0);
     assert_eq!(p.d.machines().list().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn restore_wakes_hibernated_vm() {
+async fn wake_resumes_hibernated_vm() {
     let p = provisioning().await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    p.d.archive_task(task.id).await.unwrap();
+    let id = p.hibernated().await;
 
-    let restored = p.d.restore_task(task.id).await.unwrap();
+    let woken: Machine = p
+        .call(method::MACHINE_WAKE, MachineIdParams { machine_id: id })
+        .await
+        .unwrap();
 
-    assert!(!restored.archived);
+    assert_eq!(woken.status.state, MachineState::Ready);
     let calls = p.calls();
     let hibernated = calls.iter().position(|c| c == "machine_provider.hibernate");
     let resumed = calls.iter().position(|c| c == "machine_provider.resume");
@@ -766,10 +770,9 @@ async fn restore_wakes_hibernated_vm() {
 #[tokio::test(flavor = "multi_thread")]
 async fn resume_with_new_destination_updates_machine() {
     let p = provisioning().await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    p.d.archive_task(task.id).await.unwrap();
+    let id = p.hibernated().await;
 
-    p.d.restore_task(task.id).await.unwrap();
+    p.d.machines().wake(id).await.unwrap();
 
     assert_eq!(p.machine().destination, "u@resumed");
     let ssh = std::fs::read_to_string(p.fake.bin().with_file_name("calls")).unwrap();
@@ -782,16 +785,11 @@ async fn resume_with_new_destination_updates_machine() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn resume_with_same_destination_keeps_host_key_strict() {
-    let p = provisioning_with(|o| {
-        o.plugin_env
-            .push(("FIXTURE_RESUME_DESTINATION".into(), String::new()))
-    })
-    .await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    p.d.archive_task(task.id).await.unwrap();
+    let p = provisioning_with(|_, f| f.resume_destination = String::new()).await;
+    let id = p.hibernated().await;
     let ssh_before = std::fs::read_to_string(p.fake.bin().with_file_name("calls")).unwrap();
 
-    p.d.restore_task(task.id).await.unwrap();
+    p.d.machines().wake(id).await.unwrap();
 
     assert_eq!(p.machine().destination, "u@created");
     let ssh = std::fs::read_to_string(p.fake.bin().with_file_name("calls")).unwrap();
@@ -799,91 +797,81 @@ async fn resume_with_same_destination_keeps_host_key_strict() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn deleting_last_task_deletes_vm() {
+async fn vm_without_tasks_is_deleted() {
     let p = provisioning().await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    let machine_id = task.machine_id.unwrap();
-    assert!(Path::new(&task.worktree_path).exists());
+    let id = p.provision(new_vm(json!({}))).await.unwrap();
     let mut events = p.d.subscribe();
 
-    let result = p.d.delete_task(task.id, false).await.unwrap();
+    p.d.machines().delete_vm(id).await.unwrap();
 
-    assert_eq!(result.warning, None);
     assert_eq!(p.count("machine_provider.delete"), 1);
     assert!(p.d.machines().list().unwrap().is_empty());
-    assert!(p.store().tasks(None, true).unwrap().is_empty());
     assert_eq!(p.keygen_runs().trim(), "-R created");
-    // The machine daemon would have removed the worktree on `task.delete`.
-    assert!(Path::new(&task.worktree_path).exists());
     let removed = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Ok(Event::MachineRemoved { machine_id: id }) = events.recv().await {
-                break id;
+            if let Ok(Event::MachineRemoved { machine_id }) = events.recv().await {
+                break machine_id;
             }
         }
     })
     .await
     .unwrap();
-    assert_eq!(removed, machine_id);
+    assert_eq!(removed, id);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn deleting_last_task_keeps_vm_without_flag() {
+async fn unreachable_vm_is_hibernated_not_deleted() {
     let p = provisioning().await;
-    let task = p.create(vm_with_flag(false)).await.unwrap().task;
+    let id = p.provision(new_vm(json!({}))).await.unwrap();
+    p.fake
+        .fail_with("ssh: connect to host vm port 22: Connection refused", 255);
+    p.fake.drop_link();
+    assert!(
+        common::eventually_within(Duration::from_secs(10), || p.machine().status.state
+            == MachineState::Offline)
+        .await
+    );
 
-    p.d.delete_task(task.id, false).await.unwrap();
+    p.d.machines().delete_vm(id).await.unwrap();
 
     assert_eq!(p.count("machine_provider.delete"), 0);
+    assert_eq!(p.count("machine_provider.hibernate"), 1);
     assert_eq!(p.machine().status.state, MachineState::Hibernated);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn deleting_one_of_two_archived_tasks_wakes_and_rehibernates() {
+async fn removing_hibernated_vm_does_not_wake_it() {
     let p = provisioning().await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    let second = p.second_task(task.machine_id.unwrap()).await;
-    p.d.archive_task(task.id).await.unwrap();
-    p.d.archive_task(second.id).await.unwrap();
-    assert_eq!(p.machine().status.state, MachineState::Hibernated);
+    let id = p.hibernated().await;
 
-    p.d.delete_task(task.id, false).await.unwrap();
+    p.d.machines().remove(id).await.unwrap();
 
-    assert_eq!(p.count("machine_provider.resume"), 1);
-    assert_eq!(p.count("machine_provider.hibernate"), 2);
-    assert_eq!(p.count("machine_provider.delete"), 0);
-    assert_eq!(p.machine().status.state, MachineState::Hibernated);
-    let store = p.store();
-    assert!(store.task(task.id).unwrap().is_none());
-    assert!(store.task(second.id).unwrap().is_some());
+    assert_eq!(p.count("machine_provider.resume"), 0);
+    assert!(p.d.machines().list().unwrap().is_empty());
+    assert!(p.store().machine(id).unwrap().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn vm_delete_failure_is_a_warning() {
-    let p = provisioning_with(|o| {
-        o.plugin_env
-            .push(("FIXTURE_FAIL".into(), "machine_provider.delete".into()))
-    })
-    .await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
+async fn failed_vm_delete_hibernates_it() {
+    let p = provisioning_with(|_, f| f.fail = "machine_provider.delete".into()).await;
+    let id = p.provision(new_vm(json!({}))).await.unwrap();
 
-    let result = p.d.delete_task(task.id, false).await.unwrap();
+    p.d.machines().delete_vm(id).await.unwrap_err();
 
-    let warning = result.warning.unwrap();
-    assert!(warning.contains("vm-1"), "{warning}");
-    assert!(p.store().task(task.id).unwrap().is_none());
     assert_eq!(p.d.machines().list().unwrap().len(), 1);
     assert_eq!(p.count("machine_provider.hibernate"), 1);
     assert_eq!(p.machine().status.state, MachineState::Hibernated);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn concurrent_archives_hibernate_once() {
+async fn concurrent_hibernates_happen_once() {
     let p = provisioning().await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    let second = p.second_task(task.machine_id.unwrap()).await;
+    let id = p.provision(new_vm(json!({}))).await.unwrap();
 
-    let (a, b) = tokio::join!(p.d.archive_task(task.id), p.d.archive_task(second.id));
+    let (a, b) = tokio::join!(
+        p.d.machines().hibernate_if_idle(id),
+        p.d.machines().hibernate_if_idle(id)
+    );
     a.unwrap();
     b.unwrap();
 
@@ -894,113 +882,51 @@ async fn concurrent_archives_hibernate_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn vm_with_a_task_left_is_not_deleted() {
     let p = provisioning().await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    p.d.archive_task(task.id).await.unwrap();
-
-    p.d.machines()
-        .delete_vm(task.machine_id.unwrap())
+    let id = p.provision(new_vm(json!({}))).await.unwrap();
+    let (client, task) = p.managed_task().await;
+    let _: Task = client
+        .call(
+            method::TASK_ARCHIVE,
+            TaskArchiveParams {
+                task_id: task.id,
+                force: false,
+            },
+        )
         .await
         .unwrap();
+
+    p.d.machines().delete_vm(id).await.unwrap();
 
     assert_eq!(p.count("machine_provider.delete"), 0);
     assert_eq!(p.machine().status.state, MachineState::Hibernated);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn archive_sweep_rehibernates_vm_it_woke() {
+async fn call_wakes_hibernated_vm_first() {
     let p = provisioning().await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    std::fs::write(Path::new(&task.worktree_path).join("wip.txt"), "wip").unwrap();
-    p.d.archive_task(task.id).await.unwrap();
-    let mut config = p.d.node_config().unwrap().config;
-    config.archive = ArchiveSettings {
-        auto_delete_after_hours: Some(1),
-        delete_branch: false,
-        force: false,
-    };
-    p.d.set_node_config(&config).unwrap();
+    let id = p.hibernated().await;
 
-    p.d.sweep_archived(i64::MAX / 2).await.unwrap();
+    let tasks: Vec<Task> =
+        p.d.machines()
+            .call(id, method::TASK_LIST, TaskListParams::default())
+            .await
+            .unwrap();
 
-    let calls = p.calls();
-    let resumed = calls.iter().position(|c| c == "machine_provider.resume");
-    let last_hibernate = calls
-        .iter()
-        .rposition(|c| c == "machine_provider.hibernate");
-    assert!(resumed.is_some() && resumed < last_hibernate, "{calls:?}");
-    assert_eq!(p.machine().status.state, MachineState::Hibernated);
-    assert!(p.store().task(task.id).unwrap().is_some());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn slow_task_creation_keeps_machine_link() {
-    let p = provisioning().await;
-    let hooks = p.fake.home().join("hooks");
-    std::fs::create_dir_all(&hooks).unwrap();
-    let hook = hooks.join("post-checkout");
-    // Only the task's worktree checkout is slow, beyond the 2 s health timeout.
-    std::fs::write(
-        &hook,
-        "#!/bin/sh\ncase \"$(git rev-parse --git-dir)\" in */worktrees/*) sleep 3 ;; esac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(
-        p.fake.home().join(".gitconfig"),
-        format!("[core]\n\thooksPath = {}\n", hooks.display()),
-    )
-    .unwrap();
-
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-
-    assert_eq!(p.machine().status.state, MachineState::Ready);
-    assert!(Path::new(&task.worktree_path).exists());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn agent_task_on_hibernated_vm_wakes_it_first() {
-    let p = provisioning().await;
-    let agentbin = p.home.path().join("agentbin");
-    std::fs::create_dir_all(&agentbin).unwrap();
-    let claude = agentbin.join("claude");
-    std::fs::write(&claude, "#!/bin/sh\nexec sleep 300\n").unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let shell = p.home.path().join("login-shell");
-    std::fs::write(
-        &shell,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = -l ]; then\n  shift\n  PATH='{}':/usr/bin:/bin\n  export PATH\nfi\nexec /bin/sh \"$@\"\n",
-            agentbin.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
-    p.fake.set_login_shell(&shell);
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    p.d.archive_task(task.id).await.unwrap();
-
-    let created =
-        p.d.create_task(TaskCreateParams {
-            project_id: p.project_id,
-            title: "Agent".into(),
-            agent: Some("claude".into()),
-            machine_id: task.machine_id,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-
+    assert!(tasks.is_empty());
     assert_eq!(p.count("machine_provider.resume"), 1);
-    assert!(created.session.is_some());
+    assert_eq!(p.machine().status.state, MachineState::Ready);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn read_only_views_do_not_wake_hibernated_vm() {
     let p = provisioning().await;
-    let task = p.create(new_vm(json!({}))).await.unwrap().task;
-    p.d.archive_task(task.id).await.unwrap();
+    let id = p.hibernated().await;
 
-    let err = p.d.diff_stat(task.id).await.unwrap_err();
+    let err =
+        p.d.machines()
+            .call::<_, DiffStat>(id, method::TASK_DIFF_STAT, TaskIdParams { task_id: 1 })
+            .await
+            .unwrap_err();
 
     assert_eq!(err.kind, ErrorKind::MachineOffline);
     assert!(
@@ -1010,20 +936,13 @@ async fn read_only_views_do_not_wake_hibernated_vm() {
     );
     assert_eq!(p.count("machine_provider.resume"), 0);
     assert_eq!(p.machine().status.state, MachineState::Hibernated);
-
-    p.d.delete_check(task.id).await.unwrap();
-    assert_eq!(p.count("machine_provider.resume"), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn destination_read_as_an_ssh_option_is_rejected() {
-    let p = provisioning_with(|o| {
-        o.plugin_env
-            .push(("FIXTURE_DESTINATION".into(), "-oProxyCommand=x".into()))
-    })
-    .await;
+    let p = provisioning_with(|_, f| f.destination = "-oProxyCommand=x".into()).await;
 
-    let err = p.create(new_vm(json!({}))).await.unwrap_err();
+    let err = p.provision(new_vm(json!({}))).await.unwrap_err();
 
     assert_eq!(err.kind, ErrorKind::InvalidParams, "{}", err.message);
     assert_eq!(p.calls().last().unwrap(), "machine_provider.delete");
@@ -1038,10 +957,302 @@ async fn existing_vm_named_like_a_machine_is_not_resumed() {
     p.d.machines().add("two", "u@elsewhere").unwrap();
 
     let err = p
-        .create(ProviderVmChoice::Existing { vm_ref: "b".into() })
+        .provision(ProviderVmChoice::Existing { vm_ref: "b".into() })
         .await
         .unwrap_err();
 
     assert_eq!(err.kind, ErrorKind::InvalidParams);
     assert_eq!(p.count("machine_provider.resume"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provisioning_reports_steps_under_the_callers_token() {
+    let p = provisioning().await;
+    p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    let activities: Vec<Activity> = p.call(method::ACTIVITY_LIST, Value::Null).await.unwrap();
+    let a = activities
+        .iter()
+        .find(|a| a.token.as_deref() == Some("provision-token"))
+        .expect("provisioning activity carries the token");
+    let labels: Vec<&str> = a.steps.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["Create VM", "Accept host key", "Install", "Connect"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_last_task_deletes_owned_vm() {
+    let p = provisioning_with(|o, _| o.machine_idle_grace = SHORT_GRACE).await;
+    let m = p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    assert_eq!(m.status.state, MachineState::Ready);
+    let mut events = p.d.subscribe();
+    let (client, task) = p.managed_task().await;
+
+    let _: TaskDeleteResult = client
+        .call(
+            method::TASK_DELETE,
+            TaskDeleteParams {
+                task_id: task.id,
+                delete_branch: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    let removed = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(Event::MachineRemoved { machine_id }) = events.recv().await {
+                break machine_id;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(removed, m.id);
+    assert_eq!(p.count("machine_provider.delete"), 1);
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+    assert!(p.d.machines().list().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_last_task_hibernates_without_flag() {
+    let p = provisioning_with(|o, _| o.machine_idle_grace = SHORT_GRACE).await;
+    p.provision_rpc(new_vm_without_flag()).await.unwrap();
+    let (client, task) = p.managed_task().await;
+
+    let _: TaskDeleteResult = client
+        .call(
+            method::TASK_DELETE,
+            TaskDeleteParams {
+                task_id: task.id,
+                delete_branch: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(p.eventually_count("machine_provider.hibernate", 1).await);
+    assert!(common::eventually(|| p.machine().status.state == MachineState::Hibernated).await);
+    assert_eq!(p.count("machine_provider.delete"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_last_active_task_hibernates_vm() {
+    let p = provisioning_with(|o, _| o.machine_idle_grace = SHORT_GRACE).await;
+    p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    let (client, task) = p.managed_task().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+
+    let _: Task = client
+        .call(
+            method::TASK_ARCHIVE,
+            TaskArchiveParams {
+                task_id: task.id,
+                force: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(p.eventually_count("machine_provider.hibernate", 1).await);
+    assert!(common::eventually(|| p.machine().status.state == MachineState::Hibernated).await);
+    assert_eq!(p.count("machine_provider.delete"), 0);
+}
+
+/// A managing daemon as `asterismd` runs it, with a client of its socket.
+async fn run_hub(
+    paths: &Paths,
+    options: DaemonOptions,
+) -> (tokio::task::JoinHandle<std::io::Result<()>>, Client) {
+    let running = tokio::spawn(asterism_core::run_with_options(paths.clone(), options));
+    for _ in 0..250 {
+        if UnixStream::connect(paths.socket()).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let client = Client::connect_unix(&paths.socket()).await.unwrap();
+    let _: HelloResult = client
+        .call(
+            method::HELLO,
+            HelloParams {
+                proto_version: PROTO_VERSION,
+                client_kind: ClientKind::Cli,
+            },
+        )
+        .await
+        .unwrap();
+    (running, client)
+}
+
+async fn shut_down(running: tokio::task::JoinHandle<std::io::Result<()>>, client: Client) {
+    let _: Value = client.call(method::SHUTDOWN, Value::Null).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_recounts_and_hibernates_idle_vm_once() {
+    let p = provisioning().await;
+    let paths = Paths {
+        home: p.home.path().join("hub"),
+    };
+    let (running, client) = run_hub(&paths, provisioning_options(p.home.path(), &p.fake)).await;
+    let m: Machine = client
+        .call(
+            method::MACHINE_PROVISION,
+            MachineProvisionParams {
+                provider: "vmfake".into(),
+                vm: new_vm_without_flag(),
+                activity_token: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+    shut_down(running, client).await;
+
+    let (running, client) = run_hub(&paths, provisioning_options(p.home.path(), &p.fake)).await;
+
+    assert!(p.eventually_count("machine_provider.hibernate", 1).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(p.count("machine_provider.hibernate"), 1);
+    let machines: Vec<Machine> = client
+        .call(method::MACHINE_LIST, Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(machines[0].id, m.id);
+    assert_eq!(machines[0].status.state, MachineState::Hibernated);
+    shut_down(running, client).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_deletes_vm_without_tasks_set_to_go_with_them() {
+    let p = provisioning().await;
+    let paths = Paths {
+        home: p.home.path().join("hub"),
+    };
+    let (running, client) = run_hub(&paths, provisioning_options(p.home.path(), &p.fake)).await;
+    let _: Machine = client
+        .call(
+            method::MACHINE_PROVISION,
+            MachineProvisionParams {
+                provider: "vmfake".into(),
+                vm: new_vm(json!({})),
+                activity_token: None,
+            },
+        )
+        .await
+        .unwrap();
+    shut_down(running, client).await;
+
+    let (running, client) = run_hub(&paths, provisioning_options(p.home.path(), &p.fake)).await;
+
+    assert!(p.eventually_count("machine_provider.delete", 1).await);
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+    assert!(
+        common::eventually_async(async || {
+            let machines: Vec<Machine> = client
+                .call(method::MACHINE_LIST, Value::Null)
+                .await
+                .unwrap();
+            machines.is_empty()
+        })
+        .await
+    );
+    shut_down(running, client).await;
+}
+
+const SHORT_GRACE: Duration = Duration::from_secs(2);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_provisioned_vm_hibernates_after_the_grace() {
+    let p = provisioning_with(|o, _| o.machine_idle_grace = SHORT_GRACE).await;
+    p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+
+    assert!(p.eventually_count("machine_provider.hibernate", 1).await);
+    assert!(common::eventually(|| p.machine().status.state == MachineState::Hibernated).await);
+    assert_eq!(p.count("machine_provider.delete"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn task_created_in_the_grace_keeps_vm_awake() {
+    let grace = Duration::from_secs(5);
+    let p = provisioning_with(|o, _| o.machine_idle_grace = grace).await;
+    p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    p.managed_task().await;
+
+    tokio::time::sleep(grace + Duration::from_secs(2)).await;
+
+    assert_eq!(p.count("machine_provider.hibernate"), 0);
+    assert_eq!(p.machine().status.state, MachineState::Ready);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_remote_enable_undoes_provisioning() {
+    let p = provisioning_with(|o, _| o.managed_remote.bind = "not-an-address".into()).await;
+
+    let err = p.provision_rpc(new_vm(json!({}))).await.unwrap_err();
+
+    assert_eq!(kind(err), ErrorKind::MachineOffline);
+    assert_eq!(p.count("machine_provider.delete"), 1);
+    assert!(p.d.machines().list().unwrap().is_empty());
+    assert!(p.store().pending_vms().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_provision_after_create_deletes_vm() {
+    let p = provisioning().await;
+    p.fake.fail_on(".part");
+
+    let err = p.provision_rpc(new_vm(json!({}))).await.unwrap_err();
+
+    assert_eq!(kind(err), ErrorKind::MachineOffline);
+    assert_eq!(p.count("machine_provider.create"), 1);
+    assert_eq!(p.count("machine_provider.delete"), 1);
+    let machines: Vec<Machine> = p.call(method::MACHINE_LIST, Value::Null).await.unwrap();
+    assert!(machines.is_empty());
+    assert!(p.store().pending_vms().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discard_refuses_vm_with_tasks() {
+    let p = provisioning().await;
+    let m = p.provision_rpc(new_vm(json!({}))).await.unwrap();
+    p.managed_task().await;
+
+    let err = p
+        .call::<_, Value>(
+            method::MACHINE_DISCARD,
+            MachineIdParams { machine_id: m.id },
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(kind(err), ErrorKind::InvalidParams);
+    assert_eq!(p.count("machine_provider.delete"), 0);
+    assert_eq!(p.machine().status.state, MachineState::Ready);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discard_deletes_vm_without_tasks() {
+    let p = provisioning().await;
+    let m = p.provision_rpc(new_vm(json!({}))).await.unwrap();
+
+    let _: Value = p
+        .call(
+            method::MACHINE_DISCARD,
+            MachineIdParams { machine_id: m.id },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(p.count("machine_provider.delete"), 1);
+    assert!(p.d.machines().list().unwrap().is_empty());
 }

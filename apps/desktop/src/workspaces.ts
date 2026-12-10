@@ -1,3 +1,5 @@
+import { projectWorkspaces } from './projects';
+import { entityKey, keyOf } from './serverKey';
 import type { Project, Session, Task, Workspace } from './types';
 
 const ACTIVE_KEY = 'asterism.activeWorkspace';
@@ -12,15 +14,16 @@ export function resolveWorkspace(workspaces: Workspace[], wanted: number | null)
 
 export function waitingByWorkspace(
   projects: Project[],
+  workspaces: Workspace[],
   tasks: Task[],
   waiting: Session[],
 ): Record<number, number> {
-  const projectWs = new Map(projects.map((p) => [p.id, p.workspace_id]));
-  const taskProject = new Map(tasks.map((t) => [t.id, t.project_id]));
+  const projectWs = projectWorkspaces(projects, workspaces);
+  const taskProject = new Map(tasks.map((t) => [keyOf(t), entityKey(t.server, t.project_id)]));
   const counts: Record<number, number> = {};
   for (const s of waiting) {
-    const ws = projectWs.get(taskProject.get(s.task_id) ?? -1);
-    if (ws !== undefined) counts[ws] = (counts[ws] ?? 0) + 1;
+    const ws = projectWs.get(taskProject.get(entityKey(s.server, s.task_id)) ?? '');
+    if (ws !== undefined && ws !== null) counts[ws] = (counts[ws] ?? 0) + 1;
   }
   return counts;
 }
@@ -56,8 +59,14 @@ export function saveActiveWorkspace(id: number) {
   save(ACTIVE_KEY, id);
 }
 
-export const loadWorkspaceTasks = () => loadMap<number>(TASKS_KEY, (v) => typeof v === 'number');
-export const saveWorkspaceTasks = (map: Record<number, number>) => save(TASKS_KEY, map);
+// Values saved before multi-server are bare task ids, which equal home entityKeys once stringified.
+export const loadWorkspaceTasks = (): Record<number, string> =>
+  Object.fromEntries(
+    Object.entries(
+      loadMap<number | string>(TASKS_KEY, (v) => typeof v === 'number' || typeof v === 'string'),
+    ).map(([ws, task]) => [ws, String(task)]),
+  );
+export const saveWorkspaceTasks = (map: Record<number, string>) => save(TASKS_KEY, map);
 export const loadMoreOpen = () => loadMap<boolean>(MORE_KEY, (v) => typeof v === 'boolean');
 export const saveMoreOpen = (map: Record<number, boolean>) => save(MORE_KEY, map);
 

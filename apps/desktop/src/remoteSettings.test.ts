@@ -8,6 +8,7 @@ const config = {
   port: 7420,
   serve: 'off' as const,
   serve_port: 8443,
+  web_ui: true,
 };
 
 describe('remote settings', () => {

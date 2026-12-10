@@ -3,19 +3,29 @@ import { Button, TextInput } from '@asterism-dev/lumen';
 import { Plus } from '@lucide/vue';
 import { computed, reactive, ref, watch } from 'vue';
 import StatusIndicator from '../components/StatusIndicator.vue';
-import { groupProjects, loadSortMode } from '../projects';
-import { state, switchWorkspace, taskStatus, waitingSessions } from '../store';
+import { nativeMobile } from '../platform';
+import { loadSortMode } from '../projects';
+import { serverList, serverStatusLabel, type ServerConn } from '../servers';
+import { keyOf } from '../serverKey';
+import {
+  homeWorkspaces,
+  sessionTaskKey,
+  state,
+  switchWorkspace,
+  taskStatus,
+  waitingSessions,
+} from '../store';
 import { colorVar, loadMoreOpen, saveMoreOpen, waitingByWorkspace } from '../workspaces';
+import { serverSections } from './serverGroups';
 import { go, route } from './useRoute';
 
 const query = ref('');
 const sortMode = loadSortMode();
-const waitingTasks = computed(() => new Set(waitingSessions(state).map((s) => s.task_id)));
-const grouped = computed(() =>
-  groupProjects(state.projects, state.tasks, state.activeWorkspace, query.value, sortMode),
-);
+const waitingTasks = computed(() => new Set(waitingSessions(state).map(sessionTaskKey)));
+// On native there is no home server, so no chips: a remote workspace would filter everything out.
+const chips = computed(() => homeWorkspaces(state));
 const waitingCounts = computed(() =>
-  waitingByWorkspace(state.projects, state.tasks, waitingSessions(state)),
+  waitingByWorkspace(state.projects, state.workspaces, state.tasks, waitingSessions(state)),
 );
 const openByWorkspace = reactive<Record<number, boolean>>(loadMoreOpen());
 const moreOpen = computed(
@@ -25,14 +35,31 @@ function toggleMore() {
   if (state.activeWorkspace !== null) openByWorkspace[state.activeWorkspace] = !moreOpen.value;
 }
 watch(openByWorkspace, saveMoreOpen, { deep: true });
-const selected = computed(() => (route.value.name === 'task' ? route.value.taskId : null));
+const sections = computed(() =>
+  serverSections(
+    serverList(),
+    state.projects,
+    state.workspaces,
+    state.activeWorkspace,
+    state.tasks,
+    query.value,
+    sortMode,
+  ),
+);
+const idle = computed(() => sections.value.flatMap((s) => s.idle));
+const nothingFound = computed(() =>
+  sections.value.every((s) => !s.active.length && !s.idle.length),
+);
+const selected = computed(() => (route.value.name === 'task' ? route.value.taskKey : null));
+const offlineLabel = (online: boolean, c: ServerConn) =>
+  online ? '' : ` · ${serverStatusLabel(c)}`;
 </script>
 
 <template>
   <nav class="task-list">
-    <div v-if="state.workspaces.length > 1" class="workspaces">
+    <div v-if="chips.length > 1" class="workspaces">
       <Button
-        v-for="w in state.workspaces"
+        v-for="w in chips"
         :key="w.id"
         type="button"
         class="chip"
@@ -53,52 +80,62 @@ const selected = computed(() => (route.value.name === 'task' ? route.value.taskI
       placeholder="Search projects and tasks"
       class="search"
     />
-    <section v-for="g in grouped.active" :key="g.project.id">
-      <header>
-        <h2>{{ g.project.name }}</h2>
-        <Button
-          variant="ghost"
-          :icon="Plus"
-          aria-label="New task"
-          @click="state.newTaskFor = g.project.id"
-        />
-      </header>
-      <button
-        v-for="t in g.tasks"
-        :key="t.id"
-        class="task"
-        :class="{ selected: t.id === selected, waiting: waitingTasks.has(t.id) }"
-        @click="go({ name: 'task', taskId: t.id, tab: 'sessions', sessionId: null })"
-      >
-        <span class="status"><StatusIndicator :status="taskStatus(state, t.id)" /></span>
-        <span class="title">{{ t.title }}</span>
-      </button>
-      <p v-if="!g.tasks.length" class="empty">No tasks</p>
-    </section>
-    <button
-      v-if="grouped.idle.length"
-      type="button"
-      class="more"
-      :aria-expanded="moreOpen"
-      @click="toggleMore"
-    >
-      <span aria-hidden="true">{{ moreOpen ? '⌄' : '›' }}</span> {{ grouped.idle.length }} more
-      {{ grouped.idle.length === 1 ? 'project' : 'projects' }}
-    </button>
-    <template v-if="moreOpen">
-      <section v-for="g in grouped.idle" :key="g.project.id">
+    <div v-for="sec in sections" :key="sec.server.entry.id" :class="{ offline: !sec.online }">
+      <h3 v-if="sections.length > 1 || nativeMobile" class="server">
+        {{ sec.server.entry.name }}{{ offlineLabel(sec.online, sec.server) }}
+      </h3>
+      <section v-for="g in sec.active" :key="keyOf(g.project)">
         <header>
           <h2>{{ g.project.name }}</h2>
           <Button
             variant="ghost"
             :icon="Plus"
             aria-label="New task"
-            @click="state.newTaskFor = g.project.id"
+            @click="state.newTaskFor = keyOf(g.project)"
+          />
+        </header>
+        <button
+          v-for="t in g.tasks"
+          :key="keyOf(t)"
+          class="task"
+          :class="{
+            selected: keyOf(t) === selected,
+            waiting: sec.online && waitingTasks.has(keyOf(t)),
+          }"
+          @click="go({ name: 'task', taskKey: keyOf(t), tab: 'sessions', sessionId: null })"
+        >
+          <span class="status"
+            ><StatusIndicator :status="sec.online ? taskStatus(state, keyOf(t)) : null"
+          /></span>
+          <span class="title">{{ t.title }}</span>
+        </button>
+        <p v-if="!g.tasks.length" class="empty">No tasks</p>
+      </section>
+    </div>
+    <button
+      v-if="idle.length"
+      type="button"
+      class="more"
+      :aria-expanded="moreOpen"
+      @click="toggleMore"
+    >
+      <span aria-hidden="true">{{ moreOpen ? '⌄' : '›' }}</span> {{ idle.length }} more
+      {{ idle.length === 1 ? 'project' : 'projects' }}
+    </button>
+    <template v-if="moreOpen">
+      <section v-for="g in idle" :key="keyOf(g.project)">
+        <header>
+          <h2>{{ g.project.name }}</h2>
+          <Button
+            variant="ghost"
+            :icon="Plus"
+            aria-label="New task"
+            @click="state.newTaskFor = keyOf(g.project)"
           />
         </header>
       </section>
     </template>
-    <p v-if="!grouped.active.length && !grouped.idle.length" class="empty">Nothing found</p>
+    <p v-if="nothingFound" class="empty">Nothing found</p>
   </nav>
 </template>
 
@@ -145,6 +182,14 @@ header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.offline {
+  opacity: 0.5;
+}
+h3.server {
+  margin: 8px 0 4px;
+  font-size: 12px;
+  opacity: 0.6;
 }
 h2 {
   font-size: 13px;

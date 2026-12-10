@@ -60,6 +60,9 @@ pub mod method {
     pub const AGENT_CONFIG_GET: &str = "agent_config.get";
     pub const AGENT_CONFIG_GET_RAW: &str = "agent_config.get_raw";
     pub const AGENT_CONFIG_SET: &str = "agent_config.set";
+    pub const AGENT_PRESETS: &str = "agent.presets";
+    pub const CUSTOM_AGENT_SET: &str = "custom_agent.set";
+    pub const CUSTOM_AGENT_REMOVE: &str = "custom_agent.remove";
     pub const SESSION_REMOVE: &str = "session.remove";
     pub const NODE_CONFIG_GET: &str = "node_config.get";
     pub const NODE_CONFIG_SET: &str = "node_config.set";
@@ -76,24 +79,9 @@ pub mod method {
     pub const FORGE_STATUS: &str = "forge.status";
     pub const FORGE_REPOS: &str = "forge.repos";
     pub const AGENT_LIST: &str = "agent.list";
-    pub const PLUGIN_LIST: &str = "plugin.list";
-    pub const PLUGIN_LINK: &str = "plugin.link";
-    pub const PLUGIN_UNLINK: &str = "plugin.unlink";
-    pub const PLUGIN_RELOAD: &str = "plugin.reload";
-    pub const PLUGIN_SETTINGS: &str = "plugin.settings";
-    pub const PLUGIN_SET_SETTINGS: &str = "plugin.set_settings";
-    pub const STORE_LIST: &str = "store.list";
-    pub const STORE_ADD: &str = "store.add";
-    pub const STORE_REMOVE: &str = "store.remove";
-    pub const STORE_REFRESH: &str = "store.refresh";
-    pub const STORE_SET_AUTO_UPDATE: &str = "store.set_auto_update";
-    pub const PLUGIN_SEARCH: &str = "plugin.search";
-    pub const PLUGIN_DETAILS: &str = "plugin.details";
-    pub const PLUGIN_INSTALL: &str = "plugin.install";
-    pub const PLUGIN_UPDATE: &str = "plugin.update";
-    pub const PLUGIN_ROLLBACK: &str = "plugin.rollback";
-    pub const PLUGIN_UNINSTALL: &str = "plugin.uninstall";
-    pub const PLUGIN_SET_ENABLED: &str = "plugin.set_enabled";
+    pub const INTEGRATION_LIST: &str = "integration.list";
+    pub const INTEGRATION_SETTINGS: &str = "integration.settings";
+    pub const INTEGRATION_SET_SETTINGS: &str = "integration.set_settings";
     pub const TASK_SOURCE_LIST: &str = "task_source.list";
     pub const MACHINE_PROVIDER_LIST: &str = "machine_provider.list";
     pub const REMOTE_STATUS: &str = "remote.status";
@@ -109,21 +97,21 @@ pub mod method {
     pub const PR_REFRESH: &str = "pr.refresh";
     pub const PROJECT_BRANCHES: &str = "project.branches";
     pub const PROJECT_UPDATE: &str = "project.update";
-    pub const PROJECT_SET_DEFAULT_MACHINE: &str = "project.set_default_machine";
     pub const PR_SEARCH: &str = "pr.search";
     pub const SESSION_SUBAGENTS: &str = "session.subagents";
-    pub const PLUGIN_UI_FILE: &str = "plugin.ui_file";
     pub const MACHINE_LIST: &str = "machine.list";
     pub const MACHINE_ADD: &str = "machine.add";
     pub const MACHINE_REMOVE: &str = "machine.remove";
     pub const MACHINE_FORGET: &str = "machine.forget";
     pub const MACHINE_SET_DELETE_WITH_TASKS: &str = "machine.set_delete_with_tasks";
-    pub const MACHINE_TASKS: &str = "machine.tasks";
     pub const MACHINE_RETRY: &str = "machine.retry";
     pub const MACHINE_TEST: &str = "machine.test";
     pub const MACHINE_UPDATE: &str = "machine.update";
     pub const MACHINE_UPDATE_PREVIEW: &str = "machine.update_preview";
-    pub const UPLINK_REGISTER: &str = "uplink.register";
+    pub const MACHINE_PAIR: &str = "machine.pair";
+    pub const MACHINE_WAKE: &str = "machine.wake";
+    pub const MACHINE_PROVISION: &str = "machine.provision";
+    pub const MACHINE_DISCARD: &str = "machine.discard";
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -159,23 +147,21 @@ pub struct AgentInfo {
     pub settings: Vec<AgentSettingKind>,
     #[serde(default)]
     pub plugin: String,
+    /// Defined by the user in `config.toml` rather than shipped with the daemon.
+    #[serde(default)]
+    pub custom: bool,
+    /// The definition of a custom agent, so clients can edit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_agent: Option<CustomAgent>,
 }
 
+/// `Machine` only marks an old machine daemon; current daemons always report `Node`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     #[default]
     Node,
     Machine,
-}
-
-impl Role {
-    pub fn from_env() -> Self {
-        match std::env::var("ASTERISM_ROLE").as_deref() {
-            Ok("machine") => Self::Machine,
-            _ => Self::Node,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -194,6 +180,9 @@ pub struct HelloResult {
     /// Path of the running daemon binary; empty from daemons that predate it.
     #[serde(default)]
     pub exe: String,
+    /// Stable id of this server; empty from protocol-2 daemons.
+    #[serde(default)]
+    pub server_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -208,9 +197,9 @@ pub struct Project {
     pub default_base: Option<String>,
     #[serde(default)]
     pub workspace_id: i64,
-    /// Machine preselected for new tasks; `None` means local.
+    /// Raw `git remote get-url origin`; clients normalize it to group projects across servers.
     #[serde(default)]
-    pub default_machine_id: Option<i64>,
+    pub origin_url: Option<String>,
 }
 
 /// Empty `repos`/`worktrees` mean the global `[paths]` from config.toml.
@@ -297,13 +286,6 @@ pub struct ProjectUpdateParams {
     pub project_id: i64,
     #[serde(default)]
     pub default_base: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProjectSetDefaultMachineParams {
-    pub project_id: i64,
-    #[serde(default)]
-    pub machine_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -414,6 +396,13 @@ pub struct RemoteConfig {
     pub serve: RemoteServe,
     #[serde(default = "default_serve_port")]
     pub serve_port: u16,
+    /// Serves the full desktop UI at `/`; off, `/` serves the mobile layout.
+    #[serde(default = "default_web_ui")]
+    pub web_ui: bool,
+}
+
+fn default_web_ui() -> bool {
+    true
 }
 
 // Not 443, so the user's own serve setup on 443 is never clobbered.
@@ -429,6 +418,7 @@ impl Default for RemoteConfig {
             port: 7420,
             serve: RemoteServe::Off,
             serve_port: default_serve_port(),
+            web_ui: default_web_ui(),
         }
     }
 }
@@ -592,86 +582,14 @@ pub struct RemoteTarget {
     pub visibility: Visibility,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginOrigin {
-    Builtin,
-    Linked,
-    Installed,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum PluginState {
-    Ok,
-    NeedsSetup { missing: Vec<String> },
-    Broken { reason: String },
-    Failing { reason: String },
-    Disabled,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CapabilityKind {
-    Forge,
-    Agent,
-    Command,
-    TaskSource,
-    MachineProvider,
-    Panel,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Capability {
-    pub kind: CapabilityKind,
-    pub id: String,
-    #[serde(default)]
-    pub description: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginInfo {
+pub struct IntegrationInfo {
     pub name: String,
-    /// `None` when the manifest could not be read.
-    pub version: Option<String>,
+    #[serde(default)]
+    pub display_name: String,
     pub description: String,
-    pub origin: PluginOrigin,
-    pub path: String,
-    pub capabilities: Vec<Capability>,
-    pub permissions: Vec<String>,
-    pub state: PluginState,
-    /// The backend argv with its program resolved; the CLI runs plugin commands with it.
-    pub backend: Option<Vec<String>>,
-    /// Store an installed plugin came from.
-    #[serde(default)]
-    pub store: Option<String>,
-    #[serde(default)]
-    pub update_available: bool,
-    #[serde(default)]
-    pub previous_version: Option<String>,
-    #[serde(default)]
-    pub panels: Vec<PanelInfo>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PanelInfo {
-    pub id: String,
-    pub title: String,
-    pub entry: String,
-    pub slot: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginUiFileParams {
-    pub plugin: String,
-    pub path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginUiFile {
-    pub mime: String,
-    /// Base64-encoded file contents.
-    pub data: String,
+    pub capabilities: Vec<String>,
+    pub needs_setup: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -702,7 +620,7 @@ pub struct SettingSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PluginSettings {
+pub struct IntegrationSettings {
     pub schema: Vec<SettingSpec>,
     /// Non-secret values, defaults included.
     pub values: BTreeMap<String, Value>,
@@ -711,130 +629,15 @@ pub struct PluginSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginPathParams {
-    pub path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginNameParams {
+pub struct IntegrationNameParams {
     pub name: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginReloadParams {
-    #[serde(default)]
-    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PluginSetSettingsParams {
+pub struct IntegrationSetSettingsParams {
     pub name: String,
     /// A `null` value restores the default, or clears a secret.
     pub values: BTreeMap<String, Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreInfo {
-    pub name: String,
-    pub source: String,
-    pub official: bool,
-    /// Unix seconds of the last successful refresh in this daemon's lifetime.
-    pub last_refreshed: Option<i64>,
-    pub last_error: Option<String>,
-    pub plugin_count: usize,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreList {
-    pub auto_update: bool,
-    pub stores: Vec<StoreInfo>,
-    /// Set when stores.toml cannot be read.
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreAddParams {
-    pub source: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreRemoveParams {
-    pub name: String,
-    #[serde(default)]
-    pub uninstall_plugins: bool,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreRefreshParams {
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AutoUpdateParams {
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginSearchParams {
-    #[serde(default)]
-    pub query: Option<String>,
-    #[serde(default)]
-    pub capability: Option<CapabilityKind>,
-    #[serde(default)]
-    pub store: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SearchHit {
-    pub store: String,
-    pub name: String,
-    pub description: String,
-    pub tags: Vec<String>,
-    /// Set when this plugin is installed from this store.
-    pub installed_version: Option<String>,
-    pub update_available: bool,
-    /// A linked development copy overrides this plugin.
-    pub linked: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginRefParams {
-    pub store: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginDetails {
-    pub store: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub permissions: Vec<String>,
-    pub capabilities: Vec<Capability>,
-    pub readme: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginInstallParams {
-    pub store: String,
-    pub name: String,
-    #[serde(default)]
-    pub accept_permissions: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginUpdateParams {
-    pub name: String,
-    /// Without it, an update that adds permissions fails with PermissionsChanged.
-    #[serde(default)]
-    pub accept_permissions: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginEnableParams {
-    pub name: String,
-    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -895,8 +698,6 @@ pub struct Task {
     pub last_activity_at: i64,
     #[serde(default)]
     pub issue: Option<IssueRef>,
-    #[serde(default)]
-    pub machine_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -942,18 +743,6 @@ pub struct TaskCreateParams {
     pub on_conflict: Option<OnConflict>,
     #[serde(default)]
     pub activity_token: Option<String>,
-    #[serde(default)]
-    pub machine_id: Option<i64>,
-    /// Provision a provider VM as the task's machine; excludes `machine_id`.
-    #[serde(default)]
-    pub provider_machine: Option<ProviderMachineChoice>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProviderMachineChoice {
-    pub provider: String,
-    #[serde(flatten)]
-    pub vm: ProviderVmChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1770,10 +1559,6 @@ pub struct AgentConfig {
     #[serde(default)]
     pub env: EnvSettings,
     #[serde(default)]
-    pub machine_env: EnvSettings,
-    #[serde(default)]
-    pub machine_env_from_local: bool,
-    #[serde(default)]
     pub mcp: Option<Value>,
     #[serde(default)]
     pub hooks: Option<Value>,
@@ -1788,10 +1573,6 @@ pub struct AgentConfigRaw {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: EnvSettings,
-    #[serde(default)]
-    pub machine_env: EnvSettings,
-    #[serde(default)]
-    pub machine_env_from_local: bool,
     pub mcp_text: Option<String>,
     pub hooks_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1801,6 +1582,41 @@ pub struct AgentConfigRaw {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentParams {
     pub agent: String,
+}
+
+/// A user-defined agent that launches from command templates.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CustomAgent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub binary: String,
+    #[serde(default)]
+    pub start: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resume: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_patterns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_marker: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reserved_args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomAgentSetParams {
+    pub id: String,
+    pub agent: CustomAgent,
+    #[serde(default)]
+    pub replace: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomAgentRemoveParams {
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1870,6 +1686,10 @@ pub struct MachineStatus {
     /// The protocol version the link speaks, once connected.
     #[serde(default)]
     pub protocol: Option<u32>,
+    #[serde(default)]
+    pub server_id: String,
+    #[serde(default)]
+    pub service: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1886,6 +1706,8 @@ pub struct Machine {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MachineProvider {
     pub provider: String,
+    #[serde(rename = "ref", default)]
+    pub vm_ref: String,
     pub owned: bool,
     pub delete_with_tasks: bool,
 }
@@ -1905,6 +1727,28 @@ pub struct MachineAddParams {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MachineIdParams {
     pub machine_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachinePairParams {
+    pub machine_id: i64,
+    /// The device name the managed server shows.
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachinePairResult {
+    /// Carries the device token; shown once.
+    pub url: String,
+    pub server_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachineProvisionParams {
+    pub provider: String,
+    pub vm: ProviderVmChoice,
+    #[serde(default)]
+    pub activity_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1967,10 +1811,6 @@ pub enum Event {
     WorkspaceChanged(Workspace),
     #[serde(rename = "workspace.removed")]
     WorkspaceRemoved { workspace_id: i64 },
-    #[serde(rename = "plugins.changed")]
-    PluginsChanged {},
-    #[serde(rename = "stores.changed")]
-    StoresChanged {},
     #[serde(rename = "pr.changed")]
     PrChanged {
         task_id: i64,
@@ -2038,6 +1878,13 @@ pub struct MachineProviderInfo {
     pub create_options: Vec<SettingSpec>,
     #[serde(default)]
     pub error: Option<String>,
+    /// False when the provider's tool is missing, so pickers can leave it out.
+    #[serde(default = "default_true")]
+    pub available: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[cfg(test)]

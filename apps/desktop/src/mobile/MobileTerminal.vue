@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Button } from '@asterism-dev/lumen';
 import { ref } from 'vue';
-import { api } from '../api';
+import { apiFor } from '../api';
 import TerminalPane from '../components/TerminalPane.vue';
 import type { Session } from '../types';
 
@@ -25,6 +25,7 @@ const KEYS = [
     <div class="screen">
       <TerminalPane
         :key="`${session.id}-${session.status === 'exited'}`"
+        :server="session.server"
         :session-id="session.id"
         :task-id="session.task_id"
         :live="session.status !== 'exited'"
@@ -37,7 +38,7 @@ const KEYS = [
           :key="k.label"
           :aria-label="k.name"
           @pointerdown.prevent
-          @click="api.send(props.session.id, k.data)"
+          @click="apiFor(props.session.server).send(props.session.id, k.data)"
         >
           {{ k.label }}
         </Button>

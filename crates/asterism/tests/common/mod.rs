@@ -65,14 +65,44 @@ use tempfile::TempDir;
 pub struct Node {
     home: TempDir,
     repo: TempDir,
+    env: Vec<(String, String)>,
 }
 
 impl Node {
     pub fn new() -> Self {
+        Self::with_env(&[])
+    }
+
+    /// Every command gets `env`, so whichever starts the daemon hands it on, e.g. `ASTERISM_TEST_FIXTURES`.
+    pub fn with_env(env: &[(&str, &str)]) -> Self {
         let home = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
         init_repo(repo.path());
-        Self { home, repo }
+        let env = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Self { home, repo, env }
+    }
+
+    /// Echo fixture enabled and its token set.
+    pub fn with_echo(env: &[(&str, &str)]) -> Self {
+        let node = Self::with_env(&[&[("ASTERISM_TEST_FIXTURES", "echo")], env].concat());
+        let mut child = node
+            .command(&["integration", "config", "echo", "token"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"t\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        node
     }
 
     pub fn repo(&self) -> &Path {
@@ -87,10 +117,10 @@ impl Node {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_asterism"));
         cmd.args(args)
             .env("ASTERISM_HOME", self.home.path())
-            .env("ASTERISM_OFFICIAL_STORE", "")
             .env_remove("ASTERISM_SOCKET")
             .env_remove("ASTERISM_TASK")
             .env_remove("ASTERISM_SESSION")
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(self.repo.path());
         cmd
     }
@@ -116,49 +146,32 @@ impl Drop for Node {
     }
 }
 
-use std::path::PathBuf;
-
-use asterism_core::daemon::DaemonOptions;
-use asterism_core::paths::Paths;
-
-/// Where cargo puts this package's binaries, including the built-in plugin backends.
-pub fn bin_dir() -> PathBuf {
-    Path::new(env!("CARGO_BIN_EXE_asterism"))
-        .parent()
-        .unwrap()
-        .to_path_buf()
+/// Claude plus `echo`, as the fixture-enabled daemon binary has them.
+#[cfg(feature = "test-fixtures")]
+pub fn with_echo(
+    paths: &asterism_core::paths::Paths,
+    echo: asterism_core::integrations::fixtures::Echo,
+) -> Option<asterism_core::integrations::Integrations> {
+    use asterism_core::integrations::Integrations;
+    let mut list = Integrations::builtin(asterism_core::daemon::default_cli(), paths)
+        .agents_only()
+        .all()
+        .to_vec();
+    list.push(std::sync::Arc::new(echo));
+    Some(Integrations::with(list))
 }
 
-pub fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins/echo")
-}
-
-pub fn daemon_options() -> DaemonOptions {
-    DaemonOptions {
-        builtin_plugins_dir: Some(bin_dir()),
-        ..Default::default()
-    }
-}
-
-pub fn link_fixture(paths: &Paths) {
-    std::fs::create_dir_all(paths.plugins_dir()).unwrap();
-    std::fs::write(
-        paths.plugin_links(),
-        format!(
-            "[links]\necho = {:?}\n",
-            fixture_dir().display().to_string()
-        ),
-    )
-    .unwrap();
-}
-
-pub fn set_fixture_token(paths: &Paths) {
-    let manifest = asterism_core::plugins::manifest::parse(
-        &std::fs::read_to_string(fixture_dir().join("plugin.toml")).unwrap(),
-    )
-    .unwrap();
+#[cfg(feature = "test-fixtures")]
+pub fn set_echo_token(paths: &asterism_core::paths::Paths) {
+    use asterism_core::integrations::{fixtures::Echo, Integration};
     let values = [("token".to_string(), serde_json::json!("t"))].into();
-    asterism_core::plugins::settings::save(paths, "echo", &manifest.settings, &values).unwrap();
+    asterism_core::integration_settings::save(
+        paths,
+        "echo",
+        &Echo::default().spec().settings,
+        &values,
+    )
+    .unwrap();
 }
 
 /// A git environment that ignores the user's global config.
@@ -178,55 +191,6 @@ pub fn isolated_git_env() -> Vec<(String, String)> {
 pub fn commit_all(dir: &Path, message: &str) {
     run_git(dir, &["add", "-A"]);
     run_git(dir, &["commit", "-q", "--allow-empty", "-m", message]);
-}
-
-/// A plugin with one static agent `<name>-agent`, so it needs no backend.
-pub fn plugin_manifest(name: &str, version: &str, permissions: &[&str]) -> String {
-    format!(
-        "name = \"{name}\"\nversion = \"{version}\"\nprotocol = 1\ndescription = \"{name} test plugin\"\npermissions = {permissions:?}\n\n[[provides.agent]]\nid = \"{name}-agent\"\nbinary = \"sh\"\nlaunch = \"static\"\nstart = [\"{{binary}}\"]\n"
-    )
-}
-
-pub fn write_plugin(dir: &Path, name: &str, version: &str, permissions: &[&str]) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(
-        dir.join("plugin.toml"),
-        plugin_manifest(name, version, permissions),
-    )
-    .unwrap();
-    std::fs::write(dir.join("README.md"), format!("# {name}\n")).unwrap();
-}
-
-/// A git repository at `dir` whose store.json lists `entries`; plugins are written by the caller.
-pub fn store_repo(dir: &Path, store: &str, entries: serde_json::Value) {
-    std::fs::create_dir_all(dir).unwrap();
-    if !dir.join(".git").exists() {
-        run_git(dir, &["init", "-q", "-b", "main"]);
-    }
-    let index = serde_json::json!({ "format": 1, "name": store, "plugins": entries });
-    std::fs::write(
-        dir.join("store.json"),
-        serde_json::to_string_pretty(&index).unwrap(),
-    )
-    .unwrap();
-}
-
-/// A daemon with an empty stores.toml unless one exists, so nothing reaches the network.
-pub fn daemon_with_stores(home: &Path) -> (Paths, std::sync::Arc<asterism_core::daemon::Daemon>) {
-    let paths = Paths {
-        home: home.join("h"),
-    };
-    paths.ensure_dirs().unwrap();
-    std::fs::create_dir_all(paths.plugins_dir()).unwrap();
-    if !paths.plugin_stores_file().exists() {
-        std::fs::write(paths.plugin_stores_file(), "auto_update = false\n").unwrap();
-    }
-    let options = DaemonOptions {
-        git_env: isolated_git_env(),
-        ..daemon_options()
-    };
-    let daemon = asterism_core::daemon::Daemon::with_options(paths.clone(), options).unwrap();
-    (paths, daemon)
 }
 
 pub fn call(node: &Node, method: &str, params: serde_json::Value) -> serde_json::Value {
@@ -255,4 +219,4 @@ pub fn call(node: &Node, method: &str, params: serde_json::Value) -> serde_json:
 
 mod fake_ssh;
 #[allow(unused_imports)]
-pub use fake_ssh::{host_platform, FakeSsh};
+pub use fake_ssh::{host_platform, managed_remote, FakeSsh};

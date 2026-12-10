@@ -2,7 +2,7 @@ import { reactive, ref } from 'vue';
 import { read, write } from './dock/storage';
 
 const WIDTH_KEY = 'asterism.fileTree.width';
-const openKey = (taskId: number) => `asterism.fileTree.${taskId}`;
+const openKey = (taskKey: string) => `asterism.fileTree.${taskKey}`;
 
 export const TREE_WIDTH = { initial: 260, min: 180, max: 600 };
 
@@ -19,13 +19,13 @@ export function setTreeWidth(width: number) {
   write(WIDTH_KEY, String(treeWidth.value));
 }
 
-const open = reactive<Record<number, boolean>>({});
+const open = reactive<Record<string, boolean>>({});
 
-export function isTreeOpen(taskId: number): boolean {
-  return (open[taskId] ??= read(openKey(taskId)) === '1');
+export function isTreeOpen(taskKey: string): boolean {
+  return (open[taskKey] ??= read(openKey(taskKey)) === '1');
 }
 
-export function setTreeOpen(taskId: number, value: boolean) {
-  open[taskId] = value;
-  write(openKey(taskId), value ? '1' : '0');
+export function setTreeOpen(taskKey: string, value: boolean) {
+  open[taskKey] = value;
+  write(openKey(taskKey), value ? '1' : '0');
 }

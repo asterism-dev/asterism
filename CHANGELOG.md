@@ -1,3 +1,64 @@
+## Unreleased
+
+### BREAKING CHANGE
+
+- machines are now Asterism servers of their own. Tasks on a
+machine live on the machine's server, and the desktop app pairs with it
+automatically; the mirrored machine tasks on your Mac are removed on upgrade
+(the tasks themselves stay on the machine). Removed: the per-project default
+machine, "Environment on machines" in the agent settings and `asterism task
+new --machine`; pick the machine under "Run on" in New task instead. New:
+`asterism machine forget`. On upgrade every existing machine gets remote
+access on 0.0.0.0:7420, so anyone who can reach that port can try to connect
+(every request needs a device token), and its server is installed as a
+systemd user service with lingering (Linux) or a launchd agent (macOS). New
+machines keep their data in ~/.asterism, existing ones keep
+~/.asterism-machine. A machine that still runs sessions keeps its old server
+until you click Update now in Settings → Machines; its tasks appear after
+that.
+
+### Feat
+
+- create tasks on new or existing VMs through the managing server
+- pair automatically with managed servers and wake hibernated ones
+- pair with, wake and provision managed servers and apply lifecycle rules from their events
+- install managed machines as servers with a service and remote access
+- serve the full web UI from each server
+- show all servers' tasks in one sidebar and create tasks on a chosen server
+- add a Servers settings page and edit settings per server
+- connect the desktop app to paired remote servers
+- carry project origin urls and let paired apps connect and ensure projects
+- give each server a stable id and accept the previous protocol
+- hide unavailable machine providers, migrate the OpenCode plugin, guard custom agent overwrites
+- **desktop**: edit custom agent definitions
+- **desktop**: integrations settings, custom agents and native agents pane
+- **agents**: generic agents from config with opencode preset
+- **integrations**: built-in observatory machine provider
+- **integrations**: run claude, github and linear in-process
+
+### Fix
+
+- leave other Asterism servers alone and harden pairing with managed servers
+- reuse minted pairing urls for managed servers and keep their removal on the managing server
+- bound idle provisioned VMs with a grace period and require remote access when provisioning
+- hibernate unreachable owned VMs and add machine forget to the CLI
+- let slow remote calls outlive the request timeout
+- harden multi-server clients after final review
+- use the task's server agents in the dock and review menus and block tasks on offline servers
+- list the home server first in settings
+- stop failed pairing probes and keep keychain calls off the main thread
+- merge legacy [plugins] config with [integrations] instead of rejecting it
+- **agents**: hibernate only resumable custom agents, surface config errors
+- **integrations**: satisfy clippy in observatory provider
+
+### Refactor
+
+- drop mirrored machine tasks from the app
+- give machine providers a typed trait
+- stop mirroring machine tasks through the hub
+- key frontend state by server and build the api per transport
+- replace the plugin system with built-in integrations
+
 ## v0.37.0 (2026-11-23)
 
 ### Feat

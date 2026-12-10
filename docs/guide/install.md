@@ -4,7 +4,7 @@
 
 - A Mac. Releases are built for Apple silicon (`aarch64`) and Intel (`x86_64`).
 - `git`, which Asterism uses for every worktree and branch operation.
-- The tools behind the agents and plugins you want to use, for example:
+- The tools behind the agents and integrations you want to use, for example:
     - the [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI (`claude`) for Claude Code sessions,
     - the [GitHub CLI](https://cli.github.com) (`gh`), logged in with `gh auth login`, for cloning, creating
       repositories, pull request status and GitHub Issues.
@@ -76,6 +76,69 @@ that task's project. Elsewhere, `--project` (a project name or ID) defaults to t
 directory, which is registered as a project if it is not one yet. Add `--json` to any command for
 machine-readable output.
 
+## Server on Linux or macOS
+
+To run Asterism on a computer without the desktop app, such as a Linux server or a spare Mac, install the
+server on its own and use it from the desktop app or a browser. Don't install it on a Mac that runs the desktop
+app: both use `~/.asterism`, and setup refuses while another Asterism server uses it. Releases are built for Linux (`x86_64`,
+`aarch64`) and macOS (Apple silicon, Intel). Run, as the user that should own the server:
+
+```sh
+curl -fsSL https://github.com/asterism-dev/asterism/releases/latest/download/install.sh | sh
+```
+
+The script:
+
+1. downloads `asterism-server-<platform>.tar.gz` of the latest release and checks it against the release's
+   `SHA256SUMS`;
+2. unpacks `asterismd`, `asterism` and the web app to `~/.asterism/bin/<build-key>/`, with `bin/current`
+   pointing at it;
+3. installs a systemd user service (`asterismd.service`, with lingering so it runs after you log out) or a
+   launchd agent (`dev.asterism.asterismd`) and starts it;
+4. turns on [remote access](remote-access.md) on `0.0.0.0:7420`, unless you have changed `[remote]` in
+   `config.toml`;
+5. adds a device and prints one pairing URL per network interface.
+
+Arguments after `sh -s --` are passed on to `asterism server setup`:
+
+```sh
+curl -fsSL https://github.com/asterism-dev/asterism/releases/latest/download/install.sh | sh -s -- --name mybox
+```
+
+| Option | Effect |
+|---|---|
+| `--name <name>` | Names the paired device (default: `setup <hostname>`). |
+| `--no-service` | Starts the daemon directly instead of installing a service. |
+
+Set `ASTERISM_VERSION` (`… | ASTERISM_VERSION=0.9.0 sh`) to install that version instead of the latest. Running the script again is safe: it
+keeps the database, `config.toml`, `secrets.toml` and paired devices, and prints a new pairing URL. When it
+installs a newer release while the server runs, it says "restart pending"; run `asterism self-update` to switch
+the running server to it.
+
+If you have turned remote access off in `config.toml`, setup stops after installing the service and asks you to
+enable `[remote]`; it adds no device until you do and run it again.
+
+To install from a mirror, set `ASTERISM_RELEASE_URL` to a base URL laid out like GitHub's releases: it must serve
+`<base>/latest/download/<file>` and `<base>/download/v<x.y.z>/<file>` for the script, and `<base>/latest`
+redirecting to `<base>/tag/v<x.y.z>` for `self-update`.
+
+Open a URL in a browser, or paste it into **Settings → Servers** of the desktop app; see
+[Pair a standalone server](remote-access.md#pair-a-standalone-server). The server listens on every network
+interface; firewall port 7420 to your devices or use it only on a private network such as a tailnet.
+
+### Update the server
+
+```sh
+~/.asterism/bin/current/asterism self-update
+```
+
+It downloads and verifies the latest release, then restarts the server on it. If sessions are running it
+lists the ones that resume and the ones that end and asks first; without a terminal it refuses unless you
+pass `--yes`. `--version <x.y.z>` installs a specific version; without it, `self-update` refuses to go back to an
+older latest release. It also switches a server still running an older install to `bin/current`. A server added
+as a [machine](machines.md) is updated by its managing server instead, and `self-update` refuses a daemon that
+does not run from `~/.asterism/bin`, such as the desktop app's.
+
 ## Uninstall and data
 
 Everything Asterism stores lives in `~/.asterism` (or in `$ASTERISM_HOME` if you set it):
@@ -83,11 +146,11 @@ Everything Asterism stores lives in `~/.asterism` (or in `$ASTERISM_HOME` if you
 | Path | Contents |
 |---|---|
 | `state.db` | Projects, tasks and sessions |
-| `config.toml` | Paths, agent and plugin settings |
-| `secrets.toml` | Secret plugin settings such as API keys |
+| `config.toml` | Paths, agent and integration settings, custom agents |
+| `secrets.toml` | Secret integration settings such as API keys |
 | `worktrees/` | Task worktrees (default location) |
 | `repos/` | Cloned and newly created repositories (default location) |
-| `plugins/` | Installed plugins, stores and plugin data |
+| `integrations/` | Data kept by integrations |
 | `asterismd.log` | Daemon log |
 
 To uninstall:

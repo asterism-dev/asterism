@@ -51,3 +51,20 @@ export function adoptPairing(
 export function socketUrl(loc: Pick<Location, 'protocol' | 'host'>): string {
   return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}/ws`;
 }
+
+/** Socket and token from a pairing URL (`https://h/#token=…`) or `host[:port]#token=…`. */
+export function pairingTarget(input: string): { url: string; token: string } | null {
+  const text = input.trim();
+  const hash = text.indexOf('#');
+  const token = hash === -1 ? null : tokenFromHash(text.slice(hash));
+  if (!token) return null;
+  const page = text.slice(0, hash);
+  let url: URL;
+  try {
+    url = new URL(page.includes('://') ? page : `http://${page}`);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  return { url: socketUrl(url), token };
+}

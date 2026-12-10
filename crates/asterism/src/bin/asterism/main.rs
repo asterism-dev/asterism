@@ -1,7 +1,7 @@
 use std::fs::OpenOptions;
 use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -14,6 +14,9 @@ use asterism_proto::PROTO_VERSION;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use tokio::net::UnixStream;
+
+mod self_update;
+mod server;
 
 const SPAWN_ATTEMPTS: u32 = 60;
 const SPAWN_POLL: Duration = Duration::from_millis(50);
@@ -75,7 +78,7 @@ enum Cmd {
     },
     /// Bridge stdin/stdout to the local daemon socket.
     Attach,
-    /// Open a URL in the browser of the computer running the Asterism app; `BROWSER` in machine sessions.
+    /// Open a URL in the browser of the computer running the Asterism app.
     OpenUrl { url: String },
     /// Report a normalized agent hook event for the current session; never fails.
     Hook {
@@ -96,6 +99,8 @@ enum Cmd {
         #[arg(long)]
         alias: Option<String>,
     },
+    /// Claude Code hook entry point; never fails.
+    ClaudeHook { event: String },
     #[command(subcommand)]
     Pr(PrCmd),
     #[command(subcommand)]
@@ -103,76 +108,22 @@ enum Cmd {
     #[command(subcommand)]
     Daemon(DaemonCmd),
     #[command(subcommand)]
-    Plugin(PluginCmd),
+    Integration(IntegrationCmd),
     #[command(subcommand)]
-    Store(StoreCmd),
-    /// A command contributed by a plugin (see `asterism plugin list`).
-    #[command(external_subcommand)]
-    External(Vec<String>),
-}
-
-#[derive(Subcommand)]
-enum StoreCmd {
-    List,
-    /// Add a store from a git URL or a local directory.
-    Add {
-        source: String,
+    Server(server::ServerCmd),
+    /// Update this standalone server to the latest release (or --version).
+    SelfUpdate {
+        /// Restart even while sessions run.
         #[arg(long)]
         yes: bool,
-    },
-    Remove {
-        name: String,
         #[arg(long)]
-        uninstall_plugins: bool,
+        version: Option<String>,
     },
-    Refresh {
-        name: Option<String>,
-    },
-    /// Install plugin updates automatically when stores refresh.
-    AutoUpdate {
-        state: OnOff,
-    },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum OnOff {
-    On,
-    Off,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum CapabilityArg {
-    Forge,
-    Agent,
-    Command,
-    TaskSource,
-}
-
-impl From<CapabilityArg> for CapabilityKind {
-    fn from(arg: CapabilityArg) -> Self {
-        match arg {
-            CapabilityArg::Forge => Self::Forge,
-            CapabilityArg::Agent => Self::Agent,
-            CapabilityArg::Command => Self::Command,
-            CapabilityArg::TaskSource => Self::TaskSource,
-        }
-    }
 }
 
 #[derive(Subcommand)]
-enum PluginCmd {
+enum IntegrationCmd {
     List,
-    /// Use the plugin in PATH directly, for local development.
-    Link {
-        path: PathBuf,
-    },
-    Unlink {
-        name: String,
-    },
-    /// Re-read manifests and restart plugin backends.
-    Reload {
-        name: Option<String>,
-    },
     /// Show settings, or set one; secrets are read from the terminal.
     Config {
         name: String,
@@ -180,47 +131,6 @@ enum PluginCmd {
         value: Option<String>,
         #[arg(long)]
         clear: bool,
-    },
-    /// Search the plugins of all stores.
-    Search {
-        query: Option<String>,
-        #[arg(long, value_enum)]
-        capability: Option<CapabilityArg>,
-        #[arg(long)]
-        store: Option<String>,
-    },
-    /// Show a store plugin's details and README.
-    Info {
-        name: String,
-        #[arg(long)]
-        store: Option<String>,
-    },
-    Install {
-        name: String,
-        #[arg(long)]
-        store: Option<String>,
-        #[arg(long)]
-        yes: bool,
-    },
-    /// Update one plugin, or all with updates.
-    Update {
-        name: Option<String>,
-        #[arg(long, conflicts_with = "name")]
-        all: bool,
-        #[arg(long)]
-        yes: bool,
-    },
-    Rollback {
-        name: String,
-    },
-    Uninstall {
-        name: String,
-    },
-    Enable {
-        name: String,
-    },
-    Disable {
-        name: String,
     },
 }
 
@@ -257,6 +167,10 @@ enum MachineCmd {
     List,
     /// Remove a machine; fails while it still has tasks.
     Remove {
+        machine: String,
+    },
+    /// Remove a machine without contacting it, e.g. one that is gone for good.
+    Forget {
         machine: String,
     },
 }
@@ -331,9 +245,6 @@ enum TaskCmd {
         /// Create the task from an issue, e.g. linear:TRA-1343 or github-issues:#42.
         #[arg(long)]
         issue: Option<String>,
-        /// Run the task on this machine (id or name) instead of locally.
-        #[arg(long)]
-        machine: Option<String>,
     },
     List {
         #[arg(long)]
@@ -432,9 +343,19 @@ impl From<HookArg> for HookEvent {
 async fn main() {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(_) if std::env::args().nth(1).as_deref() == Some("hook") => std::process::exit(0),
+        Err(_)
+            if matches!(
+                std::env::args().nth(1).as_deref(),
+                Some("hook" | "claude-hook")
+            ) =>
+        {
+            std::process::exit(0)
+        }
         Err(err) => err.exit(),
     };
+    if let Cmd::ClaudeHook { event } = &cli.command {
+        asterism_core::integrations::claude::hook::run(event);
+    }
     if let Cmd::Hook {
         event,
         agent_ref,
@@ -480,10 +401,17 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
         print_ok(json);
         return Ok(());
     }
+    if let Cmd::Server(cmd) = cli.command {
+        return server::run(cmd, json).await;
+    }
+    if let Cmd::SelfUpdate { yes, version } = cli.command {
+        return self_update::run(yes, version).await;
+    }
     let client = connect().await?;
     match cli.command {
         Cmd::Project(ProjectCmd::Add { path }) => {
-            let path = path.map_or_else(std::env::current_dir, Ok)?;
+            // The daemon resolves relative paths against its own cwd, not ours.
+            let path = std::path::absolute(path.unwrap_or_else(|| ".".into()))?;
             let project: Project = client
                 .call(
                     method::PROJECT_ADD,
@@ -554,15 +482,10 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
             prompt,
             base,
             issue,
-            machine,
         }) => {
             let title = title.or(title_flag);
             let agent = (!no_agent).then(|| agent.unwrap_or_else(|| "claude".into()));
             let project_id = resolve_project(&client, project).await?;
-            let machine_id = match machine {
-                Some(m) => Some(resolve_machine(&client, &m).await?),
-                None => None,
-            };
             // Also fetches origin, so the default and `--base origin/…` see the remote's current state.
             let branches: ProjectBranches = client
                 .call(method::PROJECT_BRANCHES, ProjectIdParams { project_id })
@@ -599,7 +522,6 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
                             url: details.url,
                             branch: Some(details.branch).filter(|b| !b.is_empty()),
                         }),
-                        machine_id,
                         ..Default::default()
                     }
                 }
@@ -614,7 +536,6 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
                         agent,
                         base,
                         issue: None,
-                        machine_id,
                         ..Default::default()
                     }
                 }
@@ -654,6 +575,16 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
             let machine_id = resolve_machine(&client, &machine).await?;
             client
                 .call::<_, ()>(method::MACHINE_REMOVE, MachineIdParams { machine_id })
+                .await?;
+            print_ok(json);
+        }
+        Cmd::Machine(MachineCmd::Forget { machine }) => {
+            let machine_id = resolve_machine(&client, &machine).await?;
+            client
+                .call::<_, MachineForgetResult>(
+                    method::MACHINE_FORGET,
+                    MachineIdParams { machine_id },
+                )
                 .await?;
             print_ok(json);
         }
@@ -953,213 +884,22 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
                 )
             });
         }
-        Cmd::Plugin(PluginCmd::List) => {
-            let plugins: Vec<PluginInfo> = client.call(method::PLUGIN_LIST, ()).await?;
-            print(json, &plugins, || lines(&plugins, plugin_line));
+        Cmd::Integration(IntegrationCmd::List) => {
+            let list: Vec<IntegrationInfo> = client.call(method::INTEGRATION_LIST, ()).await?;
+            print(json, &list, || lines(&list, integration_line));
         }
-        Cmd::Plugin(PluginCmd::Link { path }) => {
-            let path = std::path::absolute(&path)?;
-            let info: PluginInfo = client
-                .call(
-                    method::PLUGIN_LINK,
-                    PluginPathParams {
-                        path: path.display().to_string(),
-                    },
-                )
-                .await?;
-            print(json, &info, || plugin_line(&info));
-        }
-        Cmd::Plugin(PluginCmd::Unlink { name }) => {
-            client
-                .call::<_, ()>(method::PLUGIN_UNLINK, PluginNameParams { name })
-                .await?;
-            print_ok(json);
-        }
-        Cmd::Plugin(PluginCmd::Reload { name }) => {
-            client
-                .call::<_, ()>(method::PLUGIN_RELOAD, PluginReloadParams { name })
-                .await?;
-            print_ok(json);
-        }
-        Cmd::Plugin(PluginCmd::Config {
+        Cmd::Integration(IntegrationCmd::Config {
             name,
             key,
             value,
             clear,
-        }) => plugin_config(&client, json, name, key, value, clear).await?,
-        Cmd::Store(StoreCmd::List) => {
-            let list: StoreList = client.call(method::STORE_LIST, ()).await?;
-            print(json, &list, || {
-                let mut out = format!(
-                    "auto-update: {}",
-                    if list.auto_update { "on" } else { "off" }
-                );
-                if let Some(error) = &list.error {
-                    out.push_str(&format!("\nerror: {error}"));
-                }
-                for store in &list.stores {
-                    out.push('\n');
-                    out.push_str(&store_line(store));
-                }
-                out
-            });
-        }
-        Cmd::Store(StoreCmd::Add { source, yes }) => {
-            if asterism_core::plugins::catalog::official_source().as_deref()
-                != Some(source.as_str())
-            {
-                confirm(&format!("{TRUST_WARNING} Add {source}?"), yes)?;
-            }
-            let source = std::fs::canonicalize(&source)
-                .map(|p| p.display().to_string())
-                .unwrap_or(source);
-            let store: StoreInfo = client
-                .call(method::STORE_ADD, StoreAddParams { source })
-                .await?;
-            print(json, &store, || store_line(&store));
-        }
-        Cmd::Store(StoreCmd::Remove {
-            name,
-            uninstall_plugins,
-        }) => {
-            client
-                .call::<_, ()>(
-                    method::STORE_REMOVE,
-                    StoreRemoveParams {
-                        name,
-                        uninstall_plugins,
-                    },
-                )
-                .await?;
-            print_ok(json);
-        }
-        Cmd::Store(StoreCmd::Refresh { name }) => {
-            client
-                .call::<_, ()>(method::STORE_REFRESH, StoreRefreshParams { name })
-                .await?;
-            print_ok(json);
-        }
-        Cmd::Store(StoreCmd::AutoUpdate { state }) => {
-            let enabled = matches!(state, OnOff::On);
-            client
-                .call::<_, ()>(method::STORE_SET_AUTO_UPDATE, AutoUpdateParams { enabled })
-                .await?;
-            print_ok(json);
-        }
-        Cmd::Plugin(PluginCmd::Search {
-            query,
-            capability,
-            store,
-        }) => {
-            let params = PluginSearchParams {
-                query,
-                capability: capability.map(Into::into),
-                store,
-            };
-            let hits: Vec<SearchHit> = client.call(method::PLUGIN_SEARCH, params).await?;
-            print(json, &hits, || lines(&hits, hit_line));
-        }
-        Cmd::Plugin(PluginCmd::Info { name, store }) => {
-            let store = resolve_store(&client, &name, store).await?;
-            let d = details(&client, &store, &name).await?;
-            print(json, &d, || {
-                let capabilities: Vec<String> = d
-                    .capabilities
-                    .iter()
-                    .map(|c| format!("{}:{}", label(&c.kind), c.id))
-                    .collect();
-                let mut out = format!(
-                    "{} {} ({})\n{}\ncapabilities: {}\n{}",
-                    d.name,
-                    d.version,
-                    d.store,
-                    d.description,
-                    capabilities.join(", "),
-                    permission_list(&d.permissions)
-                );
-                if let Some(readme) = &d.readme {
-                    out.push_str("\n\n");
-                    out.push_str(readme.trim_end());
-                }
-                out
-            });
-        }
-        Cmd::Plugin(PluginCmd::Install { name, store, yes }) => {
-            let store = resolve_store(&client, &name, store).await?;
-            let d = details(&client, &store, &name).await?;
-            confirm(
-                &format!(
-                    "Install {name} {} from {store} with {}?",
-                    d.version,
-                    permission_list(&d.permissions)
-                ),
-                yes,
-            )?;
-            let params = PluginInstallParams {
-                store,
-                name,
-                accept_permissions: d.permissions,
-            };
-            let info: PluginInfo = client.call(method::PLUGIN_INSTALL, params).await?;
-            print(json, &info, || plugin_line(&info));
-        }
-        Cmd::Plugin(PluginCmd::Update { name, all, yes }) => {
-            let names = match (name, all) {
-                (Some(name), _) => vec![name],
-                (None, true) => {
-                    let plugins: Vec<PluginInfo> = client.call(method::PLUGIN_LIST, ()).await?;
-                    plugins
-                        .into_iter()
-                        .filter(|p| p.update_available)
-                        .map(|p| p.name)
-                        .collect()
-                }
-                (None, false) => return Err(invalid("name a plugin or pass --all".into())),
-            };
-            let mut updated = Vec::new();
-            for name in names {
-                updated.push(update_plugin(&client, name, yes).await?);
-            }
-            print(json, &updated, || lines(&updated, plugin_line));
-        }
-        Cmd::Plugin(PluginCmd::Rollback { name }) => {
-            let info: PluginInfo = client
-                .call(method::PLUGIN_ROLLBACK, PluginNameParams { name })
-                .await?;
-            print(json, &info, || plugin_line(&info));
-        }
-        Cmd::Plugin(PluginCmd::Uninstall { name }) => {
-            client
-                .call::<_, ()>(method::PLUGIN_UNINSTALL, PluginNameParams { name })
-                .await?;
-            print_ok(json);
-        }
-        Cmd::Plugin(PluginCmd::Enable { name }) => {
-            client
-                .call::<_, ()>(
-                    method::PLUGIN_SET_ENABLED,
-                    PluginEnableParams {
-                        name,
-                        enabled: true,
-                    },
-                )
-                .await?;
-            print_ok(json);
-        }
-        Cmd::Plugin(PluginCmd::Disable { name }) => {
-            client
-                .call::<_, ()>(
-                    method::PLUGIN_SET_ENABLED,
-                    PluginEnableParams {
-                        name,
-                        enabled: false,
-                    },
-                )
-                .await?;
-            print_ok(json);
-        }
-        Cmd::External(args) => return run_external(&client, args).await,
-        Cmd::Attach | Cmd::Hook { .. } | Cmd::Daemon(DaemonCmd::Stop) => {}
+        }) => integration_config(&client, json, name, key, value, clear).await?,
+        Cmd::Attach
+        | Cmd::Hook { .. }
+        | Cmd::ClaudeHook { .. }
+        | Cmd::Daemon(DaemonCmd::Stop)
+        | Cmd::Server(_)
+        | Cmd::SelfUpdate { .. } => {}
     }
     Ok(())
 }
@@ -1177,14 +917,13 @@ fn socket_path() -> PathBuf {
         .unwrap_or_else(|| Paths::from_env().socket())
 }
 
-fn spawn_daemon() -> std::io::Result<()> {
+fn spawn_daemon(daemon: &Path) -> std::io::Result<std::process::Child> {
     let paths = Paths::from_env();
     paths.ensure_dirs()?;
     let log = OpenOptions::new()
         .create(true)
         .append(true)
         .open(paths.log())?;
-    let daemon = std::env::current_exe()?.with_file_name("asterismd");
     let mut cmd = Command::new(daemon);
     // The daemon must not inherit the caller's session, agent, or git context.
     cmd.current_dir("/");
@@ -1199,8 +938,7 @@ fn spawn_daemon() -> std::io::Result<()> {
         .stdout(Stdio::null())
         .stderr(log)
         .process_group(0)
-        .spawn()?;
-    Ok(())
+        .spawn()
 }
 
 async fn connect_stream() -> std::io::Result<UnixStream> {
@@ -1208,7 +946,7 @@ async fn connect_stream() -> std::io::Result<UnixStream> {
     if let Ok(stream) = UnixStream::connect(&socket).await {
         return Ok(stream);
     }
-    spawn_daemon()?;
+    spawn_daemon(&std::env::current_exe()?.with_file_name("asterismd"))?;
     for _ in 0..SPAWN_ATTEMPTS {
         tokio::time::sleep(SPAWN_POLL).await;
         if let Ok(stream) = UnixStream::connect(&socket).await {
@@ -1309,153 +1047,6 @@ fn env_id(name: &str) -> Option<i64> {
     std::env::var(name).ok()?.parse().ok()
 }
 
-const TRUST_WARNING: &str = "Plugins from this store run code on your machine.";
-
-/// Asks on the terminal; without one, only `--yes` confirms.
-fn confirm(question: &str, yes: bool) -> Result<(), ClientError> {
-    if yes {
-        eprintln!("{question} (accepted via --yes)");
-        return Ok(());
-    }
-    if !std::io::stdin().is_terminal() {
-        return Err(invalid(format!("{question} Pass --yes to confirm.")));
-    }
-    eprint!("{question} [y/N] ");
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer)?;
-    if matches!(answer.trim(), "y" | "Y" | "yes") {
-        Ok(())
-    } else {
-        Err(invalid("cancelled".into()))
-    }
-}
-
-fn permission_list(permissions: &[String]) -> String {
-    if permissions.is_empty() {
-        "no special permissions".into()
-    } else {
-        format!("permissions {}", permissions.join(", "))
-    }
-}
-
-async fn resolve_store(
-    client: &Client,
-    name: &str,
-    store: Option<String>,
-) -> Result<String, ClientError> {
-    if let Some(store) = store {
-        return Ok(store);
-    }
-    let params = PluginSearchParams {
-        query: Some(name.to_string()),
-        ..Default::default()
-    };
-    let hits: Vec<SearchHit> = client.call(method::PLUGIN_SEARCH, params).await?;
-    let stores: Vec<String> = hits
-        .into_iter()
-        .filter(|h| h.name == name)
-        .map(|h| h.store)
-        .collect();
-    match stores.as_slice() {
-        [] => Err(ClientError::Rpc(RpcError::new(
-            ErrorKind::NotFound,
-            format!("no store provides {name}"),
-        ))),
-        [store] => Ok(store.clone()),
-        many => Err(invalid(format!(
-            "{name} is in several stores ({}); pass --store",
-            many.join(", ")
-        ))),
-    }
-}
-
-async fn details(client: &Client, store: &str, name: &str) -> Result<PluginDetails, ClientError> {
-    client
-        .call(
-            method::PLUGIN_DETAILS,
-            PluginRefParams {
-                store: store.to_string(),
-                name: name.to_string(),
-            },
-        )
-        .await
-}
-
-async fn update_plugin(
-    client: &Client,
-    name: String,
-    yes: bool,
-) -> Result<PluginInfo, ClientError> {
-    let first = client
-        .call(
-            method::PLUGIN_UPDATE,
-            PluginUpdateParams {
-                name: name.clone(),
-                accept_permissions: None,
-            },
-        )
-        .await;
-    match first {
-        Err(ClientError::Rpc(e)) if e.kind() == ErrorKind::PermissionsChanged => {
-            let plugins: Vec<PluginInfo> = client.call(method::PLUGIN_LIST, ()).await?;
-            let store = plugins
-                .iter()
-                .find(|p| p.name == name)
-                .and_then(|p| p.store.clone())
-                .ok_or_else(|| ClientError::Rpc(e.clone()))?;
-            let offered = details(client, &store, &name).await?;
-            confirm(
-                &format!(
-                    "{name} {} asks for {}. Update?",
-                    offered.version,
-                    permission_list(&offered.permissions)
-                ),
-                yes,
-            )?;
-            client
-                .call(
-                    method::PLUGIN_UPDATE,
-                    PluginUpdateParams {
-                        name,
-                        accept_permissions: Some(offered.permissions),
-                    },
-                )
-                .await
-        }
-        other => other,
-    }
-}
-
-fn store_line(s: &StoreInfo) -> String {
-    let official = if s.official { "\tofficial" } else { "" };
-    let error = s
-        .last_error
-        .as_ref()
-        .map(|e| format!("\terror: {e}"))
-        .unwrap_or_default();
-    format!(
-        "{}\t{}{official}\t{} plugins{error}",
-        s.name, s.source, s.plugin_count
-    )
-}
-
-fn hit_line(h: &SearchHit) -> String {
-    let installed = h
-        .installed_version
-        .as_ref()
-        .map(|v| format!("\tinstalled {v}"))
-        .unwrap_or_default();
-    let update = if h.update_available {
-        "\tupdate available"
-    } else {
-        ""
-    };
-    format!(
-        "{}\t{}\t{}{installed}{update}",
-        h.store, h.name, h.description
-    )
-}
-
 fn check_line(c: &CheckRun) -> String {
     let state = c.conclusion.clone().unwrap_or_else(|| {
         match c.status {
@@ -1505,38 +1096,21 @@ fn label<T: Serialize>(value: &T) -> String {
         .unwrap_or_default()
 }
 
-fn plugin_line(p: &PluginInfo) -> String {
-    let state = match &p.state {
-        PluginState::Ok => "ok".to_string(),
-        PluginState::NeedsSetup { missing } => format!("needs setup ({})", missing.join(", ")),
-        PluginState::Broken { reason } => format!("broken: {reason}"),
-        PluginState::Failing { reason } => format!("failing: {reason}"),
-        PluginState::Disabled => "disabled".to_string(),
-    };
-    let origin = match p.origin {
-        PluginOrigin::Builtin => "builtin".to_string(),
-        PluginOrigin::Linked => "linked".to_string(),
-        PluginOrigin::Installed => format!("installed from {}", p.store.as_deref().unwrap_or("?")),
-    };
-    let update = if p.update_available {
-        "\tupdate available"
+fn integration_line(i: &IntegrationInfo) -> String {
+    let state = if i.needs_setup.is_empty() {
+        "ok".to_string()
     } else {
-        ""
+        format!("needs setup ({})", i.needs_setup.join(", "))
     };
-    let capabilities: Vec<String> = p
-        .capabilities
-        .iter()
-        .map(|c| format!("{}:{}", label(&c.kind), c.id))
-        .collect();
     format!(
-        "{}\t{}\t{origin}\t{state}\t{}{update}",
-        p.name,
-        p.version.as_deref().unwrap_or("?"),
-        capabilities.join(",")
+        "{} ({})\t{state}\t{}",
+        i.display_name,
+        i.name,
+        i.capabilities.join(",")
     )
 }
 
-async fn plugin_config(
+async fn integration_config(
     client: &Client,
     json: bool,
     name: String,
@@ -1544,10 +1118,10 @@ async fn plugin_config(
     value: Option<String>,
     clear: bool,
 ) -> Result<(), ClientError> {
-    let settings: PluginSettings = client
+    let settings: IntegrationSettings = client
         .call(
-            method::PLUGIN_SETTINGS,
-            PluginNameParams { name: name.clone() },
+            method::INTEGRATION_SETTINGS,
+            IntegrationNameParams { name: name.clone() },
         )
         .await?;
     let Some(key) = key else {
@@ -1610,8 +1184,8 @@ async fn plugin_config(
     let values = [(key, new)].into();
     client
         .call::<_, ()>(
-            method::PLUGIN_SET_SETTINGS,
-            PluginSetSettingsParams { name, values },
+            method::INTEGRATION_SET_SETTINGS,
+            IntegrationSetSettingsParams { name, values },
         )
         .await?;
     print_ok(json);
@@ -1639,40 +1213,6 @@ fn read_secret(title: &str) -> std::io::Result<String> {
     }
     read?;
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
-}
-
-/// Replaces this process with the plugin backend in command mode, so its exit code is ours.
-async fn run_external(client: &Client, args: Vec<String>) -> Result<(), ClientError> {
-    let (name, rest) = args
-        .split_first()
-        .ok_or_else(|| invalid("missing command".into()))?;
-    let plugins: Vec<PluginInfo> = client.call(method::PLUGIN_LIST, ()).await?;
-    let runnable =
-        |p: &&PluginInfo| matches!(p.state, PluginState::Ok | PluginState::NeedsSetup { .. });
-    let argv = plugins
-        .iter()
-        .filter(runnable)
-        .find(|p| {
-            p.capabilities
-                .iter()
-                .any(|c| c.kind == CapabilityKind::Command && &c.id == name)
-        })
-        .and_then(|p| p.backend.clone())
-        .ok_or_else(|| {
-            invalid(format!(
-                "unknown command {name:?}; see `asterism --help` and `asterism plugin list`"
-            ))
-        })?;
-    let err = Command::new(&argv[0])
-        .args(&argv[1..])
-        .arg("command")
-        .arg(name)
-        .args(rest)
-        .env("ASTERISM_SOCKET", socket_path())
-        .env("ASTERISM_CLI", std::env::current_exe()?)
-        .env("ASTERISM_PLUGIN_BIN", &argv[0])
-        .exec();
-    Err(err.into())
 }
 
 fn project_line(p: &Project) -> String {

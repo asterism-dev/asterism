@@ -77,6 +77,39 @@ describe('send ordering', () => {
   });
 });
 
+describe('integration and custom agent calls', () => {
+  const lastCall = () => invoke.mock.calls[0][1] as { method: string; params: unknown };
+
+  it('calls integration.set_settings', async () => {
+    const done = api.setIntegrationSettings('linear', { api_key: 'k', team: null });
+    expect(invoke.mock.calls[0][0]).toBe('node_call');
+    expect(lastCall()).toEqual({
+      method: 'integration.set_settings',
+      params: { name: 'linear', values: { api_key: 'k', team: null } },
+    });
+    pending[0].resolve(null);
+    await done;
+  });
+
+  it('calls custom_agent.set with the agent', async () => {
+    const agent = {
+      binary: 'opencode',
+      start: [],
+      prompt: [],
+      resume: [],
+      waiting_patterns: [],
+      reserved_args: [],
+    };
+    const done = api.setCustomAgent('opencode', agent);
+    expect(lastCall()).toEqual({
+      method: 'custom_agent.set',
+      params: { id: 'opencode', agent, replace: false },
+    });
+    pending[0].resolve(null);
+    await done;
+  });
+});
+
 describe('transport', () => {
   it('routes calls and attaches through the configured transport', async () => {
     const { setTransport } = await import('./api');
@@ -100,5 +133,28 @@ describe('transport', () => {
     expect(calls).toEqual(['project.list']);
     expect(seen).toEqual(['aGk=']);
     expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe('servers', () => {
+  it('routes by server and rejects an unknown one as disconnected', async () => {
+    const { apiFor, createApi, registerServer, unregisterServer, RpcError } = await import('./api');
+    const calls: string[] = [];
+    registerServer(
+      'b',
+      createApi({
+        call: async <T>(method: string) => (calls.push(method), [] as T),
+        attach: async () => ({ snapshot: '', rows: 1, cols: 1 }),
+        detach: async () => {},
+      }),
+    );
+    await apiFor('b').tasks();
+    expect(calls).toEqual(['task.list']);
+    unregisterServer('b');
+    const failed = await apiFor('b')
+      .tasks()
+      .catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(RpcError);
+    expect((failed as InstanceType<typeof RpcError>).kind).toBe('disconnected');
   });
 });

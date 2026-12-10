@@ -1,32 +1,12 @@
-mod common;
+#![cfg(feature = "test-fixtures")]
 
-use std::io::Write;
-use std::process::Stdio;
+mod common;
 
 use common::Node;
 
-fn linked_with_token() -> Node {
-    let node = Node::new();
-    node.json(&[
-        "plugin",
-        "link",
-        &common::fixture_dir().display().to_string(),
-    ]);
-    let mut child = node
-        .command(&["plugin", "config", "echo", "token"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(b"t\n").unwrap();
-    assert!(child.wait_with_output().unwrap().status.success());
-    node
-}
-
 #[test]
 fn issue_search_lists_hits() {
-    let node = linked_with_token();
+    let node = Node::with_echo(&[]);
     let hits = node.json(&["issue", "search", "echo-issues", "login"]);
     assert_eq!(hits[0]["key"], "ECH-1");
     let text = String::from_utf8_lossy(
@@ -46,7 +26,7 @@ fn issue_search_lists_hits() {
 
 #[test]
 fn tasks_are_created_from_issues() {
-    let node = linked_with_token();
+    let node = Node::with_echo(&[]);
     let created = node.json(&[
         "task",
         "create",
@@ -102,7 +82,7 @@ fn tasks_are_created_from_issues() {
 
 #[test]
 fn issues_without_a_usable_branch_fall_back_to_the_task_id() {
-    let node = linked_with_token();
+    let node = Node::with_echo(&[]);
     let created = node.json(&["task", "new", "--no-agent", "--issue", "echo-issues:%%"]);
     let id = created["task"]["id"].as_i64().unwrap();
     assert_eq!(created["task"]["branch"], format!("asterism/{id}"));

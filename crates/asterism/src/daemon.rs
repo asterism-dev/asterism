@@ -1,21 +1,18 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use asterism_plugin::protocol::{
+use crate::integrations::protocol::{
     self, BranchPr, CloneParams, CreateRemoteParams, DetectParams, Detected, GetIssueParams,
-    LaunchMode, ListReposParams, PrepareParams, PrepareResult, ProviderListResult, ProviderParams,
-    PullRequestsParams, ResolveOwnerParams, ResolveOwnerResult, SearchIssuesParams,
-    SearchPullRequestsParams, TaskSourceCheck, TaskSourceCheckParams,
+    LaunchMode, ListReposParams, PrepareParams, PrepareResult, PullRequestsParams,
+    ResolveOwnerParams, ResolveOwnerResult, SearchIssuesParams, SearchPullRequestsParams,
+    TaskSourceCheck, TaskSourceCheckParams,
 };
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::*;
 use asterism_proto::PROTO_VERSION;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use tokio::sync::{broadcast, watch, Notify};
@@ -25,14 +22,12 @@ use crate::agents;
 use crate::config::{self, Config};
 use crate::error::{Error, Result};
 use crate::files;
-use crate::git::GitEnv;
+use crate::integration_settings as settings;
+use crate::integrations::decl::LaunchKind;
+use crate::integrations::{AgentDecl, Integrations};
+use crate::machines::provider::{MachineProvider, ProviderFuture, ProviderList, SettingValues};
 use crate::node_settings::LOCAL_OWNER;
 use crate::paths::Paths;
-use crate::plugins::catalog::{self, EntrySource, StoreConfig};
-use crate::plugins::manifest::{self, AgentDecl, LaunchKind, Manifest};
-use crate::plugins::process::{self, HostFn};
-use crate::plugins::registry::{self, Plugin, Status};
-use crate::plugins::{install, settings, source, store_ops, ui, PluginSet, Runtime, STORE_LOCK};
 use crate::pr_status::{self, ForgeCandidate, InFlight, PrStatus};
 use crate::proc_stats::{self, CpuTracker};
 use crate::session::{Pty, Snapshot, SpawnSpec, SCROLLBACK_LINES};
@@ -41,7 +36,6 @@ use crate::{git, hibernate, lock, node_settings, repo_source, status};
 
 mod activity;
 mod provision;
-mod remote_task;
 mod review;
 mod worktree_conflict;
 
@@ -69,12 +63,8 @@ struct LiveSession {
 /// Overridable external tools; tests inject an isolated git environment.
 pub struct DaemonOptions {
     pub git_env: Vec<(String, String)>,
-    /// Where built-in plugin backends live; defaults to the daemon's own directory.
-    pub builtin_plugins_dir: Option<PathBuf>,
-    /// Extra environment for plugin backends, after the inherited one.
-    pub plugin_env: Vec<(String, String)>,
-    pub plugin_call_timeout: Duration,
-    pub plugin_idle: Duration,
+    pub integrations: Option<Integrations>,
+    pub integration_call_timeout: Duration,
     /// One configured hibernate minute and the sweep interval; tests shorten it.
     pub hibernate_minute: Duration,
     /// Shown to clients instead of the hostname, e.g. to keep it out of screenshots.
@@ -85,9 +75,9 @@ pub struct DaemonOptions {
     pub remote_retry: Duration,
     /// The Tailscale CLI used for `tailscale serve`; tests inject a fake.
     pub tailscale_bin: Option<PathBuf>,
-    pub role: Role,
     pub ssh_bin: PathBuf,
     pub keygen_bin: PathBuf,
+    /// `<dir>/<platform>/` takes precedence over the daemon's own binaries and the release download.
     pub machine_bins_dir: Option<PathBuf>,
     pub machine_health_interval: Duration,
     pub machine_health_timeout: Duration,
@@ -95,17 +85,20 @@ pub struct DaemonOptions {
     pub machine_open_deadline: Duration,
     pub machine_call_timeout: Duration,
     pub machine_clone_timeout: Duration,
-    pub uplink_timeout: Duration,
+    /// Installs managed servers as a systemd/launchd service; tests turn it off.
+    pub machine_service: bool,
+    /// Remote access a managed server gets when its own is unconfigured; tests keep it on loopback.
+    pub managed_remote: RemoteConfig,
+    /// How long a VM just provisioned or woken may stay idle before the lifecycle rules apply; tests shorten it.
+    pub machine_idle_grace: Duration,
 }
 
 impl Default for DaemonOptions {
     fn default() -> Self {
         Self {
             git_env: Vec::new(),
-            builtin_plugins_dir: None,
-            plugin_env: Vec::new(),
-            plugin_call_timeout: process::CALL_TIMEOUT,
-            plugin_idle: process::IDLE_TIMEOUT,
+            integrations: None,
+            integration_call_timeout: Duration::from_secs(20),
             hibernate_minute: Duration::from_secs(60),
             node_name: std::env::var("ASTERISM_NODE_NAME")
                 .ok()
@@ -113,10 +106,9 @@ impl Default for DaemonOptions {
             mobile_dir: default_mobile_dir(),
             remote_retry: Duration::from_secs(30),
             tailscale_bin: Some(crate::remote::tailscale::default_bin()),
-            role: Role::default(),
             ssh_bin: crate::machines::install::default_ssh_bin(),
             keygen_bin: crate::machines::install::default_keygen_bin(),
-            machine_bins_dir: crate::machines::install::default_bins_dir(),
+            machine_bins_dir: crate::machines::install::default_bins_override(),
             machine_health_interval: Duration::from_secs(15),
             machine_health_timeout: Duration::from_secs(5),
             machine_backoff_max: Duration::from_secs(30),
@@ -124,17 +116,38 @@ impl Default for DaemonOptions {
             machine_open_deadline: Duration::from_secs(30),
             machine_call_timeout: Duration::from_secs(30),
             machine_clone_timeout: Duration::from_secs(600),
-            uplink_timeout: Duration::from_secs(45),
+            machine_service: true,
+            machine_idle_grace: Duration::from_secs(10 * 60),
+            managed_remote: RemoteConfig {
+                enabled: true,
+                bind: "0.0.0.0".into(),
+                port: 7420,
+                ..RemoteConfig::default()
+            },
         }
     }
 }
 
-/// Inside `asterism.app` the daemon sits in `Contents/MacOS`, the mobile app in `Contents/Resources/mobile`.
+fn host_name(node_name: Option<&str>) -> String {
+    node_name.map_or_else(
+        || gethostname::gethostname().to_string_lossy().into_owned(),
+        str::to_string,
+    )
+}
+
 fn default_mobile_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("ASTERISM_MOBILE_DIR") {
         return Some(dir.into());
     }
-    let exe = std::env::current_exe().ok()?;
+    mobile_dir_for(&std::env::current_exe().ok()?)
+}
+
+/// A `web` dir next to the daemon (installs, dev builds), else inside `asterism.app` where the daemon sits in `Contents/MacOS` and the mobile app in `Contents/Resources/mobile`.
+fn mobile_dir_for(exe: &Path) -> Option<PathBuf> {
+    let beside = exe.parent()?.join("web");
+    if beside.join("mobile.html").is_file() {
+        return Some(beside);
+    }
     Some(exe.parent()?.parent()?.join("Resources").join("mobile"))
 }
 
@@ -153,44 +166,16 @@ fn tool_path() -> Result<(PathBuf, String)> {
 }
 
 // `BROWSER` must name one executable: agents exec it with the URL as its only argument.
-const BROWSER_HELPER: &str = "#!/bin/sh\nexec \"$ASTERISM_CLI\" open-url \"$1\"\n";
 
-const PLUGIN_FIXED_ENV: &[&str] = &["PATH", "ASTERISM_HOME", "ASTERISM_SOCKET", "ASTERISM_CLI"];
-
-fn plugin_env(paths: &Paths, extra: &[(String, String)]) -> Result<Vec<(String, String)>> {
-    let (bin_dir, path) = tool_path()?;
-    let mut env: Vec<(String, String)> = std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .filter(|(k, _)| !PLUGIN_FIXED_ENV.contains(&k.as_str()) && !config::removed_by_default(k))
-        .collect();
-    env.extend([
-        ("PATH".to_string(), path),
-        (
-            "ASTERISM_HOME".to_string(),
-            paths.home.display().to_string(),
-        ),
-        (
-            "ASTERISM_SOCKET".to_string(),
-            paths.socket().display().to_string(),
-        ),
-        (
-            "ASTERISM_CLI".to_string(),
-            bin_dir.join("asterism").display().to_string(),
-        ),
-    ]);
-    env.extend(extra.iter().cloned());
-    Ok(env)
+pub fn default_cli() -> PathBuf {
+    tool_path()
+        .map(|(dir, _)| dir)
+        .unwrap_or_default()
+        .join("asterism")
 }
 
-pub const STORE_REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const PR_TICK: Duration = Duration::from_secs(15);
 const ARCHIVE_SWEEP: Duration = Duration::from_secs(3600);
-
-#[derive(Debug, Clone, Default)]
-struct StoreStatus {
-    last_refreshed: Option<i64>,
-    last_error: Option<String>,
-}
 
 const NOTIFICATION_RETENTION_SECS: i64 = 7 * 24 * 3600;
 
@@ -208,11 +193,7 @@ pub struct Daemon {
     events: broadcast::Sender<Event>,
     shutdown: Notify,
     cpu: Mutex<CpuTracker>,
-    plugins: RwLock<Arc<PluginSet>>,
-    host: HostFn,
-    runtime: Runtime,
-    builtin_dir: PathBuf,
-    store_status: Mutex<BTreeMap<String, StoreStatus>>,
+    integrations: Integrations,
     pr_status: Mutex<PrStatus>,
     waking: tokio::sync::Mutex<()>,
     ensuring: tokio::sync::Mutex<()>,
@@ -223,8 +204,7 @@ pub struct Daemon {
     next_activity_id: AtomicI64,
     pub(crate) remote: crate::remote::Hub,
     machines: crate::machines::Machines,
-    /// On a machine, the hub's connection; weak so a closed connection never lingers here.
-    uplink: Mutex<Weak<crate::rpc::Uplink>>,
+    exe: String,
 }
 
 #[derive(Default)]
@@ -239,10 +219,11 @@ impl Daemon {
         Self::with_options(paths, DaemonOptions::default())
     }
 
-    pub fn with_options(paths: Paths, options: DaemonOptions) -> Result<Arc<Self>> {
+    pub fn with_options(paths: Paths, mut options: DaemonOptions) -> Result<Arc<Self>> {
         paths.ensure_dirs()?;
-        // Moved to plugins/data/claude/ with the Claude plugin.
+        // Moved to integrations/claude/ with the Claude integration.
         let _ = std::fs::remove_file(paths.home.join("claude-settings.json"));
+        agent_settings::migrate_opencode_plugin(&paths);
         let store = Store::open(&paths.db())?;
         // Before any client can list them: respawned sessions report waiting afresh.
         let tidied = store
@@ -252,29 +233,30 @@ impl Daemon {
             eprintln!("asterismd: tidying notifications: {e}");
         }
         let (events, _) = broadcast::channel(1024);
-        let runtime = Runtime {
-            env: plugin_env(&paths, &options.plugin_env)?,
-            call_timeout: options.plugin_call_timeout,
-            idle: options.plugin_idle,
-        };
-        let builtin_dir = match &options.builtin_plugins_dir {
-            Some(dir) => dir.clone(),
-            None => tool_path()?.0,
-        };
+        let integrations = options
+            .integrations
+            .take()
+            .unwrap_or_else(|| Integrations::builtin(default_cli(), &paths));
+        let machine_bins = crate::machines::install::MachineBins::new(
+            options.machine_bins_dir.clone(),
+            &paths.home,
+        );
         Ok(Arc::new_cyclic(move |daemon| {
-            let host = crate::rpc::host_fn(daemon.clone());
-            let plugins = PluginSet::load(&paths, &builtin_dir, &runtime, &host, options.role);
             let machines = crate::machines::Machines::new(
                 daemon.clone(),
-                options.role,
                 crate::machines::conn::Settings {
                     ssh_bin: options.ssh_bin.clone(),
-                    bins_dir: options.machine_bins_dir.clone(),
+                    bins: machine_bins,
+                    web_dir: options.mobile_dir.clone(),
+                    host_name: host_name(options.node_name.as_deref()),
                     health_interval: options.machine_health_interval,
                     health_timeout: options.machine_health_timeout,
                     backoff_max: options.machine_backoff_max,
                     open_deadline: options.machine_open_deadline,
                     call_timeout: options.machine_call_timeout,
+                    service: options.machine_service,
+                    idle_grace: options.machine_idle_grace,
+                    managed_remote: options.managed_remote.clone(),
                     daemon: daemon.clone(),
                     events: events.clone(),
                     installs: Mutex::default(),
@@ -288,11 +270,7 @@ impl Daemon {
                 events,
                 shutdown: Notify::new(),
                 cpu: Mutex::new(CpuTracker::default()),
-                plugins: RwLock::new(Arc::new(plugins)),
-                host,
-                runtime,
-                builtin_dir,
-                store_status: Mutex::new(BTreeMap::new()),
+                integrations,
                 pr_status: Mutex::new(PrStatus::default()),
                 waking: tokio::sync::Mutex::new(()),
                 ensuring: tokio::sync::Mutex::new(()),
@@ -300,62 +278,60 @@ impl Daemon {
                 review_cache: Mutex::new(review::ReviewCache::default()),
                 activities: Mutex::new(VecDeque::new()),
                 next_activity_id: AtomicI64::new(1),
+                exe: running_exe(),
                 remote: crate::remote::Hub::new(),
                 machines,
-                uplink: Mutex::new(Weak::new()),
             }
         }))
     }
 
-    pub fn plugin_set(&self) -> Arc<PluginSet> {
-        self.plugins
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
     pub fn call_timeout(&self) -> Duration {
-        self.runtime.call_timeout
+        self.options.integration_call_timeout
     }
 
-    pub async fn plugin_call(
+    /// `timeout: None` lets the call run as long as it needs, e.g. a clone.
+    pub async fn integration_call(
         &self,
-        plugin: &str,
+        name: &str,
         method: &str,
         params: Value,
         timeout: Option<Duration>,
     ) -> Result<Value> {
-        let set = self.plugin_set();
-        let unavailable = |reason: String| {
-            Error::new(ErrorKind::PluginError, format!("plugin {plugin} {reason}"))
-        };
-        let entry = set
-            .registry
-            .get(plugin)
-            .ok_or_else(|| unavailable("is not installed".into()))?;
-        if let Status::Broken(reason) = &entry.status {
-            return Err(unavailable(format!("is broken: {reason}")));
+        let integration = self.integrations.get(name).ok_or_else(|| {
+            Error::new(
+                ErrorKind::PluginError,
+                format!("integration {name} is not available"),
+            )
+        })?;
+        let schema = &integration.spec().settings;
+        let missing = settings::missing(&self.paths, name, schema)?;
+        if !missing.is_empty() {
+            return Err(Error::new(
+                ErrorKind::NeedsSetup,
+                format!(
+                    "{name}: {} is not set, see Settings → Integrations",
+                    missing.join(", ")
+                ),
+            ));
         }
-        if matches!(entry.status, Status::Disabled) {
-            return Err(unavailable("is disabled".into()));
-        }
-        if let Some(manifest) = &entry.manifest {
-            let missing = settings::missing(&self.paths, plugin, &manifest.settings)?;
-            if !missing.is_empty() {
-                return Err(Error::new(
-                    ErrorKind::NeedsSetup,
+        let call = integration.call(
+            method,
+            params,
+            settings::resolved(&self.paths, name, schema)?,
+        );
+        let reply = match timeout {
+            Some(limit) => tokio::time::timeout(limit, call).await.map_err(|_| {
+                Error::new(
+                    ErrorKind::Timeout,
                     format!(
-                        "{plugin}: {} is not set, see Settings → Plugins",
-                        missing.join(", ")
+                        "integration {name} did not answer within {} s",
+                        limit.as_secs_f64()
                     ),
-                ));
-            }
-        }
-        let backend = set
-            .backend(plugin)
-            .cloned()
-            .ok_or_else(|| unavailable("has no backend".into()))?;
-        backend.call(method, params, timeout).await
+                )
+            })?,
+            None => call.await,
+        };
+        reply.map_err(|e| Error::new(e.kind(), e.message))
     }
 
     pub fn mobile_dir(&self) -> Option<&Path> {
@@ -378,27 +354,6 @@ impl Daemon {
         &self.machines
     }
 
-    pub(crate) fn role(&self) -> Role {
-        self.options.role
-    }
-
-    pub(crate) fn uplink_timeout(&self) -> Duration {
-        self.options.uplink_timeout
-    }
-
-    /// Fails the calls still waiting on a replaced uplink, which may be half-open.
-    pub(crate) fn set_uplink(&self, uplink: &Arc<crate::rpc::Uplink>) {
-        let mut current = crate::lock(&self.uplink);
-        if let Some(previous) = current.upgrade().filter(|p| !Arc::ptr_eq(p, uplink)) {
-            previous.close();
-        }
-        *current = Arc::downgrade(uplink);
-    }
-
-    pub(crate) fn uplink(&self) -> Option<Arc<crate::rpc::Uplink>> {
-        crate::lock(&self.uplink).upgrade()
-    }
-
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
     }
@@ -419,670 +374,81 @@ impl Daemon {
         let _ = self.events.send(event);
     }
 
-    fn plugin_info(&self, set: &PluginSet, plugin: &Plugin) -> PluginInfo {
-        let state = match &plugin.status {
-            Status::Broken(reason) => PluginState::Broken {
-                reason: reason.clone(),
-            },
-            Status::Ok => match set.backend(&plugin.name).and_then(|b| b.failing()) {
-                Some(reason) => PluginState::Failing { reason },
-                None => match plugin
-                    .manifest
-                    .as_ref()
-                    .map(|m| settings::missing(&self.paths, &plugin.name, &m.settings))
-                {
-                    Some(Ok(missing)) if !missing.is_empty() => PluginState::NeedsSetup { missing },
-                    Some(Err(e)) => PluginState::Broken { reason: e.message },
-                    _ => PluginState::Ok,
-                },
-            },
-            Status::Disabled => PluginState::Disabled,
-        };
-        let manifest = plugin.manifest.as_ref();
-        let entry = (plugin.origin == PluginOrigin::Installed)
-            .then(|| set.installed.plugins.get(&plugin.name))
-            .flatten();
-        PluginInfo {
-            name: plugin.name.clone(),
-            version: manifest.map(|m| m.version.clone()),
-            description: manifest.map(|m| m.description.clone()).unwrap_or_default(),
-            origin: plugin.origin,
-            path: plugin.dir.display().to_string(),
-            capabilities: plugin.capabilities(),
-            permissions: manifest.map(|m| m.permissions.clone()).unwrap_or_default(),
-            state,
-            backend: plugin.backend_command(),
-            store: entry.map(|e| e.store.clone()),
-            update_available: self.update_available(set, plugin),
-            previous_version: entry.and_then(|e| e.previous.clone()),
-            panels: manifest
-                .map(|m| {
-                    m.provides
-                        .panel
-                        .iter()
-                        .map(|p| PanelInfo {
-                            id: p.id.clone(),
-                            title: p.title.clone(),
-                            entry: p.entry.clone(),
-                            slot: "task".into(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        }
-    }
-
-    pub fn plugin_ui_file(&self, params: PluginUiFileParams) -> Result<PluginUiFile> {
-        let set = self.plugin_set();
-        let data = set
-            .registry
-            .get(&params.plugin)
-            .filter(|p| p.is_ok())
-            .and_then(|p| ui::read(p, &params.path));
-        let Some(data) = data else {
-            return Err(Error::new(
-                ErrorKind::NotFound,
-                format!("{}/{} not found", params.plugin, params.path),
-            ));
-        };
-        Ok(PluginUiFile {
-            mime: ui::mime(&params.path).into(),
-            data: BASE64.encode(data),
-        })
-    }
-
-    pub fn plugin_list(&self) -> Result<Vec<PluginInfo>> {
-        let set = self.plugin_set();
-        Ok(set
-            .registry
-            .plugins()
+    pub fn integration_list(&self) -> Result<Vec<IntegrationInfo>> {
+        self.integrations
+            .all()
             .iter()
-            .map(|p| self.plugin_info(&set, p))
-            .collect())
-    }
-
-    /// Whether the plugin's store offers something newer than what is installed.
-    fn update_available(&self, set: &PluginSet, plugin: &Plugin) -> bool {
-        let check = || -> Option<bool> {
-            let installed = set.installed.plugins.get(&plugin.name)?;
-            let file = store_ops::load(&self.paths).ok()?;
-            let store = store_ops::find_store(&file, &installed.store).ok()?;
-            let dir = store_ops::store_dir(&self.paths, store);
-            let index = source::read_index(&dir).ok()?;
-            let entry = index.plugins.iter().find(|e| e.name == plugin.name)?;
-            Some(match entry.source() {
-                EntrySource::Git { git_ref, .. } => installed.git_ref.as_deref() != Some(git_ref),
-                EntrySource::Local { path } => {
-                    let text = std::fs::read_to_string(
-                        source::plugin_dir(&dir, path).ok()?.join("plugin.toml"),
+            .map(|i| {
+                let spec = i.spec();
+                let tag = |kind: &str, id: &str| format!("{kind}:{id}");
+                let capabilities = spec
+                    .agents
+                    .iter()
+                    .map(|d| tag("agent", &d.id))
+                    .chain(spec.forges.iter().map(|d| tag("forge", &d.id)))
+                    .chain(spec.task_sources.iter().map(|d| tag("task_source", &d.id)))
+                    .chain(
+                        spec.machine_providers
+                            .iter()
+                            .map(|d| tag("machine_provider", &d.id)),
                     )
-                    .ok()?;
-                    manifest::parse(&text).ok()?.version != installed.version
-                }
-            })
-        };
-        plugin.origin == PluginOrigin::Installed && check().unwrap_or(false)
-    }
-
-    fn plugin_info_of(&self, name: &str) -> Result<PluginInfo> {
-        let set = self.plugin_set();
-        let plugin = set.registry.get(name).ok_or_else(|| {
-            Error::new(
-                ErrorKind::NotFound,
-                format!("plugin {name} is not installed"),
-            )
-        })?;
-        Ok(self.plugin_info(&set, plugin))
-    }
-
-    pub fn plugin_search(&self, params: &PluginSearchParams) -> Result<Vec<SearchHit>> {
-        let file = store_ops::load(&self.paths)?;
-        let indexes = store_ops::indexes(&self.paths, &file);
-        let set = self.plugin_set();
-        Ok(catalog::search(
-            &indexes,
-            params.query.as_deref(),
-            params.capability,
-            params.store.as_deref(),
-        )
-        .into_iter()
-        .map(|(store, entry)| {
-            let plugin = set.registry.get(&entry.name);
-            let installed = set
-                .installed
-                .plugins
-                .get(&entry.name)
-                .filter(|e| e.store == store);
-            SearchHit {
-                store: store.to_string(),
-                name: entry.name.clone(),
-                description: entry.description.clone(),
-                tags: entry.tags.clone(),
-                installed_version: installed.map(|e| e.version.clone()),
-                update_available: installed.is_some()
-                    && plugin.is_some_and(|p| self.update_available(&set, p)),
-                linked: plugin.is_some_and(|p| p.origin == PluginOrigin::Linked),
-            }
-        })
-        .collect())
-    }
-
-    async fn resolve_entry(&self, store: &str, name: &str) -> Result<install::Resolved> {
-        let (store, name) = (store.to_string(), name.to_string());
-        self.plugin_op(move |paths, env| {
-            let (config, entry) = install::find_entry(paths, &store, &name)?;
-            install::resolve(paths, &config, &entry, env)
-        })
-        .await
-    }
-
-    pub async fn plugin_details(&self, store: &str, name: &str) -> Result<PluginDetails> {
-        let resolved = self.resolve_entry(store, name).await?;
-        let m = &resolved.manifest;
-        Ok(PluginDetails {
-            store: store.to_string(),
-            name: m.name.clone(),
-            version: m.version.clone(),
-            description: m.description.clone(),
-            permissions: m.permissions.clone(),
-            capabilities: m.capabilities(),
-            readme: source::readme(&resolved.dir),
-        })
-    }
-
-    /// Another active plugin already providing one of these capabilities blocks the install.
-    fn check_collisions(&self, manifest: &Manifest) -> Result<()> {
-        let set = self.plugin_set();
-        for cap in manifest.capabilities() {
-            let owner = set.registry.plugins().iter().find(|p| {
-                p.is_ok()
-                    && p.name != manifest.name
-                    && p.capabilities()
-                        .iter()
-                        .any(|c| c.kind == cap.kind && c.id == cap.id)
-            });
-            if let Some(owner) = owner {
-                return Err(Error::new(
-                    ErrorKind::InvalidParams,
-                    format!(
-                        "{} {:?} is already provided by plugin {}",
-                        catalog::capability_tag(cap.kind),
-                        cap.id,
-                        owner.name
-                    ),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn permissions_error(name: &str, wanted: &[String]) -> Error {
-        let list = if wanted.is_empty() {
-            "none".to_string()
-        } else {
-            wanted.join(", ")
-        };
-        Error::new(
-            ErrorKind::PermissionsChanged,
-            format!("{name} asks for permissions: {list}"),
-        )
-    }
-
-    async fn write_install(&self, store: &str, resolved: install::Resolved) -> Result<PluginInfo> {
-        let store = store.to_string();
-        let name = resolved.manifest.name.clone();
-        self.plugin_op(move |paths, _| {
-            install::ensure_store(paths, &store, &resolved.manifest.name)?;
-            install::install_files(paths, &resolved)?;
-            install::record(paths, &store, &resolved)
-        })
-        .await?;
-        self.reload_plugins(None).await?;
-        self.plugin_info_of(&name)
-    }
-
-    pub async fn plugin_install(
-        &self,
-        store: &str,
-        name: &str,
-        accept: Vec<String>,
-    ) -> Result<PluginInfo> {
-        if let Some(entry) = self
-            .plugin_set()
-            .installed
-            .plugins
-            .get(name)
-            .filter(|e| e.store != store)
-        {
-            return Err(Error::new(
-                ErrorKind::InvalidParams,
-                format!(
-                    "{name} is installed from store {}; uninstall it first",
-                    entry.store
-                ),
-            ));
-        }
-        let resolved = self.resolve_entry(store, name).await?;
-        self.check_collisions(&resolved.manifest)?;
-        if !install::same_permissions(&accept, &resolved.manifest.permissions) {
-            return Err(Self::permissions_error(
-                name,
-                &resolved.manifest.permissions,
-            ));
-        }
-        self.write_install(store, resolved).await
-    }
-
-    pub async fn plugin_update(
-        &self,
-        name: &str,
-        accept: Option<Vec<String>>,
-    ) -> Result<PluginInfo> {
-        self.update_plugin(name, accept, false).await
-    }
-
-    async fn update_plugin(
-        &self,
-        name: &str,
-        accept: Option<Vec<String>>,
-        auto: bool,
-    ) -> Result<PluginInfo> {
-        let entry = self
-            .plugin_set()
-            .installed
-            .plugins
-            .get(name)
-            .cloned()
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::NotFound,
-                    format!("plugin {name} is not installed from a store"),
-                )
-            })?;
-        install::check_version(&entry.version)?;
-        let current = self
-            .paths
-            .plugins_installed()
-            .join(name)
-            .join(&entry.version)
-            .join("plugin.toml");
-        let old_permissions = std::fs::read_to_string(current)
-            .ok()
-            .and_then(|t| manifest::parse(&t).ok())
-            .map(|m| m.permissions)
-            .unwrap_or_default();
-        let resolved = self.resolve_entry(&entry.store, name).await?;
-        if resolved.manifest.version == entry.version && resolved.git_ref == entry.git_ref {
-            return self.plugin_info_of(name);
-        }
-        // A rollback must not be undone by the next automatic refresh.
-        if auto && entry.previous.as_deref() == Some(resolved.manifest.version.as_str()) {
-            return self.plugin_info_of(name);
-        }
-        self.check_collisions(&resolved.manifest)?;
-        let wanted = &resolved.manifest.permissions;
-        let accepted = match &accept {
-            Some(accept) => install::same_permissions(accept, wanted),
-            None => !install::adds_permissions(&old_permissions, wanted),
-        };
-        if !accepted {
-            return Err(Self::permissions_error(name, wanted));
-        }
-        self.write_install(&entry.store, resolved).await
-    }
-
-    pub async fn plugin_rollback(&self, name: &str) -> Result<PluginInfo> {
-        let plugin = name.to_string();
-        self.plugin_op(move |paths, _| install::rollback(paths, &plugin))
-            .await?;
-        self.reload_plugins(None).await?;
-        self.plugin_info_of(name)
-    }
-
-    pub async fn plugin_uninstall(&self, name: &str) -> Result<()> {
-        let plugin = name.to_string();
-        self.plugin_op(move |paths, _| install::uninstall(paths, &plugin))
-            .await?;
-        self.reload_plugins(None).await
-    }
-
-    pub async fn plugin_set_enabled(&self, name: &str, enabled: bool) -> Result<()> {
-        if self.plugin_set().registry.get(name).is_none() {
-            return Err(Error::new(
-                ErrorKind::NotFound,
-                format!("plugin {name} is not installed"),
-            ));
-        }
-        let plugin = name.to_string();
-        self.plugin_op(move |paths, _| install::set_enabled(paths, &plugin, enabled))
-            .await?;
-        self.reload_plugins(None).await
-    }
-
-    /// Applies every available update that asks for no new permissions; the rest wait for the user.
-    pub async fn auto_update(&self) {
-        let names: Vec<String> = {
-            let set = self.plugin_set();
-            set.registry
-                .plugins()
-                .iter()
-                .filter(|p| self.update_available(&set, p))
-                .map(|p| p.name.clone())
-                .collect()
-        };
-        for name in names {
-            if let Err(e) = self.update_plugin(&name, None, true).await {
-                eprintln!("asterismd: auto-update of {name} skipped: {}", e.message);
-            }
-        }
-    }
-
-    /// Runs a store/install operation off the async runtime under the global store lock.
-    pub(crate) async fn plugin_op<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&Paths, &GitEnv) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let (paths, env) = (self.paths.clone(), self.options.git_env.clone());
-        tokio::task::spawn_blocking(move || {
-            // ponytail: one lock for every store/install operation, git fetches included; split it if refreshes start blocking installs.
-            let _guard = crate::lock(&STORE_LOCK);
-            f(&paths, &env)
-        })
-        .await
-        .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?
-    }
-
-    fn set_store_status<T>(&self, name: &str, result: &Result<T>) {
-        let mut status = lock(&self.store_status);
-        let entry = status.entry(name.to_string()).or_default();
-        match result {
-            Ok(_) => {
-                entry.last_refreshed = Some(unix_now());
-                entry.last_error = None;
-            }
-            Err(e) => entry.last_error = Some(e.message.clone()),
-        }
-    }
-
-    pub fn store_list(&self) -> StoreList {
-        let file = match store_ops::load(&self.paths) {
-            Ok(file) => file,
-            Err(e) => {
-                return StoreList {
-                    error: Some(e.message),
-                    ..Default::default()
-                }
-            }
-        };
-        let status = lock(&self.store_status);
-        let stores = file
-            .stores
-            .iter()
-            .map(|s| {
-                let st = status.get(&s.name).cloned().unwrap_or_default();
-                StoreInfo {
-                    name: s.name.clone(),
-                    source: s.source.clone(),
-                    official: s.official,
-                    last_refreshed: st.last_refreshed,
-                    last_error: st.last_error,
-                    plugin_count: source::read_index(&store_ops::store_dir(&self.paths, s))
-                        .map_or(0, |i| i.plugins.len()),
-                }
-            })
-            .collect();
-        StoreList {
-            auto_update: file.auto_update,
-            stores,
-            error: None,
-        }
-    }
-
-    pub async fn store_add(&self, source_url: &str) -> Result<StoreInfo> {
-        let source_url = source_url.trim().to_string();
-        let added = self
-            .plugin_op(move |paths, env| store_ops::add_store(paths, &source_url, env))
-            .await?;
-        self.set_store_status(&added.name, &Ok(()));
-        self.emit(Event::StoresChanged {});
-        self.store_list()
-            .stores
-            .into_iter()
-            .find(|s| s.name == added.name)
-            .ok_or_else(|| Error::new(ErrorKind::Internal, "added store vanished"))
-    }
-
-    pub async fn store_remove(&self, name: &str, uninstall_plugins: bool) -> Result<()> {
-        let store = name.to_string();
-        let uninstalled = self
-            .plugin_op(move |paths, _| {
-                store_ops::find_store(&store_ops::load(paths)?, &store)?;
-                let owned: Vec<String> =
-                    install::load(paths)?.plugins.into_iter().filter(|(_, e)| e.store == store).map(|(n, _)| n).collect();
-                if !owned.is_empty() && !uninstall_plugins {
-                    return Err(Error::new(
-                        ErrorKind::InvalidParams,
-                        format!("store {store} provides installed plugins ({}); remove them together with the store", owned.join(", ")),
-                    ));
-                }
-                for plugin in &owned {
-                    install::uninstall(paths, plugin)?;
-                }
-                store_ops::remove_store(paths, &store)?;
-                Ok(owned)
-            })
-            .await?;
-        lock(&self.store_status).remove(name);
-        self.emit(Event::StoresChanged {});
-        if !uninstalled.is_empty() {
-            self.reload_plugins(None).await?;
-        }
-        Ok(())
-    }
-
-    /// Refreshes one store (its error is returned) or all of them (errors are recorded and logged).
-    pub async fn refresh_stores(&self, name: Option<&str>) -> Result<()> {
-        let file = store_ops::load(&self.paths)?;
-        let targets: Vec<StoreConfig> = file
-            .stores
-            .iter()
-            .filter(|s| name.is_none_or(|n| n == s.name))
-            .cloned()
-            .collect();
-        if let (Some(name), true) = (name, targets.is_empty()) {
-            return Err(Error::new(
-                ErrorKind::NotFound,
-                format!("no store named {name}"),
-            ));
-        }
-        let mut failed = None;
-        for store in targets {
-            let config = store.clone();
-            let result = self
-                .plugin_op(move |paths, env| {
-                    // Skip a store removed since the snapshot so its checkout is not re-created.
-                    if !store_ops::load(paths)?
-                        .stores
-                        .iter()
-                        .any(|s| s.name == config.name)
-                    {
-                        return Ok(false);
-                    }
-                    store_ops::sync_store(paths, &config, env).map(|_| true)
+                    .collect();
+                Ok(IntegrationInfo {
+                    name: spec.name.clone(),
+                    display_name: spec.display_name.clone(),
+                    description: spec.description.clone(),
+                    capabilities,
+                    needs_setup: settings::missing(&self.paths, &spec.name, &spec.settings)?,
                 })
-                .await;
-            if matches!(result, Ok(false)) {
-                continue;
-            }
-            self.set_store_status(&store.name, &result);
-            if let Err(e) = result {
-                eprintln!("asterismd: refreshing store {}: {}", store.name, e.message);
-                failed = Some(e);
-            }
-        }
-        self.emit(Event::StoresChanged {});
-        if file.auto_update {
-            self.auto_update().await;
-        }
-        match (name, failed) {
-            (Some(_), Some(e)) => Err(e),
-            _ => Ok(()),
-        }
+            })
+            .collect()
     }
 
-    pub async fn set_auto_update(&self, enabled: bool) -> Result<()> {
-        self.plugin_op(move |paths, _| {
-            let mut file = store_ops::load(paths)?;
-            file.auto_update = enabled;
-            catalog::save_stores(&paths.plugin_stores_file(), &file)
-        })
-        .await?;
-        self.emit(Event::StoresChanged {});
-        Ok(())
-    }
-
-    pub async fn store_refresh_loop(self: Arc<Self>) {
-        loop {
-            if let Err(e) = self.refresh_stores(None).await {
-                eprintln!("asterismd: store refresh failed: {}", e.message);
-            }
-            tokio::time::sleep(STORE_REFRESH_INTERVAL).await;
-        }
-    }
-
-    /// Re-reads every manifest; backends restart lazily on their next call.
-    pub async fn reload_plugins(&self, name: Option<&str>) -> Result<()> {
-        if let Some(name) = name {
-            if self.plugin_set().registry.get(name).is_none() {
-                return Err(Error::new(
-                    ErrorKind::NotFound,
-                    format!("plugin {name} is not installed"),
-                ));
-            }
-        }
-        let fresh = Arc::new(PluginSet::load(
-            &self.paths,
-            &self.builtin_dir,
-            &self.runtime,
-            &self.host,
-            self.options.role,
-        ));
-        let old = std::mem::replace(
-            &mut *self
-                .plugins
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            fresh,
-        );
-        old.stop_all().await;
-        self.emit(Event::PluginsChanged {});
-        Ok(())
-    }
-
-    pub async fn plugin_link(&self, path: &str) -> Result<PluginInfo> {
-        let invalid = |message: String| Error::new(ErrorKind::InvalidParams, message);
-        let dir = node_settings::expand_home(path)?
-            .canonicalize()
-            .map_err(|e| invalid(format!("{path}: {e}")))?;
-        let text = std::fs::read_to_string(dir.join("plugin.toml"))
-            .map_err(|e| invalid(format!("no plugin.toml in {}: {e}", dir.display())))?;
-        let manifest = manifest::parse(&text)
-            .map_err(|e| invalid(format!("{}: {e}", dir.join("plugin.toml").display())))?;
-        {
-            let _guard = crate::lock(&agent_settings::SAVE_LOCK);
-            let mut links = registry::load_links(&self.paths.plugin_links()).map_err(invalid)?;
-            links.insert(manifest.name.clone(), dir);
-            registry::save_links(&self.paths.plugin_links(), &links)?;
-        }
-        self.reload_plugins(None).await?;
-        let set = self.plugin_set();
-        let plugin = set
-            .registry
-            .get(&manifest.name)
-            .ok_or_else(|| Error::new(ErrorKind::Internal, "linked plugin vanished"))?;
-        Ok(self.plugin_info(&set, plugin))
-    }
-
-    pub async fn plugin_unlink(&self, name: &str) -> Result<()> {
-        {
-            let _guard = crate::lock(&agent_settings::SAVE_LOCK);
-            let mut links = registry::load_links(&self.paths.plugin_links())
-                .map_err(|e| Error::new(ErrorKind::InvalidParams, e))?;
-            if links.remove(name).is_none() {
-                return Err(Error::new(
-                    ErrorKind::NotFound,
-                    format!("plugin {name} is not linked"),
-                ));
-            }
-            registry::save_links(&self.paths.plugin_links(), &links)?;
-        }
-        self.reload_plugins(None).await
-    }
-
-    fn plugin_schema(&self, name: &str) -> Result<Vec<SettingSpec>> {
-        let set = self.plugin_set();
-        let plugin = set.registry.get(name).ok_or_else(|| {
+    fn integration_schema(&self, name: &str) -> Result<Vec<SettingSpec>> {
+        let integration = self.integrations.get(name).ok_or_else(|| {
             Error::new(
                 ErrorKind::NotFound,
-                format!("plugin {name} is not installed"),
+                format!("integration {name} is not available"),
             )
         })?;
-        let manifest = plugin.manifest.as_ref().ok_or_else(|| {
-            Error::new(
-                ErrorKind::InvalidParams,
-                format!("plugin {name} is broken and has no settings"),
-            )
-        })?;
-        Ok(manifest.settings.clone())
+        Ok(integration.spec().settings.clone())
     }
 
-    pub fn plugin_settings(&self, name: &str) -> Result<PluginSettings> {
-        settings::view(&self.paths, name, &self.plugin_schema(name)?)
+    pub fn integration_settings(&self, name: &str) -> Result<IntegrationSettings> {
+        settings::view(&self.paths, name, &self.integration_schema(name)?)
     }
 
-    pub async fn set_plugin_settings(
+    pub fn set_integration_settings(
         &self,
         name: &str,
         values: &BTreeMap<String, Value>,
     ) -> Result<()> {
-        let schema = self.plugin_schema(name)?;
-        settings::save(&self.paths, name, &schema, values)?;
-        if let Some(backend) = self.plugin_set().backend(name).cloned() {
-            backend
-                .update_settings(settings::resolved(&self.paths, name, &schema)?)
-                .await;
-        }
-        self.emit(Event::PluginsChanged {});
-        Ok(())
+        settings::save(&self.paths, name, &self.integration_schema(name)?, values)
     }
 
     pub fn hello(&self, params: HelloParams) -> Result<HelloResult> {
-        let proto_version = proto_version();
-        if params.proto_version != proto_version {
+        let daemon_proto = proto_version();
+        if params.proto_version != daemon_proto && params.proto_version != daemon_proto - 1 {
             return Err(Error::new(
                 ErrorKind::IncompatibleVersion,
                 format!(
-                    "daemon speaks protocol {proto_version}, client speaks {}",
+                    "daemon speaks protocol {daemon_proto} (or {}), client speaks {}",
+                    daemon_proto - 1,
                     params.proto_version
                 ),
             ));
         }
         Ok(HelloResult {
-            proto_version,
+            proto_version: params.proto_version,
+            server_id: self.store().server_id()?,
             daemon_version: env!("CARGO_PKG_VERSION").into(),
             daemon_build: asterism_proto::BUILD_ID.into(),
             pid: std::process::id(),
-            hostname: self
-                .options
-                .node_name
-                .clone()
-                .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned()),
+            hostname: host_name(self.options.node_name.as_deref()),
             os: std::env::consts::OS.into(),
             agents: self.agent_infos(),
-            role: self.options.role,
-            exe: std::env::current_exe()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            role: role(),
+            exe: self.exe.clone(),
         })
     }
 
@@ -1095,13 +461,44 @@ impl Daemon {
         let name = root
             .file_name()
             .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+        let origin = git::remote_url(&root, "origin");
         let project = {
             let store = self.store();
             let workspace = Self::resolve_workspace_in(&store, workspace_id)?;
-            store.add_project_in(&name, &root.to_string_lossy(), workspace.id)?
+            let mut project = store.add_project_in(&name, &root.to_string_lossy(), workspace.id)?;
+            if project.origin_url != origin {
+                store.set_project_origin(project.id, origin.as_deref())?;
+                project.origin_url = origin;
+            }
+            project
         };
         self.emit(Event::ProjectChanged(project.clone()));
         Ok(project)
+    }
+
+    pub async fn backfill_origins(self: &Arc<Self>) {
+        let projects = match self.projects() {
+            Ok(p) => p,
+            Err(e) => return eprintln!("asterismd: origin backfill failed: {e}"),
+        };
+        // Also refreshes origins changed with `git remote set-url` while the daemon was down.
+        let found = tokio::task::spawn_blocking(move || {
+            projects
+                .into_iter()
+                .filter_map(|p| {
+                    let origin = git::remote_url(Path::new(&p.path), "origin")?;
+                    (p.origin_url.as_deref() != Some(origin.as_str())).then_some((p.id, origin))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let store = self.store();
+        for (id, origin) in found {
+            if let Err(e) = store.set_project_origin(id, Some(&origin)) {
+                eprintln!("asterismd: origin backfill failed: {e}");
+            }
+        }
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
@@ -1210,27 +607,6 @@ impl Daemon {
         let project = {
             let store = self.store();
             store.set_project_default_base(params.project_id, base)?;
-            store
-                .project(params.project_id)?
-                .ok_or_else(|| not_found("project", params.project_id))?
-        };
-        self.emit(Event::ProjectChanged(project.clone()));
-        Ok(project)
-    }
-
-    pub fn set_project_default_machine(
-        &self,
-        params: ProjectSetDefaultMachineParams,
-    ) -> Result<Project> {
-        let project = {
-            let store = self.store();
-            if let Some(id) = params.machine_id {
-                store.machine(id)?.ok_or_else(|| not_found("machine", id))?;
-            }
-            store
-                .project(params.project_id)?
-                .ok_or_else(|| not_found("project", params.project_id))?;
-            store.set_project_default_machine(params.project_id, params.machine_id)?;
             store
                 .project(params.project_id)?
                 .ok_or_else(|| not_found("project", params.project_id))?
@@ -1417,14 +793,13 @@ impl Daemon {
     }
 
     pub fn forges(&self) -> Vec<ForgeInfo> {
-        let set = self.plugin_set();
-        set.registry
+        self.integrations
             .forges()
-            .map(|(plugin, forge)| ForgeInfo {
+            .map(|(integration, forge)| ForgeInfo {
                 id: forge.id.clone(),
                 display_name: forge.display_name.clone(),
                 hosts: forge.hosts.clone(),
-                plugin: plugin.name.clone(),
+                plugin: integration.spec().name.clone(),
             })
             .collect()
     }
@@ -1436,11 +811,10 @@ impl Daemon {
         params: P,
         timeout: Option<Duration>,
     ) -> Result<R> {
-        let plugin = self
-            .plugin_set()
-            .registry
+        let integration = self
+            .integrations
             .forge(forge)
-            .map(|(plugin, _)| plugin.name.clone())
+            .map(|(integration, _)| integration.spec().name.clone())
             .ok_or_else(|| {
                 Error::new(
                     ErrorKind::PluginError,
@@ -1449,11 +823,13 @@ impl Daemon {
             })?;
         let params = serde_json::to_value(params)
             .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
-        let reply = self.plugin_call(&plugin, method, params, timeout).await?;
+        let reply = self
+            .integration_call(&integration, method, params, timeout)
+            .await?;
         serde_json::from_value(reply).map_err(|e| {
             Error::new(
                 ErrorKind::PluginError,
-                format!("{plugin}: unexpected {method} reply: {e}"),
+                format!("{integration}: unexpected {method} reply: {e}"),
             )
         })
     }
@@ -1464,11 +840,10 @@ impl Daemon {
         method: &str,
         params: P,
     ) -> Result<R> {
-        let plugin = self
-            .plugin_set()
-            .registry
+        let integration = self
+            .integrations
             .task_source(source)
-            .map(|(plugin, _)| plugin.name.clone())
+            .map(|(integration, _)| integration.spec().name.clone())
             .ok_or_else(|| {
                 Error::new(
                     ErrorKind::NotFound,
@@ -1478,65 +853,101 @@ impl Daemon {
         let params = serde_json::to_value(params)
             .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
         let reply = self
-            .plugin_call(&plugin, method, params, Some(self.call_timeout()))
+            .integration_call(&integration, method, params, Some(self.call_timeout()))
             .await?;
         serde_json::from_value(reply).map_err(|e| {
             Error::new(
                 ErrorKind::PluginError,
-                format!("{plugin}: unexpected {method} reply: {e}"),
+                format!("{integration}: unexpected {method} reply: {e}"),
             )
         })
     }
 
-    pub(crate) async fn provider_call<P: Serialize, R: DeserializeOwned>(
-        &self,
-        provider: &str,
-        method: &str,
-        params: P,
-        timeout: Option<Duration>,
-    ) -> Result<R> {
-        let plugin = self
-            .plugin_set()
-            .registry
-            .machine_provider(provider)
-            .map(|(plugin, _)| plugin.name.clone())
+    pub fn provider(&self, id: &str) -> Result<Arc<dyn MachineProvider>> {
+        self.integrations
+            .machine_provider(id)
+            .and_then(|(integration, _)| integration.machine_provider())
             .ok_or_else(|| {
                 Error::new(
                     ErrorKind::NotFound,
-                    format!("no machine provider {provider:?} is installed"),
+                    format!("no machine provider {id:?} is installed"),
                 )
-            })?;
-        let params = serde_json::to_value(params)
-            .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
-        let reply = self.plugin_call(&plugin, method, params, timeout).await?;
-        serde_json::from_value(reply).map_err(|e| {
+            })
+    }
+
+    /// The provider's settings, which live under its integration's name.
+    pub(crate) fn provider_settings(&self, id: &str) -> Result<SettingValues> {
+        let (integration, _) = self.integrations.machine_provider(id).ok_or_else(|| {
             Error::new(
-                ErrorKind::PluginError,
-                format!("{plugin}: unexpected {method} reply: {e}"),
+                ErrorKind::NotFound,
+                format!("no machine provider {id:?} is installed"),
             )
-        })
+        })?;
+        let name = &integration.spec().name;
+        let schema = &integration.spec().settings;
+        let missing = settings::missing(&self.paths, name, schema)?;
+        if !missing.is_empty() {
+            return Err(Error::new(
+                ErrorKind::NeedsSetup,
+                format!(
+                    "{name}: {} is not set, see Settings → Integrations",
+                    missing.join(", ")
+                ),
+            ));
+        }
+        settings::resolved(&self.paths, name, schema)
+    }
+
+    /// `timeout: None` lets the call run as long as it needs, e.g. creating a VM.
+    pub(crate) async fn within<T>(
+        &self,
+        provider: &str,
+        timeout: Option<Duration>,
+        call: ProviderFuture<'_, T>,
+    ) -> Result<T> {
+        match timeout {
+            Some(limit) => tokio::time::timeout(limit, call).await.map_err(|_| {
+                Error::new(
+                    ErrorKind::Timeout,
+                    format!(
+                        "integration {provider} did not answer within {} s",
+                        limit.as_secs_f64()
+                    ),
+                )
+            })?,
+            None => call.await,
+        }
+    }
+
+    pub(crate) async fn provider_list(&self, id: &str) -> Result<ProviderList> {
+        let (provider, settings) = (self.provider(id)?, self.provider_settings(id)?);
+        self.within(id, Some(self.call_timeout()), provider.list(&settings))
+            .await
     }
 
     pub async fn machine_providers(&self) -> Result<Vec<MachineProviderInfo>> {
-        let providers: Vec<(String, String)> = self
-            .plugin_set()
-            .registry
+        let providers: Vec<(String, String, Option<String>)> = self
+            .integrations
             .machine_providers()
-            .map(|(_, decl)| (decl.id.clone(), decl.display_name.clone()))
+            .filter_map(|(integration, decl)| {
+                let p = integration.machine_provider()?;
+                Some((decl.id.clone(), decl.display_name.clone(), p.unavailable()))
+            })
             .collect();
         let mut infos = Vec::new();
-        for (provider, display_name) in providers {
-            let params = ProviderParams {
-                provider: provider.clone(),
-            };
-            let listed = self
-                .provider_call::<_, ProviderListResult>(
-                    &provider,
-                    protocol::method::MACHINE_PROVIDER_LIST,
-                    params,
-                    Some(self.call_timeout()),
-                )
-                .await;
+        for (provider, display_name, unavailable) in providers {
+            if let Some(reason) = unavailable {
+                infos.push(MachineProviderInfo {
+                    provider,
+                    display_name,
+                    vms: Vec::new(),
+                    create_options: Vec::new(),
+                    error: Some(reason),
+                    available: false,
+                });
+                continue;
+            }
+            let listed = self.provider_list(&provider).await;
             let (mut vms, mut create_options, error) = match listed {
                 Ok(list) => (list.vms, list.create_options, None),
                 Err(e) => (Vec::new(), Vec::new(), Some(e.message)),
@@ -1566,6 +977,7 @@ impl Daemon {
                 vms,
                 create_options,
                 error,
+                available: true,
             });
         }
         Ok(infos)
@@ -1574,19 +986,18 @@ impl Daemon {
     pub async fn task_sources(&self, project_id: Option<i64>) -> Result<Vec<TaskSourceInfo>> {
         let project_path = project_id.map(|id| self.project_path(id)).transpose()?;
         let sources: Vec<(String, String, String)> = self
-            .plugin_set()
-            .registry
+            .integrations
             .task_sources()
-            .map(|(plugin, source)| {
+            .map(|(integration, source)| {
                 (
                     source.id.clone(),
                     source.display_name.clone(),
-                    plugin.name.clone(),
+                    integration.spec().name.clone(),
                 )
             })
             .collect();
         let mut infos = Vec::new();
-        for (id, display_name, plugin) in sources {
+        for (id, display_name, integration) in sources {
             let (available, reason) = match &project_path {
                 None => (true, None),
                 Some(path) => {
@@ -1612,7 +1023,7 @@ impl Daemon {
             infos.push(TaskSourceInfo {
                 id,
                 display_name,
-                plugin,
+                plugin: integration,
                 available,
                 reason,
             });
@@ -1692,8 +1103,7 @@ impl Daemon {
                 Some(id) => (id, " in config.toml"),
                 None => {
                     let first = self
-                        .plugin_set()
-                        .registry
+                        .integrations
                         .forges()
                         .next()
                         .map(|(_, forge)| forge.id.clone());
@@ -1706,7 +1116,7 @@ impl Daemon {
                 }
             },
         };
-        if self.plugin_set().registry.forge(&id).is_none() {
+        if self.integrations.forge(&id).is_none() {
             return Err(Error::new(
                 ErrorKind::InvalidParams,
                 format!(
@@ -1792,7 +1202,7 @@ impl Daemon {
         Ok(self
             .projects()?
             .into_iter()
-            .find(|p| git::remote_url(Path::new(&p.path), "origin").as_deref() == Some(url)))
+            .find(|p| p.origin_url.as_deref() == Some(url)))
     }
 
     pub async fn ensure_project(self: &Arc<Self>, url: &str) -> Result<Project> {
@@ -1816,7 +1226,7 @@ impl Daemon {
                 project.name
             )));
         }
-        let origin = git::remote_url(Path::new(&project.path), "origin").ok_or_else(|| {
+        let origin = project.origin_url.clone().ok_or_else(|| {
             invalid_params(format!(
                 "{} has no origin remote to clone from",
                 project.name
@@ -1854,8 +1264,7 @@ impl Daemon {
                 .map(|_| ());
         }
         let host = self
-            .plugin_set()
-            .registry
+            .integrations
             .forge(forge)
             .and_then(|(_, f)| f.hosts.first().cloned());
         let host = host.ok_or_else(|| {
@@ -1891,7 +1300,7 @@ impl Daemon {
                         Some(self.call_timeout()),
                     )
                     .await?;
-                // The plugin's answer names a directory.
+                // The integration's answer names a directory.
                 repo_source::check_name("owner", &resolved.owner)?;
                 resolved.owner
             }
@@ -1975,22 +1384,6 @@ impl Daemon {
         self: &Arc<Self>,
         params: TaskCreateParams,
     ) -> Result<TaskCreateResult> {
-        if let Some(choice) = params.provider_machine.clone() {
-            if params.machine_id.is_some() {
-                return Err(Error::new(
-                    ErrorKind::InvalidParams,
-                    "machine_id cannot be combined with provider_machine",
-                ));
-            }
-            // Detached, so a dropped call cannot stop provisioning halfway and leave a VM behind.
-            let daemon = self.clone();
-            return tokio::spawn(async move { daemon.create_provider_task(choice, params).await })
-                .await
-                .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
-        }
-        if let Some(machine_id) = params.machine_id {
-            return self.create_remote_task(machine_id, params).await;
-        }
         // Its git calls block; on a runtime worker they stall this daemon's connections, e.g. a machine's health check.
         let daemon = self.clone();
         let runtime = tokio::runtime::Handle::current();
@@ -2264,9 +1657,8 @@ impl Daemon {
     /// The PR-capable forge serving the repository's origin host, if any.
     fn pr_forge(&self, repo: &Path) -> Option<String> {
         let host = repo_source::url_host(&git::remote_url(repo, "origin")?)?;
-        let set = self.plugin_set();
-        let forges: Vec<ForgeCandidate> = set
-            .registry
+        let forges: Vec<ForgeCandidate> = self
+            .integrations
             .forges()
             .map(|(_, f)| ForgeCandidate {
                 id: &f.id,
@@ -2557,62 +1949,25 @@ impl Daemon {
         if task.archived {
             return Ok(task);
         }
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            let params = TaskArchiveParams {
-                task_id: remote,
-                force: false,
-            };
-            match self
-                .machines()
-                .call::<_, Task>(machine, method::TASK_ARCHIVE, params)
-                .await
-            {
-                // The machine was forgotten or no longer has the task, so only the hub's side is left.
-                Err(e) if e.kind != ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-            // The machine's exit events may never arrive if the link drops now, and reconcile skips archived tasks.
-            let mirrors = self.store().sessions(Some(task_id))?;
-            for stored in mirrors {
-                if stored.session.status != SessionStatus::Exited {
-                    self.apply_session_status(stored.session.id, SessionStatus::Exited);
-                }
-            }
-        } else {
-            let sessions = self.store().sessions(Some(task_id))?;
-            for stored in sessions {
-                if let Ok(live) = self.live(stored.session.id) {
-                    live.stopping.store(true, Ordering::Relaxed);
-                    let _ = live.pty.kill();
-                } else if stored.session.status == SessionStatus::Hibernated {
-                    self.store()
-                        .set_session_status(stored.session.id, SessionStatus::Exited)?;
-                    self.emit(Event::SessionStatusChanged {
-                        session_id: stored.session.id,
-                        status: SessionStatus::Exited,
-                    });
-                }
+        let sessions = self.store().sessions(Some(task_id))?;
+        for stored in sessions {
+            if let Ok(live) = self.live(stored.session.id) {
+                live.stopping.store(true, Ordering::Relaxed);
+                let _ = live.pty.kill();
+            } else if stored.session.status == SessionStatus::Hibernated {
+                self.store()
+                    .set_session_status(stored.session.id, SessionStatus::Exited)?;
+                self.emit(Event::SessionStatusChanged {
+                    session_id: stored.session.id,
+                    status: SessionStatus::Exited,
+                });
             }
         }
         self.store().set_task_archived(task_id)?;
         self.drop_pr(task_id);
         let task = self.task(task_id)?;
         self.emit(Event::TaskChanged(task.clone()));
-        if let Some(machine) = task.machine_id {
-            // The VM stays running and the next archive retries.
-            if let Err(e) = self.machines().hibernate_if_idle(machine).await {
-                let name = self.machine_name(machine);
-                eprintln!("asterismd: hibernating machine {name}: {e}");
-            }
-        }
         Ok(task)
-    }
-
-    fn machine_name(&self, id: i64) -> String {
-        match self.store().machine(id) {
-            Ok(Some(m)) => m.name,
-            _ => id.to_string(),
-        }
     }
 
     pub async fn archive_cleanup_loop(self: Arc<Self>) {
@@ -2631,10 +1986,6 @@ impl Daemon {
             return Ok(());
         };
         let due = self.store().archived_due(now - i64::from(hours) * 3600)?;
-        // The delete check wakes hibernated VMs, and skipped tasks leave them running.
-        let mut machines: Vec<i64> = due.iter().filter_map(|t| t.machine_id).collect();
-        machines.sort_unstable();
-        machines.dedup();
         for task in due {
             let check = match self.delete_check(task.id).await {
                 Ok(check) => check,
@@ -2664,12 +2015,6 @@ impl Daemon {
                 Err(e) => eprintln!("asterismd: archive cleanup of task {} failed: {e}", task.id),
             }
         }
-        for machine in machines {
-            if let Err(e) = self.machines().hibernate_if_idle(machine).await {
-                let name = self.machine_name(machine);
-                eprintln!("asterismd: hibernating machine {name}: {e}");
-            }
-        }
         Ok(())
     }
 
@@ -2678,18 +2023,7 @@ impl Daemon {
         if !task.archived {
             return Ok(task);
         }
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            if self.store().machine(machine)?.is_none() {
-                return Err(Error::new(ErrorKind::NotFound, "machine is gone"));
-            }
-            let params = TaskIdParams { task_id: remote };
-            let _: Task = self
-                .machines()
-                .call(machine, method::TASK_RESTORE, params)
-                .await?;
-        } else {
-            self.off_runtime(move |d| d.restore_worktree(&task)).await?;
-        }
+        self.off_runtime(move |d| d.restore_worktree(&task)).await?;
         self.store().set_task_active(task_id)?;
         let task = self.task(task_id)?;
         self.emit(Event::TaskChanged(task.clone()));
@@ -2730,13 +2064,6 @@ impl Daemon {
     }
 
     pub async fn delete_check(self: &Arc<Self>, task_id: i64) -> Result<TaskDeleteCheck> {
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            let params = TaskIdParams { task_id: remote };
-            return self
-                .machines()
-                .call(machine, method::TASK_DELETE_CHECK, params)
-                .await;
-        }
         self.off_runtime(move |d| d.local_delete_check(task_id))
             .await
     }
@@ -2765,55 +2092,8 @@ impl Daemon {
         task_id: i64,
         delete_branch: bool,
     ) -> Result<TaskDeleteResult> {
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            if self.deletes_vm_with_task(machine)? {
-                // The worktree goes with the VM, so the machine is not asked.
-                self.forget_task(task_id)?;
-                let warning = self.machines().delete_vm(machine).await.err().map(|e| {
-                    let name = self.machine_name(machine);
-                    format!("task deleted, but deleting VM {name} failed: {}", e.message)
-                });
-                return Ok(TaskDeleteResult { warning });
-            }
-            let params = TaskDeleteParams {
-                task_id: remote,
-                delete_branch,
-            };
-            let mut result = match self
-                .machines()
-                .call(machine, method::TASK_DELETE, params)
-                .await
-            {
-                // The machine was removed or no longer has the task, so nothing is left to delete there.
-                Err(e) if e.kind == ErrorKind::NotFound => TaskDeleteResult { warning: None },
-                other => other?,
-            };
-            self.forget_task(task_id)?;
-            if let Err(e) = self.machines().hibernate_if_idle(machine).await {
-                let name = self.machine_name(machine);
-                let failed = format!(
-                    "task deleted, but hibernating VM {name} failed: {}",
-                    e.message
-                );
-                result.warning = Some(match result.warning {
-                    Some(w) => format!("{w}; {failed}"),
-                    None => failed,
-                });
-            }
-            return Ok(result);
-        }
         self.off_runtime(move |d| d.delete_local_task(task_id, delete_branch))
             .await
-    }
-
-    /// Whether the task about to be deleted is the last one on an owned VM that goes with its tasks.
-    fn deletes_vm_with_task(&self, machine: i64) -> Result<bool> {
-        let store = self.store();
-        let flagged = store
-            .machine(machine)?
-            .and_then(|m| m.provider)
-            .is_some_and(|p| p.owned && p.delete_with_tasks);
-        Ok(flagged && store.machine_task_count(machine)? == 1)
     }
 
     fn delete_local_task(&self, task_id: i64, delete_branch: bool) -> Result<TaskDeleteResult> {
@@ -3005,13 +2285,6 @@ impl Daemon {
     }
 
     pub async fn diff(self: &Arc<Self>, task_id: i64) -> Result<TaskDiffResult> {
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            let params = TaskIdParams { task_id: remote };
-            return self
-                .machines()
-                .call(machine, method::TASK_DIFF, params)
-                .await;
-        }
         self.off_runtime(move |d| {
             let task = d.task(task_id)?;
             let base = d.effective_base(&d.project_path(task.project_id)?, &task);
@@ -3023,16 +2296,6 @@ impl Daemon {
     }
 
     pub async fn list_dir(self: &Arc<Self>, params: TaskListDirParams) -> Result<Vec<DirEntry>> {
-        if let Some((machine, remote)) = self.remote_task(params.task_id)? {
-            let params = TaskListDirParams {
-                task_id: remote,
-                ..params
-            };
-            return self
-                .machines()
-                .call(machine, method::TASK_LIST_DIR, params)
-                .await;
-        }
         self.off_runtime(move |d| {
             let task = d.task(params.task_id)?;
             let worktree = Path::new(&task.worktree_path);
@@ -3044,13 +2307,6 @@ impl Daemon {
     }
 
     pub async fn diff_stat(self: &Arc<Self>, task_id: i64) -> Result<DiffStat> {
-        if let Some((machine, remote)) = self.remote_task(task_id)? {
-            let params = TaskIdParams { task_id: remote };
-            return self
-                .machines()
-                .call(machine, method::TASK_DIFF_STAT, params)
-                .await;
-        }
         self.off_runtime(move |d| {
             let task = d.task(task_id)?;
             let base = d.effective_base(&d.project_path(task.project_id)?, &task);
@@ -3071,16 +2327,6 @@ impl Daemon {
     }
 
     pub async fn file(self: &Arc<Self>, params: TaskFileParams) -> Result<TaskFileResult> {
-        if let Some((machine, remote)) = self.remote_task(params.task_id)? {
-            let params = TaskFileParams {
-                task_id: remote,
-                ..params
-            };
-            return self
-                .machines()
-                .call(machine, method::TASK_FILE, params)
-                .await;
-        }
         self.off_runtime(move |d| {
             let task = d.task(params.task_id)?;
             let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -3095,32 +2341,61 @@ impl Daemon {
     }
 
     pub fn agent_infos(&self) -> Vec<AgentInfo> {
-        let set = self.plugin_set();
-        set.registry
+        self.integrations
             .agents()
-            .map(|(plugin, agent)| AgentInfo {
+            .map(|(integration, agent)| AgentInfo {
                 name: agent.id.clone(),
                 available: agents::on_path(&agent.binary),
                 display_name: agent.display_name().to_string(),
                 settings: agent.settings.clone(),
-                plugin: plugin.name.clone(),
+                plugin: integration.spec().name.clone(),
+                custom: false,
+                custom_agent: None,
             })
+            .chain(self.custom_agents().iter().map(|(id, custom)| {
+                let agent = agents::custom_decl(id, custom);
+                AgentInfo {
+                    name: id.clone(),
+                    available: agents::on_path(&agent.binary),
+                    display_name: agent.display_name().to_string(),
+                    settings: agent.settings,
+                    plugin: String::new(),
+                    custom: true,
+                    custom_agent: Some(custom.clone()),
+                }
+            }))
             .collect()
     }
 
-    fn agent_decl(&self, name: &str) -> Result<(String, AgentDecl)> {
-        let set = self.plugin_set();
-        let (plugin, decl) = set.registry.agent(name).ok_or_else(|| {
+    fn load_custom_agents(&self) -> Result<std::collections::BTreeMap<String, CustomAgent>> {
+        Ok(Config::load(&self.paths.config())?.custom_agents)
+    }
+
+    fn custom_agents(&self) -> std::collections::BTreeMap<String, CustomAgent> {
+        self.load_custom_agents().unwrap_or_else(|e| {
+            eprintln!("asterismd: ignoring custom agents: {}", e.message);
+            Default::default()
+        })
+    }
+
+    /// The integration name is `None` for custom agents.
+    pub fn agent_decl(&self, name: &str) -> Option<(Option<String>, AgentDecl)> {
+        agent_settings::find_decl(&self.integrations, &self.custom_agents(), name)
+    }
+
+    /// Like `agent_decl`, but a broken config.toml is an error instead of a missing agent.
+    fn require_agent_decl(&self, name: &str) -> Result<(Option<String>, AgentDecl)> {
+        let custom = self.load_custom_agents()?;
+        agent_settings::find_decl(&self.integrations, &custom, name).ok_or_else(|| {
             Error::new(
                 ErrorKind::AgentUnavailable,
                 format!("agent {name} is not installed on this node"),
             )
-        })?;
-        Ok((plugin.name.clone(), decl.clone()))
+        })
     }
 
     fn ensure_agent_available(&self, name: &str) -> Result<()> {
-        let (_, decl) = self.agent_decl(name)?;
+        let (_, decl) = self.require_agent_decl(name)?;
         if agents::on_path(&decl.binary) {
             Ok(())
         } else {
@@ -3141,7 +2416,7 @@ impl Daemon {
         cwd: &Path,
         session_name: Option<String>,
     ) -> Result<Option<(Vec<String>, Vec<(String, String)>)>> {
-        let (plugin, decl) = self.agent_decl(name)?;
+        let (integration, decl) = self.require_agent_decl(name)?;
         let settings =
             agent_settings::launch_settings(&self.paths, name, mode == LaunchMode::Resume)?;
         match decl.launch {
@@ -3152,6 +2427,7 @@ impl Daemon {
                 )
             }
             LaunchKind::Backend => {
+                let integration = integration.unwrap_or_default();
                 if mode == LaunchMode::Resume && agent_ref.is_none() {
                     return Ok(None);
                 }
@@ -3167,8 +2443,8 @@ impl Daemon {
                 let params = serde_json::to_value(params)
                     .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
                 let reply = self
-                    .plugin_call(
-                        &plugin,
+                    .integration_call(
+                        &integration,
                         protocol::method::AGENT_PREPARE,
                         params,
                         Some(self.call_timeout()),
@@ -3177,13 +2453,13 @@ impl Daemon {
                 let prepared: PrepareResult = serde_json::from_value(reply).map_err(|e| {
                     Error::new(
                         ErrorKind::PluginError,
-                        format!("{plugin}: unexpected agent.prepare reply: {e}"),
+                        format!("{integration}: unexpected agent.prepare reply: {e}"),
                     )
                 })?;
                 if prepared.argv.is_empty() {
                     return Err(Error::new(
                         ErrorKind::PluginError,
-                        format!("{plugin}: agent.prepare returned an empty command"),
+                        format!("{integration}: agent.prepare returned an empty command"),
                     ));
                 }
                 Ok(Some((prepared.argv, prepared.env)))
@@ -3198,11 +2474,6 @@ impl Daemon {
                 ErrorKind::InvalidParams,
                 format!("task {} is archived", task.id),
             ));
-        }
-        if let Some((machine, remote)) = self.remote_task(task.id)? {
-            return self
-                .start_remote_session(machine, remote, task.id, params)
-                .await;
         }
         let (argv, extra_env) = match &params.kind {
             SessionKind::Agent { name } => {
@@ -3246,14 +2517,11 @@ impl Daemon {
         let session = self.session(id)?;
         self.emit(Event::SessionChanged(session.clone()));
         self.touch_task(task.id);
-        // A machine has no forge plugins; the hub tracks PRs.
-        if self.options.role != Role::Machine {
-            let daemon = self.clone();
-            let project_id = task.project_id;
-            tokio::spawn(async move {
-                let _ = daemon.refresh_prs(project_id).await;
-            });
-        }
+        let daemon = self.clone();
+        let project_id = task.project_id;
+        tokio::spawn(async move {
+            let _ = daemon.refresh_prs(project_id).await;
+        });
         Ok(session)
     }
 
@@ -3267,11 +2535,6 @@ impl Daemon {
     ) -> Result<()> {
         let mut policy = Config::load(&self.paths.config())?.env_policy(config::agent_key(kind));
         policy.set.extend(extra_env);
-        // A machine has no browser of its own, so URLs opened there go to the hub's app.
-        if self.options.role == Role::Machine {
-            let helper = self.browser_helper()?;
-            policy.set.entry("BROWSER".into()).or_insert(helper);
-        }
         let (bin_dir, path) = tool_path()?;
         let fixed = [
             ("PATH".to_string(), path),
@@ -3311,7 +2574,7 @@ impl Daemon {
         });
         lock(&self.live).insert(id, live.clone());
         let decl = match kind {
-            SessionKind::Agent { name } => self.agent_decl(name).ok().map(|(_, d)| d),
+            SessionKind::Agent { name } => self.agent_decl(name).map(|(_, d)| d),
             _ => None,
         };
         let waiting_patterns: Arc<[String]> = decl
@@ -3507,45 +2770,40 @@ impl Daemon {
             agent_ref,
         } in store.sessions(task_id)?
         {
-            // What `recover()` resumes; a mirror resumes on its machine, which knows better.
-            session.resumable = if store.session_remote(session.id)?.is_some() {
-                None
-            } else {
-                let archived = store.task(session.task_id)?.is_none_or(|t| t.archived);
-                Some(
-                    matches!(session.kind, SessionKind::Agent { .. })
-                        && agent_ref.is_some()
-                        && !archived,
-                )
-            };
+            // What `recover()` resumes.
+            let archived = store.task(session.task_id)?.is_none_or(|t| t.archived);
+            session.resumable = Some(
+                matches!(session.kind, SessionKind::Agent { .. })
+                    && agent_ref.is_some()
+                    && !archived,
+            );
             sessions.push(session);
         }
         Ok(sessions)
     }
 
     pub fn agent_config(&self, agent: &str) -> Result<AgentConfig> {
-        agent_settings::load(&self.paths, &self.plugin_set().registry, agent)
+        agent_settings::load(&self.paths, &self.integrations, agent)
     }
 
     pub fn agent_config_raw(&self, agent: &str) -> Result<AgentConfigRaw> {
-        agent_settings::load_raw(&self.paths, &self.plugin_set().registry, agent)
+        agent_settings::load_raw(&self.paths, &self.integrations, agent)
     }
 
     pub fn set_agent_config(&self, agent: &str, config: &AgentConfig) -> Result<()> {
-        agent_settings::save(&self.paths, &self.plugin_set().registry, agent, config)
+        agent_settings::save(&self.paths, &self.integrations, agent, config)
+    }
+
+    pub fn set_custom_agent(&self, id: &str, agent: &CustomAgent, replace: bool) -> Result<()> {
+        agent_settings::set_custom(&self.paths, &self.integrations, id, agent, replace)
+    }
+
+    pub fn remove_custom_agent(&self, id: &str) -> Result<()> {
+        agent_settings::remove_custom(&self.paths, id)
     }
 
     /// Stops the session if it still runs, then forgets it entirely.
     pub async fn remove_session(&self, id: i64) -> Result<()> {
-        if let Some((machine, remote)) = self.remote_session(id)? {
-            let params = SessionIdParams { session_id: remote };
-            let () = self
-                .machines()
-                .call(machine, method::SESSION_REMOVE, params)
-                .await?;
-            self.forget_remote_session(id);
-            return Ok(());
-        }
         let _waking = self.waking.lock().await;
         let task_id = self.session(id)?.task_id;
         // Taken out first so the status forwarder sees it gone and reports nothing after `session.removed`.
@@ -3571,29 +2829,12 @@ impl Daemon {
     }
 
     pub async fn kill_session(&self, id: i64) -> Result<()> {
-        if let Some((machine, remote)) = self.remote_session(id)? {
-            let params = SessionIdParams { session_id: remote };
-            return self
-                .machines()
-                .call(machine, method::SESSION_KILL, params)
-                .await;
-        }
         let live = self.live(id)?;
         live.stopping.store(true, Ordering::Relaxed);
         Ok(live.pty.kill()?)
     }
 
     pub async fn send(self: &Arc<Self>, params: SessionSendParams) -> Result<()> {
-        if let Some((machine, remote)) = self.remote_session(params.session_id)? {
-            let params = SessionSendParams {
-                session_id: remote,
-                ..params
-            };
-            return self
-                .machines()
-                .call(machine, method::SESSION_SEND, params)
-                .await;
-        }
         let woke = self.live(params.session_id).is_err();
         let live = self.live_or_wake(params.session_id).await?;
         if woke {
@@ -3630,16 +2871,6 @@ impl Daemon {
                 "rows and cols must be at least 1",
             ));
         }
-        if let Some((machine, remote)) = self.remote_session(params.session_id)? {
-            let params = SessionResizeParams {
-                session_id: remote,
-                ..params
-            };
-            return self
-                .machines()
-                .call(machine, method::SESSION_RESIZE, params)
-                .await;
-        }
         Ok(self
             .live(params.session_id)?
             .pty
@@ -3647,16 +2878,6 @@ impl Daemon {
     }
 
     pub async fn read(&self, params: SessionReadParams) -> Result<SessionReadResult> {
-        if let Some((machine, remote)) = self.remote_session(params.session_id)? {
-            let params = SessionReadParams {
-                session_id: remote,
-                ..params
-            };
-            return self
-                .machines()
-                .call(machine, method::SESSION_READ, params)
-                .await;
-        }
         let id = params.session_id;
         let text = match self.live(id) {
             Ok(live) => live.pty.history(),
@@ -3679,9 +2900,6 @@ impl Daemon {
     }
 
     pub async fn wait(&self, params: SessionWaitParams) -> Result<SessionStatus> {
-        if let Some((machine, remote)) = self.remote_session(params.session_id)? {
-            return self.wait_remote(machine, remote, params).await;
-        }
         let mut rx = match self.live(params.session_id) {
             Ok(live) => live.status.subscribe(),
             Err(_) => return Ok(self.session(params.session_id)?.status),
@@ -3724,16 +2942,6 @@ impl Daemon {
         Ok(())
     }
 
-    /// Writes the script a machine session's `BROWSER` points at and returns its path.
-    fn browser_helper(&self) -> Result<String> {
-        let path = self.paths.home.join("open-url");
-        if std::fs::read(&path).ok().as_deref() != Some(BROWSER_HELPER.as_bytes()) {
-            std::fs::write(&path, BROWSER_HELPER)?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-        }
-        Ok(path.display().to_string())
-    }
-
     pub fn hook(&self, params: SessionHookParams) -> Result<()> {
         let live = self.live(params.session_id)?;
         live.hooks_active.store(true, Ordering::Relaxed);
@@ -3759,7 +2967,7 @@ impl Daemon {
         let SessionKind::Agent { name } = kind else {
             return None;
         };
-        let (_, decl) = self.agent_decl(name).ok()?;
+        let (_, decl) = self.agent_decl(name)?;
         if !decl.settings.contains(&AgentSettingKind::Hibernate) {
             return None;
         }
@@ -3821,20 +3029,18 @@ impl Daemon {
             .filter(|s| s.session.kind == SessionKind::Shell)
             .map(|s| s.session.id)
             .collect();
-        let agents: Vec<(String, String, Option<String>)> = {
-            let set = self.plugin_set();
-            set.registry
-                .agents()
-                .filter(|(_, decl)| decl.settings.contains(&AgentSettingKind::Hibernate))
-                .map(|(plugin, decl)| {
-                    (
-                        plugin.name.clone(),
-                        decl.id.clone(),
-                        decl.background_marker.clone(),
-                    )
-                })
-                .collect()
-        };
+        let agents: Vec<(String, String, Option<String>)> = self
+            .integrations
+            .agents()
+            .filter(|(_, decl)| decl.settings.contains(&AgentSettingKind::Hibernate))
+            .map(|(integration, decl)| {
+                (
+                    integration.spec().name.clone(),
+                    decl.id.clone(),
+                    decl.background_marker.clone(),
+                )
+            })
+            .collect();
         for (id, session) in live {
             if !shells.contains(&id) || session.pty.receivers() > 1 {
                 continue;
@@ -3844,7 +3050,7 @@ impl Daemon {
             };
             let quiet_for = lock(&session.last_output).elapsed();
             let pids = proc_stats::tree(pid);
-            for (plugin, agent, marker) in &agents {
+            for (integration, agent, marker) in &agents {
                 let kind = SessionKind::Agent {
                     name: agent.clone(),
                 };
@@ -3859,10 +3065,10 @@ impl Daemon {
                     pids: pids.clone(),
                 })
                 .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
-                // Plugins without `agent.detect` answer with an error and simply never match.
+                // Integrations without `agent.detect` answer with an error and simply never match.
                 let Ok(reply) = self
-                    .plugin_call(
-                        plugin,
+                    .integration_call(
+                        integration,
                         protocol::method::AGENT_DETECT,
                         params,
                         Some(self.call_timeout()),
@@ -3955,7 +3161,7 @@ impl Daemon {
                 .await
             {
                 Ok(Some((argv, env))) => {
-                    // The plugin call above can take a while; the session may have been removed or archived meanwhile.
+                    // The integration call above can take a while; the session may have been removed or archived meanwhile.
                     let still_asleep = self
                         .store()
                         .session(id)?
@@ -3997,13 +3203,6 @@ impl Daemon {
     }
 
     pub async fn subagents(&self, session_id: i64) -> Result<Vec<Subagent>> {
-        if let Some((machine, remote)) = self.remote_session(session_id)? {
-            let params = SessionSubagentsParams { session_id: remote };
-            return self
-                .machines()
-                .call(machine, method::SESSION_SUBAGENTS, params)
-                .await;
-        }
         Ok(lock(&self.subagents)
             .get(&session_id)
             .map(|s| s.list.clone())
@@ -4102,10 +3301,6 @@ impl Daemon {
                 session.status,
                 SessionStatus::Exited | SessionStatus::Hibernated
             ) {
-                continue;
-            }
-            // A machine session keeps running there; its mirror is reconciled when the machine reconnects.
-            if self.store().session_remote(session.id)?.is_some() {
                 continue;
             }
             let resumed = match self.task(session.task_id) {
@@ -4327,6 +3522,27 @@ fn same_path(a: &str, b: &str) -> bool {
     a == b || canonical(a) == canonical(b)
 }
 
+/// Resolved at start: a service runs the daemon through `bin/current`, which an update re-points later.
+fn running_exe() -> String {
+    std::env::current_exe()
+        .map(|p| {
+            std::fs::canonicalize(&p)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default()
+}
+
+/// Debug builds can report the old machine role, so tests can run a daemon as built before managed servers.
+fn role() -> Role {
+    #[cfg(debug_assertions)]
+    if std::env::var("ASTERISM_TEST_ROLE").as_deref() == Ok("machine") {
+        return Role::Machine;
+    }
+    Role::Node
+}
+
 /// Debug builds can pretend to be another version, so tests can run an older machine daemon.
 fn proto_version() -> u32 {
     #[cfg(debug_assertions)]
@@ -4344,6 +3560,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mobile_dir_prefers_web_next_to_exe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("bin/asterismd");
+        assert_eq!(
+            mobile_dir_for(&exe),
+            Some(tmp.path().join("Resources/mobile"))
+        );
+        std::fs::create_dir_all(tmp.path().join("bin/web")).unwrap();
+        std::fs::write(tmp.path().join("bin/web/mobile.html"), "").unwrap();
+        assert_eq!(mobile_dir_for(&exe), Some(tmp.path().join("bin/web")));
+    }
+
+    #[test]
     fn session_name_prefixes_a_missing_issue_key() {
         let mut task: Task = serde_json::from_value(serde_json::json!({
             "id": 1, "project_id": 1, "title": "fix parser", "slug": "s", "branch": "b",
@@ -4359,43 +3588,6 @@ mod tests {
         assert_eq!(session_name(&task), "TRA-1 fix parser");
         task.title = "tra-1-fix-parser".into();
         assert_eq!(session_name(&task), "tra-1-fix-parser");
-    }
-
-    #[test]
-    fn plugin_env_strips_agent_variables_and_appends_extras_last() {
-        std::env::set_var("CLAUDE_ASTERISM_ENV_TEST", "1");
-        std::env::set_var("ANTHROPIC_ASTERISM_ENV_TEST", "1");
-        let home = tempfile::tempdir().unwrap();
-        let paths = Paths {
-            home: home.path().to_path_buf(),
-        };
-        let env = plugin_env(&paths, &[("EXTRA".into(), "1".into())]).unwrap();
-        std::env::remove_var("CLAUDE_ASTERISM_ENV_TEST");
-        std::env::remove_var("ANTHROPIC_ASTERISM_ENV_TEST");
-
-        let get = |key: &str| {
-            env.iter()
-                .filter(|(k, _)| k == key)
-                .map(|(_, v)| v.clone())
-                .collect::<Vec<_>>()
-        };
-        assert!(
-            get("CLAUDE_ASTERISM_ENV_TEST").is_empty()
-                && get("ANTHROPIC_ASTERISM_ENV_TEST").is_empty()
-        );
-        let path = get("PATH");
-        assert_eq!(path.len(), 1);
-        let bin_dir = tool_path().unwrap().0;
-        assert_eq!(std::env::split_paths(&path[0]).next().unwrap(), bin_dir);
-        assert_eq!(get("ASTERISM_HOME"), [paths.home.display().to_string()]);
-        assert_eq!(
-            get("ASTERISM_SOCKET"),
-            [paths.socket().display().to_string()]
-        );
-        assert!(get("ASTERISM_CLI")[0].ends_with("/asterism"));
-        let position = |key: &str| env.iter().position(|(k, _)| k == key).unwrap();
-        assert_eq!(get("EXTRA"), ["1"]);
-        assert!(position("EXTRA") > position("ASTERISM_CLI"));
     }
 
     #[test]

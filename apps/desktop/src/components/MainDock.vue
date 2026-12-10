@@ -29,28 +29,30 @@ import {
 } from '../dock/model';
 import { read } from '../dock/storage';
 import { newSessionMenu } from '../sessionActions';
+import { keyOf } from '../serverKey';
 import { activeTab, state, taskSessions } from '../store';
 import type { Task } from '../types';
 import GroupActions from './GroupActions.vue';
 import PaneTab from './PaneTab.vue';
 import SessionPane from './SessionPane.vue';
 import ActivityPane from './panes/ActivityPane.vue';
+import AgentsPane from './panes/AgentsPane.vue';
 import DiffPane from './panes/DiffPane.vue';
 import FilePane from './panes/FilePane.vue';
-import PluginPane from './panes/PluginPane.vue';
 
 const props = defineProps<{ task: Task }>();
+const taskKey = computed(() => keyOf(props.task));
 // dockview types panel components as prop-less; ours take its `params` prop.
 const components = {
   session: SessionPane,
   diff: DiffPane,
   activity: ActivityPane,
   file: FilePane,
-  plugin: PluginPane,
+  agents: AgentsPane,
 } as unknown as Record<string, VueComponent>;
 const tabComponents = { pane: PaneTab } as unknown as Record<string, VueComponent>;
 const groupActions = GroupActions as unknown as VueComponent;
-const sessionIds = computed(() => taskSessions(state, props.task.id).map((s) => s.id));
+const sessionIds = computed(() => taskSessions(state, taskKey.value).map((s) => s.id));
 const panelCount = ref(0);
 let dock: DockviewApi | null = null;
 let lastGroup: string | null = null;
@@ -81,7 +83,7 @@ function sync() {
   const { remove, add } = reconcile(
     api.panels.map((p) => p.id),
     sessionIds.value,
-    props.task.id,
+    taskKey.value,
   );
   for (const id of remove) {
     const panel = api.getPanel(id);
@@ -91,14 +93,14 @@ function sync() {
 }
 
 function showSelected() {
-  const id = activeTab(state, props.task.id);
+  const id = activeTab(state, taskKey.value);
   const panel = id === null ? undefined : dock?.getPanel(sessionPanelId(id));
   if (panel && panel.group.activePanel !== panel) panel.api.setActive();
 }
 
 function load(api: DockviewApi): boolean {
   const saved =
-    parseWorkspace(read(workspaceKey(props.task.id))) ?? parseWorkspace(read(TEMPLATE_KEY));
+    parseWorkspace(read(workspaceKey(taskKey.value))) ?? parseWorkspace(read(TEMPLATE_KEY));
   if (!saved) return false;
   try {
     api.fromJSON(saved);
@@ -120,7 +122,7 @@ function onReady(e: DockviewReadyEvent) {
     addTool(api, 'activity', { background: true });
   }
   showSelected();
-  attachMain(api, props.task.id);
+  attachMain(api, taskKey.value);
   panelCount.value = api.panels.length;
   disposables = [
     ...keepSizesOnRemove(api),
@@ -129,18 +131,18 @@ function onReady(e: DockviewReadyEvent) {
     }),
     api.onDidActivePanelChange((ev) => {
       const id = ev.panel ? sessionIdOf(ev.panel.id) : null;
-      if (id !== null) state.selectedTab[props.task.id] = id;
+      if (id !== null) state.selectedTab[taskKey.value] = id;
     }),
     api.onDidLayoutChange(() => {
       panelCount.value = api.panels.length;
-      saveLayout(api, props.task.id);
+      saveLayout(api, taskKey.value);
     }),
   ];
-  saveLayout(api, props.task.id);
+  saveLayout(api, taskKey.value);
 }
 
 watch(sessionIds, sync);
-watch(() => state.selectedTab[props.task.id], showSelected);
+watch(() => state.selectedTab[taskKey.value], showSelected);
 onUnmounted(() => {
   disposables.forEach((d) => d.dispose());
   if (dock) detachMain(dock);
@@ -160,7 +162,7 @@ onUnmounted(() => {
       @ready="onReady"
     />
     <div v-if="!panelCount" class="workspace-empty">
-      <Button variant="accent" :icon="Plus" @click="newSessionMenu($event, task.id)"
+      <Button variant="accent" :icon="Plus" @click="newSessionMenu($event, taskKey)"
         >New session</Button
       >
       <p class="muted">Start an agent or a terminal.</p>

@@ -2,10 +2,34 @@ import { RpcError, type Transport } from '../api';
 import type { HelloResult, NodeEvent, NodeStatus, SessionAttachResult } from '../types';
 
 // Must match asterism_proto::PROTO_VERSION; the daemon serves this page, so a mismatch means a stale page.
-export const PROTO_VERSION = 2;
+export const PROTO_VERSION = 3;
+const PROTO_VERSION_PREVIOUS = PROTO_VERSION - 1;
 export const UNAUTHORIZED = 4401;
 const MIN_DELAY_MS = 1000;
 const MAX_DELAY_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 30_000;
+const LIVENESS_TIMEOUT_MS = 10_000;
+// Clones, worktree setup/removal and VM provisioning can run for minutes; the liveness check still catches a dead socket.
+const LONG_CALLS = new Set([
+  'project.add',
+  'project.clone',
+  'project.clone_copy',
+  'project.create',
+  'project.ensure',
+  'project.initialize',
+  'project.worktree_remove',
+  'project.worktree_prune',
+  'project.worktree_sizes',
+  'task.create',
+  'task.delete',
+  'task.delete_many',
+  'task.restore',
+  'session.send',
+  'session.start',
+  'machine.provision',
+  'machine.pair',
+  'machine.wake',
+]);
 
 export interface SocketLike {
   readonly readyState: number;
@@ -55,7 +79,11 @@ export class WsTransport implements Transport {
   }
 
   wake() {
-    if (this.stopped || this.socket) return;
+    if (this.stopped) return;
+    if (this.socket) {
+      if (this.ready) void this.checkLiveness(this.socket);
+      return;
+    }
     clearTimeout(this.timer);
     this.delay = MIN_DELAY_MS;
     this.connect();
@@ -83,15 +111,48 @@ export class WsTransport implements Transport {
     if (this.ready) await this.call<null>('session.detach', { session_id: sessionId });
   }
 
-  private request<T>(method: string, params: Record<string, unknown>): Promise<T> {
+  /** A sleeping device or a dropped network can leave the socket open but dead. */
+  private async checkLiveness(socket: SocketLike) {
+    try {
+      await this.request('workspace.list', {}, LIVENESS_TIMEOUT_MS);
+    } catch (e) {
+      if (!(e instanceof RpcError) || e.kind !== 'disconnected' || socket !== this.socket) return;
+      socket.close();
+      // A dead socket may take minutes to report its close.
+      this.onClose(socket, 1006, 'Connection lost');
+    }
+  }
+
+  private request<T>(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number | null = LONG_CALLS.has(method) ? null : REQUEST_TIMEOUT_MS,
+  ): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      const timer =
+        timeoutMs === null
+          ? undefined
+          : setTimeout(() => {
+              if (this.pending.delete(id))
+                reject(new RpcError('disconnected', `${method} got no reply from the daemon`));
+            }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value as T);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
       this.socket?.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
     });
   }
 
   private connect() {
+    if (this.stopped) return;
     this.options.onStatus({ state: 'connecting' });
     const socket = (this.options.createSocket ?? browserSocket)(this.options.url);
     this.socket = socket;
@@ -105,9 +166,13 @@ export class WsTransport implements Transport {
 
   private async handshake(socket: SocketLike) {
     try {
-      const hello = await this.request<HelloResult>('hello', {
-        proto_version: PROTO_VERSION,
-        client_kind: 'app',
+      const sayHello = (proto_version: number) =>
+        this.request<HelloResult>('hello', { proto_version, client_kind: 'app' });
+      const hello = await sayHello(PROTO_VERSION).catch((e) => {
+        if (e instanceof RpcError && e.kind === 'incompatible_version') {
+          return sayHello(PROTO_VERSION_PREVIOUS);
+        }
+        throw e;
       });
       await this.request<null>('subscribe', {});
       if (socket !== this.socket) return;
@@ -171,6 +236,8 @@ export class WsTransport implements Transport {
     }
     if (this.stopped) return;
     this.options.onStatus({ state: 'disconnected', reason: reason || 'Connection lost' });
+    // The status handler may have stopped this transport.
+    if (this.stopped) return;
     this.timer = setTimeout(() => this.connect(), this.delay);
     this.delay = Math.min(this.delay * 2, MAX_DELAY_MS);
   }

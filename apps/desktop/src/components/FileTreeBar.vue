@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
+import { parseKey } from '../serverKey';
 import { TREE_WIDTH, setTreeWidth, treeWidth } from '../fileTreeBar';
 import { state, taskStatus } from '../store';
 import type { DirEntry } from '../types';
 import FileTreeNode from './FileTreeNode.vue';
 import PaneHandle from './PaneHandle.vue';
 
-const props = defineProps<{ taskId: number }>();
+const props = defineProps<{ taskKey: string }>();
 
 const root = ref<DirEntry[]>([]);
 const error = ref('');
@@ -15,22 +16,23 @@ const reload = ref(0);
 
 watch(
   [
-    () => props.taskId,
-    () => state.reviewVersion[props.taskId],
-    () => taskStatus(state, props.taskId) !== 'working',
+    () => props.taskKey,
+    () => state.reviewVersion[props.taskKey],
+    () => taskStatus(state, props.taskKey) !== 'working',
   ],
-  ([id], [prevId]) => {
-    if (id !== prevId) root.value = [];
+  ([key], [prevKey]) => {
+    if (key !== prevKey) root.value = [];
     reload.value++;
-    api
+    const { server, id } = parseKey(key);
+    apiFor(server)
       .listDir(id, '')
       .then((entries) => {
-        if (props.taskId !== id) return;
+        if (props.taskKey !== key) return;
         root.value = entries;
         error.value = '';
       })
       .catch((e) => {
-        if (props.taskId === id) error.value = errorMessage(e);
+        if (props.taskKey === key) error.value = errorMessage(e);
       });
   },
   { immediate: true },
@@ -49,7 +51,7 @@ watch(
     <FileTreeNode
       v-for="entry in root"
       :key="entry.path"
-      :task-id="taskId"
+      :task-key="taskKey"
       :entry="entry"
       :depth="0"
       :reload="reload"

@@ -5,15 +5,13 @@ import { X } from '@lucide/vue';
 import { computed } from 'vue';
 import { dockFloating, floatUnlocked } from '../dock/main';
 import { closeSession } from '../sessionActions';
-import { sessionLabel, showMenu, state, type MenuItem } from '../store';
+import { selectedSession, sessionLabel, showMenu, state, type MenuItem } from '../store';
 import StatusIndicator from './StatusIndicator.vue';
 
 const props = defineProps<{
   params: { params: { sessionId?: number }; api: DockviewPanelApi; containerApi: DockviewApi };
 }>();
-const session = computed(
-  () => state.sessions.find((s) => s.id === props.params.params.sessionId) ?? null,
-);
+const session = computed(() => selectedSession(state, props.params.params.sessionId) ?? null);
 const label = computed(() =>
   session.value ? sessionLabel(session.value) : (props.params.api.title ?? ''),
 );

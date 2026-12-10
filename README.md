@@ -23,7 +23,7 @@
 - Persistent agent sessions (Claude Code) and shells, run by a background daemon that survives quitting the app
 - Live session status, a review pane for each task's changes and pull request status in the sidebar
 - Tasks created from GitHub pull requests and issues or Linear issues
-- Plugins for forges, agents and task sources, installable from stores
+- Built-in integrations for Claude Code, GitHub, Linear and Observatory VMs, plus custom agents for other command-line coding agents
 
 ## Install
 

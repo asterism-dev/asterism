@@ -12,30 +12,38 @@ import {
   TextInput,
 } from '@asterism-dev/lumen';
 import { activityFor } from '../activity';
-import { api, errorMessage, RpcError } from '../api';
+import { apiFor, errorMessage, RpcError } from '../api';
 import { baseChoice } from '../baseBranch';
 import {
-  defaultMachineFor,
-  builtinAgents,
-  LOCAL_MACHINE,
-  machineAgents,
-  vmAgentsUnknown,
-  machineOptions as machineOptionsFor,
   parseProviderValue,
   providerGroups,
   suggestVmName,
+  vmAgentsUnknown,
   vmOptionsDraft,
   vmOptionsPayload,
 } from '../machines';
-import type { SettingsDraft } from '../pluginsView';
+import { desktopApp } from '../platform';
+import type { SettingsDraft } from '../settingsForm';
 import { leaveSettings } from '../settingsGuard';
 import { matchAction } from '../shortcuts';
-import { addSession, addTask, state, toast } from '../store';
+import { rowProject, sidebarGroups } from '../projects';
+import { homeServer, keyOf, parseKey, withServer } from '../serverKey';
+import {
+  managedState,
+  serverList,
+  serverOnline,
+  servers,
+  wakeManaged,
+  whenOnline,
+} from '../servers';
+import { addSession, addTask, agentsOf, findProject, state, toast } from '../store';
 import {
   createRequest,
+  createTaskOn,
   defaultBranch,
   finalSlug,
   liveSlug,
+  provisionAndCreate,
   randomSlug,
   randomSuffix,
 } from '../taskForm';
@@ -43,10 +51,10 @@ import { issueToCreate } from '../taskSources';
 import type {
   IssueDetails,
   MachineProviderInfo,
-  PluginInfo,
   PrHit,
   ProjectBranches,
-  ProviderMachineChoice,
+  ProviderVmChoice,
+  TaskCreateRequest,
   TaskIssue,
   TaskSourceInfo,
 } from '../types';
@@ -64,16 +72,37 @@ import {
   type ConflictChoice,
 } from '../worktreeConflict';
 
-const props = defineProps<{ projectId: number }>();
+const props = defineProps<{ projectKey: string }>();
 const emit = defineEmits<{ close: [] }>();
 
 const placeholder = randomSlug();
 const suffix = randomSuffix();
-const projectId = ref(props.projectId);
-const projectOptions = computed(() =>
-  state.projects
-    .filter((p) => p.id === props.projectId || p.workspace_id === state.activeWorkspace)
-    .map((p) => ({ value: p.id, label: p.name })),
+const projectKey = ref(props.projectKey);
+const project = computed(() => parseKey(projectKey.value));
+const api = () => apiFor(project.value.server);
+const onHome = computed(() => project.value.server === homeServer());
+const projectOptions = computed(() => {
+  const rows = sidebarGroups(state.projects, state.workspaces, state.activeWorkspace).map(
+    rowProject,
+  );
+  const opened = findProject(state, props.projectKey);
+  if (opened && !rows.some((p) => keyOf(p) === props.projectKey)) rows.unshift(opened);
+  return rows.map((p) => ({ value: keyOf(p), label: p.name }));
+});
+const SERVER_PREFIX = 'server:';
+const hasOrigin = computed(() => !!findProject(state, projectKey.value)?.origin_url);
+const serverOptions = computed(() =>
+  serverList()
+    .filter(({ entry }) => entry.id !== project.value.server)
+    .map(({ entry }) => {
+      const hibernated = managedState(entry.id) === 'hibernated';
+      const name = entry.id === homeServer() ? 'This computer' : entry.name || entry.id;
+      return {
+        value: SERVER_PREFIX + entry.id,
+        label: hibernated ? `${name} (hibernated)` : name,
+        disabled: !(serverOnline(entry.id) || hibernated) || !hasOrigin.value,
+      };
+    }),
 );
 const agentOptions = computed(() =>
   agents.value.map((a) => ({ value: a.name, label: a.display_name || a.name })),
@@ -85,9 +114,9 @@ const sessionOptions = computed(() => [
 const DELETE_KEY = 'asterism.newVm.deleteWithTasks';
 const providers = ref<MachineProviderInfo[]>([]);
 const providersError = ref<string | null>(null);
-const groups = computed(() => providerGroups(providers.value));
-const machineOptions = computed(() => [
-  ...machineOptionsFor(state.machines, true),
+const homeMachines = computed(() => state.machines.filter((m) => m.server === homeServer()));
+const groups = computed(() => providerGroups(providers.value, homeMachines.value));
+const providerOptions = computed(() => [
   ...(providersError.value
     ? [
         {
@@ -100,11 +129,35 @@ const machineOptions = computed(() => [
   ...groups.value.flatMap((g) =>
     g.error
       ? [{ value: `provider:${g.provider}:error`, label: `${g.label}: ${g.error}`, disabled: true }]
-      : g.options.map((o) => ({ ...o, label: `${g.label} · ${o.label}` })),
+      : g.options.map((o) => ({
+          ...o,
+          label: `${g.label} · ${o.label}`,
+          disabled: !hasOrigin.value,
+        })),
   ),
 ]);
-const machineId = ref<number | string>(LOCAL_MACHINE);
-const providerChoice = computed(() => parseProviderValue(machineId.value));
+const HERE = 'here';
+const localLabel = computed(() =>
+  onHome.value
+    ? 'Local'
+    : serverList().find((c) => c.entry.id === project.value.server)?.entry.name,
+);
+const runOnOptions = computed(() => [
+  {
+    value: HERE,
+    label: localLabel.value || 'Local',
+    disabled: !onHome.value && !serverOnline(project.value.server),
+  },
+  ...serverOptions.value,
+  ...providerOptions.value,
+]);
+const runOn = ref(HERE);
+const targetServer = computed(() =>
+  runOn.value.startsWith(SERVER_PREFIX)
+    ? runOn.value.slice(SERVER_PREFIX.length)
+    : project.value.server,
+);
+const providerChoice = computed(() => parseProviderValue(runOn.value));
 const newVm = computed(() => (providerChoice.value?.ref === null ? providerChoice.value : null));
 const newVmInfo = computed(() => providers.value.find((p) => p.provider === newVm.value?.provider));
 const vmName = ref('');
@@ -112,20 +165,34 @@ const vmNameTouched = ref(false);
 const vmOptions = ref<SettingsDraft>({ values: {}, secrets: {}, cleared: [] });
 const deleteWithTasks = ref(readDeleteWithTasks());
 const takenNames = computed(() => [
-  ...state.machines.map((m) => m.name),
+  ...homeMachines.value.map((m) => m.name),
   ...providers.value.flatMap((p) => p.vms.map((v) => v.name)),
 ]);
-const plugins = ref<PluginInfo[]>([]);
-const selectedMachine = computed(
-  () => state.machines.find((m) => m.id === machineId.value) ?? null,
-);
+const targetMachine = computed(() => {
+  const by = servers[targetServer.value]?.entry.managedBy;
+  return state.machines.find((m) => m.server === by?.server && m.id === by.machine) ?? null;
+});
 const agentsUnknown = computed(() =>
-  vmAgentsUnknown(selectedMachine.value, providerChoice.value !== null),
+  vmAgentsUnknown(targetMachine.value, providerChoice.value !== null),
 );
 const agents = computed(() =>
   agentsUnknown.value
-    ? builtinAgents(state.agents, plugins.value)
-    : machineAgents(selectedMachine.value, state.agents),
+    ? state.agents.filter((a) => a.available && !a.custom)
+    : (targetServer.value === homeServer()
+        ? state.agents
+        : agentsOf(state, targetServer.value)
+      ).filter((a) => a.available),
+);
+watch(
+  targetServer,
+  (server) => {
+    if (server === homeServer()) return;
+    apiFor(server)
+      .agents()
+      .then((list) => (state.serverAgents[server] = list))
+      .catch(() => {});
+  },
+  { immediate: true },
 );
 
 function readDeleteWithTasks(): boolean {
@@ -161,20 +228,18 @@ watch(
   },
   { immediate: true },
 );
-api.plugins().then(
-  (list) => {
-    if (!closed) plugins.value = list;
-  },
-  () => {},
-);
-api.machineProviders().then(
-  (list) => {
-    if (!closed) providers.value = list;
-  },
-  (e) => {
-    if (!closed) providersError.value = errorMessage(e);
-  },
-);
+// Providers belong to the home server and answer only local clients.
+if (desktopApp)
+  apiFor(homeServer())
+    .machineProviders()
+    .then(
+      (list) => {
+        if (!closed) providers.value = list;
+      },
+      (e) => {
+        if (!closed) providersError.value = errorMessage(e);
+      },
+    );
 watch(newVmInfo, (info) => {
   vmOptions.value = vmOptionsDraft(info?.create_options ?? []);
   vmNameTouched.value = false;
@@ -224,38 +289,40 @@ const canCreate = computed(
 );
 
 async function loadBranches() {
-  const id = projectId.value;
+  const key = projectKey.value;
   loadingBranches.value = true;
   try {
-    const result = await api.projectBranches(id);
-    if (id !== projectId.value) return;
+    const result = await api().projectBranches(project.value.id);
+    if (key !== projectKey.value) return;
     branches.value = result;
     // A refresh keeps the chosen base while it still exists.
     if (![...result.local, ...result.remote].includes(base.value))
       base.value = baseChoice(result).selected;
   } catch (e) {
-    if (id === projectId.value) error.value = errorMessage(e);
+    if (key === projectKey.value) error.value = errorMessage(e);
   } finally {
-    if (id === projectId.value) loadingBranches.value = false;
+    if (key === projectKey.value) loadingBranches.value = false;
   }
 }
 
 function loadProject() {
-  const id = projectId.value;
+  const key = projectKey.value;
   branches.value = null;
   base.value = '';
-  api.taskSources(id).then(
-    (s) => {
-      if (id === projectId.value) sources.value = s;
-    },
-    () => {
-      if (id === projectId.value) sources.value = [];
-    },
-  );
+  api()
+    .taskSources(project.value.id)
+    .then(
+      (s) => {
+        if (key === projectKey.value) sources.value = s;
+      },
+      () => {
+        if (key === projectKey.value) sources.value = [];
+      },
+    );
   loadBranches();
 }
 watch(
-  projectId,
+  projectKey,
   () => {
     error.value = null;
     issue.value = null;
@@ -263,10 +330,7 @@ watch(
     mode.value = 'new';
     checkout.value = '';
     clearPrefill();
-    machineId.value = defaultMachineFor(
-      state.projects.find((p) => p.id === projectId.value),
-      state.machines,
-    );
+    runOn.value = HERE;
     loadProject();
   },
   { immediate: true },
@@ -326,8 +390,8 @@ function onPr(hit: PrHit | null) {
   error.value = null;
 }
 
-function openSettings(plugin: string) {
-  state.pluginSettingsRequest = plugin;
+function openSettings() {
+  state.integrationsRequested = true;
   state.settingsOpen = true;
   emit('close');
 }
@@ -348,17 +412,32 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKey);
 });
 
-function providerMachine(): ProviderMachineChoice | undefined {
-  const choice = providerChoice.value;
-  if (!choice) return undefined;
-  if (choice.ref !== null) return { provider: choice.provider, kind: 'existing', ref: choice.ref };
+function providerVm(ref: string | null): ProviderVmChoice {
+  if (ref !== null) return { kind: 'existing', ref };
   return {
-    provider: choice.provider,
     kind: 'new',
     name: vmName.value.trim(),
     options: vmOptionsPayload(vmOptions.value),
     delete_with_tasks: deleteWithTasks.value,
   };
+}
+
+async function createElsewhere(target: string, origin: string | null, req: TaskCreateRequest) {
+  const choice = providerChoice.value;
+  if (choice)
+    return provisionAndCreate(
+      homeServer(),
+      choice.provider,
+      providerVm(choice.ref),
+      origin,
+      req,
+      state.projects,
+    );
+  if (managedState(target) === 'hibernated') {
+    await wakeManaged(target);
+    await whenOnline(target);
+  }
+  return createTaskOn(target, origin, state.projects, req);
 }
 
 async function submit() {
@@ -377,9 +456,9 @@ async function submit() {
   const sent = conflict.value ? onConflict.value : null;
   try {
     if (!(await leaveSettings())) return;
-    const created = await api.createTask({
+    const req = {
       ...createRequest({
-        projectId: projectId.value,
+        projectId: project.value.id,
         title: title.value,
         placeholder,
         prompt: prompt.value,
@@ -391,17 +470,22 @@ async function submit() {
         push: push.value,
         issue: kind.value === 'issue' ? issue.value : null,
         onConflict: sent,
-        machineId: typeof machineId.value === 'number' ? machineId.value || null : null,
       }),
-      provider_machine: providerMachine(),
       activity_token: token.value,
-    });
+    };
+    const target = targetServer.value;
+    const origin = findProject(state, projectKey.value)?.origin_url ?? null;
+    const { server, result: created } =
+      target === project.value.server && !providerChoice.value
+        ? { server: target, result: await apiFor(target).createTask(req) }
+        : await createElsewhere(target, origin, req);
     if (closed) return;
-    addTask(state, created.task);
+    const task = withServer(server, created.task);
+    addTask(state, task);
     state.projectPage = null;
-    state.selectedTaskId = created.task.id;
-    delete state.collapsed[projectId.value];
-    if (created.session) addSession(state, created.session);
+    state.selectedTask = keyOf(task);
+    delete state.collapsed[projectKey.value];
+    if (created.session) addSession(state, withServer(server, created.session));
     if (created.warning) toast(created.warning);
     emit('close');
   } catch (e) {
@@ -422,15 +506,10 @@ async function submit() {
   <Dialog :open="true" width="520px" closable @update:open="(o) => !o && emit('close')">
     <template #title>
       Create Task in
-      <Select v-model="projectId" :options="projectOptions" class="project" aria-label="Project" />
-      <template v-if="state.machines.length || groups.length || providersError">
+      <Select v-model="projectKey" :options="projectOptions" class="project" aria-label="Project" />
+      <template v-if="serverOptions.length || providerOptions.length">
         on
-        <Select
-          v-model="machineId"
-          :options="machineOptions"
-          class="project"
-          aria-label="Machine"
-        />
+        <Select v-model="runOn" :options="runOnOptions" class="project" aria-label="Run on" />
       </template>
     </template>
     <form class="create-task" @submit.prevent="submit">
@@ -465,7 +544,7 @@ async function submit() {
 
       <BasedOnPicker
         v-model:kind="kind"
-        :project-id="projectId"
+        :project-key="projectKey"
         :sources="sources"
         @issue="onIssue"
         @pr="onPr"
@@ -516,6 +595,7 @@ async function submit() {
       <WorktreeConflict
         v-if="conflict"
         v-model="onConflict"
+        :server="project.server"
         :conflict="conflict"
         @deleted="loadBranches"
       />

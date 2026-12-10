@@ -1,9 +1,12 @@
+#![cfg(feature = "test-fixtures")]
+
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use asterism_core::daemon::{Daemon, DaemonOptions};
+use asterism_core::integrations::fixtures::Echo;
 use asterism_core::paths::Paths;
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::*;
@@ -29,16 +32,17 @@ fn setup(origin: Option<&str>) -> Env {
         home: home.path().join("h"),
     };
     paths.ensure_dirs().unwrap();
-    common::link_fixture(&paths);
-    common::set_fixture_token(&paths);
+    common::set_echo_token(&paths);
     let prs = home.path().join("prs.json");
     let log = home.path().join("fixture.log");
+    let echo = Echo {
+        prs: Some(prs.clone()),
+        log: Some(log.clone()),
+        ..Echo::default()
+    };
     let options = DaemonOptions {
-        plugin_env: vec![
-            ("FIXTURE_PRS".into(), prs.display().to_string()),
-            ("FIXTURE_LOG".into(), log.display().to_string()),
-        ],
-        ..common::daemon_options()
+        integrations: common::with_echo(&paths, echo),
+        ..Default::default()
     };
     let daemon = Daemon::with_options(paths, options).unwrap();
     Env {

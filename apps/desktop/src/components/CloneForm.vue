@@ -4,7 +4,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { api, errorMessage } from '../api';
 import { activityFor } from '../activity';
 import { sourceOwnerRepo, targetPath } from '../projects';
-import { state, toast } from '../store';
+import { entityKey, homeServer } from '../serverKey';
+import { homeWorkspaces, state, toast } from '../store';
 import ActivitySteps from './ActivitySteps.vue';
 import Kbd from './Kbd.vue';
 import type { ForgeInfo, ForgeRepo, ForgeStatus } from '../types';
@@ -22,7 +23,7 @@ const repos = ref<ForgeRepo[]>([]);
 const filter = ref('');
 const defaultRepos = ref('');
 const reposRoot = computed(
-  () => state.workspaces.find((w) => w.id === props.workspaceId)?.repos || defaultRepos.value,
+  () => homeWorkspaces(state).find((w) => w.id === props.workspaceId)?.repos || defaultRepos.value,
 );
 const error = ref<string | null>(null);
 const busy = ref(false);
@@ -122,7 +123,7 @@ async function clone() {
           .catch((e) => ({ initialized: false, remote_error: errorMessage(e) }))
       : null;
     if (closed) return;
-    delete state.collapsed[project.id];
+    delete state.collapsed[entityKey(homeServer(), project.id)];
     toast(
       init?.remote_error
         ? `Cloned ${o}/${r}; initialization incomplete: ${init.remote_error}`

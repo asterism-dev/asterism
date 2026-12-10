@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build && vite build -c vite.mobile.config.ts",
+    "build": "vue-tsc --noEmit && vite build && npm run build:native && npm run build:mobile && npm run build:web",
+    "build:native": "vite build -c vite.native.config.ts",
     "build:mobile": "vite build -c vite.mobile.config.ts",
+    "build:web": "vite build -c vite.web.config.ts",
     "dev:mobile": "vite -c vite.mobile.config.ts",
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint .",
@@ -21,6 +23,7 @@
     "@git-diff-view/vue": "^0.1.7",
     "@lucide/vue": "^1.52.0",
     "@tauri-apps/api": "^2.12.1",
+    "@tauri-apps/plugin-barcode-scanner": "^2.5.3",
     "@tauri-apps/plugin-dialog": "^2.8.1",
     "@tauri-apps/plugin-notification": "^2.5.1",
     "@tauri-apps/plugin-opener": "^2.7.0",
@@ -33,6 +36,7 @@
     "dockview-vue": "^8.4.0",
     "highlight.js": "^11.11.1",
     "qrcode": "^1.5.4",
+    "tauri-plugin-secure-keystore": "^0.0.2",
     "vue": "^3.5.43"
   },
   "devDependencies": {

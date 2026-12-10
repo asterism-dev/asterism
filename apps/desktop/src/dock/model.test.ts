@@ -4,12 +4,10 @@ import {
   filePanelId,
   fileTaskOf,
   floatKey,
-  isPluginPanel,
   keptSizes,
   parseSidebar,
   parseWorkspace,
   placementPosition,
-  pluginPanelId,
   reconcile,
   sessionIdOf,
   sessionPanelId,
@@ -28,28 +26,45 @@ describe('layout model', () => {
 
   it('keeps tool panes, drops panels of gone sessions and adds new sessions in order', () => {
     expect(
-      reconcile(['session-1', 'diff', 'session-2', 'stray', 'activity'], [2, 3, 4], 1),
+      reconcile(['session-1', 'diff', 'session-2', 'stray', 'activity'], [2, 3, 4], '1'),
     ).toEqual({ remove: ['session-1', 'stray'], add: [3, 4] });
-    expect(reconcile([], [], 1)).toEqual({ remove: [], add: [] });
+    expect(reconcile([], [], '1')).toEqual({ remove: [], add: [] });
   });
 
   it('keeps file panes of the current task and drops those of others', () => {
-    expect(reconcile(['file:1:src/a.ts', 'file:2:b.ts', 'session-3'], [3], 1)).toEqual({
+    expect(reconcile(['file:1:src/a.ts', 'file:2:b.ts', 'session-3'], [3], '1')).toEqual({
       remove: ['file:2:b.ts'],
       add: [],
     });
   });
 
-  it('keeps plugin panels, whatever the plugin', () => {
-    const { remove } = reconcile([pluginPanelId('agents', 'agents'), 'stray'], [], 1);
-    expect(remove).toEqual(['stray']);
-    expect(isPluginPanel('plugin:agents/agents')).toBe(true);
-    expect(isPluginPanel('session-1')).toBe(false);
+  it('keeps the agents pane', () => {
+    expect(reconcile(['agents', 'stray'], [], '1').remove).toEqual(['stray']);
+  });
+
+  it('rewrites the legacy agents panel id', () => {
+    const legacy = JSON.stringify({
+      grid: { root: { type: 'leaf', data: { views: ['plugin:agents/agents'], id: '1' } } },
+      panels: {
+        'plugin:agents/agents': {
+          id: 'plugin:agents/agents',
+          contentComponent: 'plugin',
+          tabComponent: 'pane',
+          params: { plugin: 'agents', panel: 'agents' },
+          title: 'Agents',
+        },
+      },
+    });
+    const layout = parseWorkspace(legacy);
+    expect(layout?.grid.root).toEqual({ type: 'leaf', data: { views: ['agents'], id: '1' } });
+    expect(layout?.panels).toEqual({
+      agents: { id: 'agents', contentComponent: 'agents', tabComponent: 'pane', title: 'Agents' },
+    });
   });
 
   it('round-trips file panel ids, including paths with colons', () => {
-    expect(filePanelId(7, '~/x:y.md')).toBe('file:7:~/x:y.md');
-    expect(fileTaskOf('file:7:~/x:y.md')).toBe(7);
+    expect(filePanelId('7', '~/x:y.md')).toBe('file:7:~/x:y.md');
+    expect(fileTaskOf('file:7:~/x:y.md')).toBe('7');
     expect(fileTaskOf('session-7')).toBeNull();
     expect(fileTaskOf('diff')).toBeNull();
   });
@@ -73,14 +88,20 @@ describe('layout model', () => {
 
   it('finds layout and float keys of tasks that no longer exist', () => {
     const keys = [
-      workspaceKey(1),
-      workspaceKey(2),
-      floatKey(1),
-      floatKey(2),
+      workspaceKey('1'),
+      workspaceKey('2'),
+      floatKey('1'),
+      floatKey('2'),
+      workspaceKey('srv/1'),
+      floatKey('srv/1'),
       'asterism.theme',
       'asterism.layoutTemplate',
     ];
-    expect(staleKeys(keys, [2])).toEqual([workspaceKey(1), floatKey(1)]);
+    expect(staleKeys(keys, ['2'])).toEqual([workspaceKey('1'), floatKey('1')]);
+  });
+
+  it("leaves remote servers' layouts alone when pruning home tasks", () => {
+    expect(staleKeys([workspaceKey('srv/1'), floatKey('srv/1')], ['2'])).toEqual([]);
   });
 
   it('places a session where asked, else in the focused, a session or a new left group', () => {

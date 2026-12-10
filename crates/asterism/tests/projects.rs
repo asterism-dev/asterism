@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use asterism_core::daemon::{Daemon, DaemonOptions};
 use asterism_core::git;
+use asterism_core::integrations::github::GitHub;
+use asterism_core::integrations::Integrations;
 use asterism_core::paths::Paths;
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::*;
@@ -51,8 +53,8 @@ fn setup(create_fails: bool) -> Env {
         },
         DaemonOptions {
             git_env: git_env(),
-            plugin_env: vec![("ASTERISM_GH".into(), gh.display().to_string())],
-            ..common::daemon_options()
+            integrations: Some(Integrations::with(vec![Arc::new(GitHub::with_gh(gh))])),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -100,6 +102,65 @@ async fn clone_places_repo_under_owner_and_registers_it() {
             .unwrap_err()
             .kind,
         ErrorKind::InvalidParams
+    );
+}
+
+#[tokio::test]
+async fn project_list_carries_origin_url() {
+    let env = setup(false);
+    let repo = env.home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    run_git(
+        &repo,
+        &["remote", "add", "origin", "https://example.invalid/o/r.git"],
+    );
+    env.daemon.add_project(&repo.display().to_string()).unwrap();
+    let projects = env.daemon.projects().unwrap();
+    assert_eq!(
+        projects[0].origin_url.as_deref(),
+        Some("https://example.invalid/o/r.git")
+    );
+}
+
+#[tokio::test]
+async fn origin_is_backfilled_for_existing_projects() {
+    let env = setup(false);
+    let repo = env.home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    run_git(
+        &repo,
+        &["remote", "add", "origin", "https://example.invalid/o/r.git"],
+    );
+    env.daemon.add_project(&repo.display().to_string()).unwrap();
+    let db = Paths {
+        home: env.home.path().join("h"),
+    }
+    .db();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE projects SET origin_url = NULL", [])
+        .unwrap();
+    assert_eq!(env.daemon.projects().unwrap()[0].origin_url, None);
+    env.daemon.backfill_origins().await;
+    assert_eq!(
+        env.daemon.projects().unwrap()[0].origin_url.as_deref(),
+        Some("https://example.invalid/o/r.git")
+    );
+    run_git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/o/moved.git",
+        ],
+    );
+    env.daemon.backfill_origins().await;
+    assert_eq!(
+        env.daemon.projects().unwrap()[0].origin_url.as_deref(),
+        Some("https://example.invalid/o/moved.git")
     );
 }
 
@@ -394,7 +455,7 @@ async fn local_projects_without_remote_use_local_owner() {
 }
 
 #[tokio::test]
-async fn forge_status_comes_from_the_github_plugin() {
+async fn forge_status_comes_from_the_github_integration() {
     let env = setup(false);
     assert_eq!(
         env.daemon
@@ -894,7 +955,7 @@ async fn startup_removes_the_obsolete_claude_settings_file() {
         Paths {
             home: home.path().to_path_buf(),
         },
-        common::daemon_options(),
+        Default::default(),
     )
     .unwrap();
     assert!(!stale.exists());

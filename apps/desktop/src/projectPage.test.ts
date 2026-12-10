@@ -15,6 +15,7 @@ const task = (id: number, archived = false): Task => ({
   archived,
   created_at: 0,
   last_activity_at: 0,
+  server: 'home',
 });
 const wt = (over: Partial<Worktree>): Worktree => ({
   path: '/wt',
@@ -37,7 +38,9 @@ describe('project page', () => {
   });
 
   it('derives a task row state from archive flag and sessions', () => {
-    const sessions: Session[] = [{ id: 1, task_id: 1, kind: { type: 'shell' }, status: 'working' }];
+    const sessions: Session[] = [
+      { id: 1, task_id: 1, kind: { type: 'shell' }, status: 'working', server: 'home' },
+    ];
     expect(taskState(task(2, true), sessions)).toBe('archived');
     expect(taskState(task(1), sessions)).toBe('working');
     expect(taskState(task(3), sessions)).toBe('no sessions');

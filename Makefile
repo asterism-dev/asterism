@@ -7,12 +7,15 @@ DEV_PORT ?= 1420
 DEV_NAME ?=
 APP := target/release/bundle/macos/asterism.app
 
-.PHONY: dev dev-stop build open test lint docs machine-bins
+ANDROID_HOME ?= $(HOME)/Android
+NDK_HOME ?= $(ANDROID_HOME)/ndk/27.2.12479018
+
+.PHONY: dev dev-stop build open test lint docs machine-bins android-debug
 
 dev:
 	@# tauri dev compiles the app while beforeDevCommand still builds the sidecars, so build them first.
 	@# The bundle.resources path is checked when tauri compiles, so dist-mobile must exist before beforeDevCommand runs.
-	cd $(DESKTOP) && npm run sidecars && npm run build:mobile && ASTERISM_HOME=$(DEV_HOME) ASTERISM_DEV_PORT=$(DEV_PORT) ASTERISM_NODE_NAME=$(DEV_NAME) ASTERISM_MOBILE_DIR=$(CURDIR)/$(DESKTOP)/dist-mobile ASTERISM_MACHINE_BINS=$(CURDIR)/target/machine npm run tauri dev -- \
+	cd $(DESKTOP) && npm run sidecars && npm run build:mobile && npm run build:web && ASTERISM_HOME=$(DEV_HOME) ASTERISM_DEV_PORT=$(DEV_PORT) ASTERISM_NODE_NAME=$(DEV_NAME) ASTERISM_MOBILE_DIR=$(CURDIR)/$(DESKTOP)/dist-mobile ASTERISM_MACHINE_BINS=$(CURDIR)/target/machine npm run tauri dev -- \
 		--config '{"build":{"devUrl":"http://localhost:$(DEV_PORT)"}}'
 
 dev-stop:
@@ -22,6 +25,9 @@ dev-stop:
 build:
 	cd $(DESKTOP) && npx tauri build
 
+android-debug:
+	cd apps/mobile && ANDROID_HOME=$(ANDROID_HOME) NDK_HOME=$(NDK_HOME) npx tauri android build --apk --debug --target aarch64
+
 machine-bins:
 	./scripts/build-machine-bins.sh
 
@@ -29,14 +35,13 @@ open:
 	open $(APP)
 
 test:
-	cargo test
-	node --test crates/asterism/plugins/agents/ui/tree.test.mjs
+	cargo test --features test-fixtures
 	cd $(DESKTOP) && npm test
 
 lint:
-	cd $(DESKTOP) && npm run sidecars && npm run build:mobile && npm run typecheck && npm run lint && npm run format:check
+	cd $(DESKTOP) && npm run sidecars && npm run build:mobile && npm run build:native && npm run typecheck && npm run lint && npm run format:check
 	cargo fmt --all --check
-	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy --workspace --all-targets --features test-fixtures -- -D warnings
 
 docs:
 	uvx zensical==0.0.68 serve

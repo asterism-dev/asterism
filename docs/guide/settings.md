@@ -31,6 +31,19 @@ immediately.
 While a terminal has focus, only shortcuts with ⌘ (Ctrl+Shift on Linux / Windows) work; all other keys go to the
 terminal.
 
+## Servers
+
+Lists this computer and every other Asterism server the app is paired with, with its status, hostname and
+daemon version. **Add server** takes a pairing URL; see [Pair the desktop app with another
+server](remote-access.md#pair-the-desktop-app-with-another-server). **Remove** (after a confirmation)
+forgets a paired server. **Pair again** appears when a pairing was revoked or the server is offline; paste a
+new pairing URL in **Add server**. This computer cannot be removed. A [machine](machines.md) this computer
+manages is paired automatically and has no **Remove**; remove it under **Machines**. A hibernated one shows
+**Wake** instead of **Pair again**.
+
+**Paths**, **Sessions**, **Integrations** and the agent tabs show a server picker above them. Pick a paired server to edit its settings; unsaved changes are
+confirmed before the picker switches. **Remote access** and **Machines** always belong to this computer.
+
 ## Paths
 
 - **Repositories** — where cloned and newly created repositories go, as `<owner>/<repo>`. Default:
@@ -51,33 +64,37 @@ Configures sessions that are not agents: **Shell** (terminals) and **Command** (
 `CLAUDE*` and `ANTHROPIC_*` variables are never inherited from the environment Asterism runs in; set them here
 if a session needs them. Click **Save**; changes apply to newly started sessions.
 
-## Agent and plugin settings
+## Agent settings
 
 ![Claude Code agent settings](../assets/screenshots/settings-agents-light.png#only-light)
 ![Claude Code agent settings](../assets/screenshots/settings-agents-dark.png#only-dark)
 
-Every enabled plugin that has settings or provides an agent gets its own section, named after its agent (for
-example **Claude Code**) or the plugin (for example **Linear**). It shows the plugin's own settings with a
-**Save** button, followed by the agent's settings:
+Every agent, built in or [custom](integrations.md#custom-agents), has its own tab next to **Shell** and **Command**.
+**Add agent** creates a custom agent from a preset or a blank definition; a custom agent also has **Edit
+definition** and **Delete**. The tab shows the agent's settings:
 
 - **Parameters** — extra command-line arguments for every session of this agent (**+ Parameter**). The line
   below shows the resulting command.
-- **Environment** — as for [Sessions](#sessions) above. It applies to sessions on this computer only, unless
-  **Same as local** is on.
-- **Environment on machines** — the same fields for agent sessions on a [machine](machines.md). Machines get
-  these instead of **Environment**; **Copy from local** fills them with the current **Environment** fields,
-  and you can then change both independently. With **Same as local** on, every machine gets the current
-  **Environment** instead and these fields are kept but not used. It is off by default.
+- **Environment** — as for [Sessions](#sessions) above.
 - **MCP servers** — JSON in the agent's own MCP format, added to your existing agent configuration.
 - **Hooks** — JSON in the agent's own hooks format. Asterism's status hooks stay active as well.
 
-Which of these an agent supports depends on its plugin. Agent settings apply to newly started sessions.
+Which of these an agent supports differs: a custom agent has **Parameters** and **Environment**, but no **MCP servers** or **Hooks**, and **Hibernation** only if its definition has a `resume` template. Hibernation and resume also need the agent to report its session id with `asterism hook <event> --agent-ref <id>`; see [Custom agents](integrations.md#definition). Agent settings apply to newly started sessions.
 
-See [Plugins](plugins.md#bundled-plugins) for the settings of the bundled plugins.
+A [machine](machines.md) has agent settings of its own: pick it in the server picker to change them.
 
-## Plugins
+## Machines
 
-Installs, updates and configures plugins. See [Plugins](plugins.md).
+Lists the [machines](machines.md) this computer manages, with their status, provider, service and server id.
+**Add machine** adds an SSH host. A machine's page has **Retry** when it is not connected, **Update now** when
+an update is available and, for a VM this computer created, **Delete VM with its last task**. Its **⋯** menu
+has **Remove**, which needs every task on the machine archived and offers **Forget** when the machine is
+offline, and **Forget**. Tasks and agents of a machine are on its own server's pages.
+
+## Integrations
+
+One card per [integration](integrations.md) with its settings, and a **needs setup** badge while a required
+setting is missing.
 
 ## About
 

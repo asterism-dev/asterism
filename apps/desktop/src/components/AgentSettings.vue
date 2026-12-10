@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import { Button, Checkbox, TextInput, Textarea } from '@asterism-dev/lumen';
+import { Button, TextInput, Textarea } from '@asterism-dev/lumen';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { X } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
-import { api, errorMessage, RpcError } from '../api';
+import { apiFor, errorMessage, RpcError } from '../api';
 import {
   agentSections,
   BASE_AGENTS,
   commandPreview,
-  copyLocalEnv,
   emptyForm,
   fromForm,
   HOOKS_EXAMPLE,
@@ -20,8 +19,7 @@ import {
 import { state, toast } from '../store';
 import type { AgentInfo } from '../types';
 
-// Embedded forms leave saving and the dirty guard to the parent's shared save bar.
-const props = defineProps<{ agent: string; info?: AgentInfo; embedded?: boolean }>();
+const props = defineProps<{ server: string; agent: string; info?: AgentInfo }>();
 
 const MCP_DOCS = 'https://docs.anthropic.com/en/docs/claude-code/mcp';
 const HOOKS_DOCS = 'https://docs.anthropic.com/en/docs/claude-code/hooks';
@@ -39,7 +37,7 @@ const dirty = computed(() => JSON.stringify(form.value) !== saved.value);
 watch(
   dirty,
   (value) => {
-    if (!props.embedded) state.settingsDirty = value;
+    state.settingsDirty = value;
   },
   { immediate: true },
 );
@@ -48,7 +46,7 @@ async function load() {
   errors.value = {};
   loadError.value = null;
   try {
-    form.value = toForm(await api.agentConfig(props.agent));
+    form.value = toForm(await apiFor(props.server).agentConfig(props.agent));
   } catch (e) {
     if (e instanceof RpcError && e.kind === 'method_not_found') {
       loadError.value =
@@ -59,13 +57,11 @@ async function load() {
     loadError.value = errorMessage(e);
     form.value = emptyForm();
     try {
-      const raw = await api.agentConfigRaw(props.agent);
+      const raw = await apiFor(props.server).agentConfigRaw(props.agent);
       form.value = {
         ...toForm({
           args: raw.args,
           env: raw.env,
-          machine_env: raw.machine_env,
-          machine_env_from_local: raw.machine_env_from_local,
           mcp: null,
           hooks: null,
           hibernate_after_min: raw.hibernate_after_min,
@@ -88,11 +84,11 @@ async function save(): Promise<boolean> {
   }
   saving.value = true;
   try {
-    await api.setAgentConfig(props.agent, result.config);
+    await apiFor(props.server).setAgentConfig(props.agent, result.config);
     saved.value = JSON.stringify(form.value);
     errors.value = {};
     loadError.value = null;
-    if (!props.embedded) toast(`Saved ${props.agent} settings`);
+    toast(`Saved ${props.agent} settings`);
     return true;
   } catch (e) {
     errors.value = { save: errorMessage(e) };
@@ -101,8 +97,6 @@ async function save(): Promise<boolean> {
     saving.value = false;
   }
 }
-
-defineExpose({ dirty, save });
 
 function docs(url: string) {
   openUrl(url).catch((e) => toast(errorMessage(e)));
@@ -163,43 +157,6 @@ watch(() => props.agent, load, { immediate: true });
       <p v-if="errors.env" class="error">{{ errors.env }}</p>
     </section>
 
-    <section v-if="!BASE_AGENTS.includes(agent)">
-      <h3>Environment on machines</h3>
-      <p class="muted">
-        Sent to machines instead of the environment above, which stays on this computer unless "Same
-        as local" is on.
-      </p>
-      <Checkbox v-model="form.machineFromLocal">Same as local</Checkbox>
-      <template v-if="!form.machineFromLocal">
-        <Button @click="copyLocalEnv(form)">Copy from local</Button>
-        <div v-for="(row, i) in form.machineSet" :key="i" class="settings-row">
-          <TextInput v-model="row.key" placeholder="NAME" spellcheck="false" />
-          <TextInput v-model="row.value" placeholder="value" spellcheck="false" />
-          <Button
-            variant="ghost"
-            :icon="X"
-            title="Remove"
-            aria-label="Remove"
-            @click="form.machineSet.splice(i, 1)"
-          />
-        </div>
-        <Button @click="form.machineSet.push({ key: '', value: '' })">+ Variable</Button>
-        <h4>Remove inherited</h4>
-        <div v-for="(_, i) in form.machineRemove" :key="i" class="settings-row">
-          <TextInput v-model="form.machineRemove[i]" placeholder="AWS_*" spellcheck="false" />
-          <Button
-            variant="ghost"
-            :icon="X"
-            title="Remove"
-            aria-label="Remove"
-            @click="form.machineRemove.splice(i, 1)"
-          />
-        </div>
-        <Button @click="form.machineRemove.push('')">+ Pattern</Button>
-      </template>
-      <p v-if="errors.machineEnv" class="error">{{ errors.machineEnv }}</p>
-    </section>
-
     <section v-if="sections.mcp">
       <h3>MCP servers</h3>
       <p class="muted">
@@ -244,7 +201,7 @@ watch(() => props.agent, load, { immediate: true });
       <p v-if="errors.hibernate" class="error">{{ errors.hibernate }}</p>
     </section>
 
-    <div v-if="!embedded" class="save-bar">
+    <div class="save-bar">
       <Button
         :variant="dirty ? 'accent' : 'default'"
         :disabled="saving || !dirty || gone"

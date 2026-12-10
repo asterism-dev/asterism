@@ -162,18 +162,18 @@ describe('defaultTarget', () => {
     id: number,
     status: Session['status'],
     kind: Session['kind'] = { type: 'agent', name: 'claude' },
-  ): Session => ({ id, task_id: 1, kind, status });
+  ): Session => ({ id, task_id: 1, kind, status, server: 'home' });
   it('prefers the newest idle agent session of the task', () => {
     expect(
       defaultTarget(
         [s(1, 'idle'), s(2, 'working'), s(3, 'idle'), s(4, 'idle', { type: 'shell' })],
-        1,
+        '1',
       ),
     ).toBe(3);
   });
   it('falls back to any live agent session, then to a new one', () => {
-    expect(defaultTarget([s(2, 'working')], 1)).toBe(2);
-    expect(defaultTarget([s(5, 'exited')], 1)).toBeNull();
+    expect(defaultTarget([s(2, 'working')], '1')).toBe(2);
+    expect(defaultTarget([s(5, 'exited')], '1')).toBeNull();
   });
 });
 

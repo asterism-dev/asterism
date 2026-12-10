@@ -1,4 +1,12 @@
-import type { AgentConfig, AgentInfo, EnvSettings } from './types';
+import type {
+  AgentConfig,
+  AgentInfo,
+  CustomAgent,
+  EnvSettings,
+  IntegrationSettings,
+  SettingSpec,
+  SettingValue,
+} from './types';
 
 export interface EnvRow {
   key: string;
@@ -8,16 +16,12 @@ export interface AgentForm {
   args: string[];
   set: EnvRow[];
   remove: string[];
-  machineSet: EnvRow[];
-  machineRemove: string[];
-  machineFromLocal: boolean;
   mcpText: string;
   hooksText: string;
   hibernateAfter: string;
 }
 export interface FormErrors {
   env?: string;
-  machineEnv?: string;
   mcp?: string;
   hooks?: string;
   hibernate?: string;
@@ -54,9 +58,6 @@ export function emptyForm(): AgentForm {
     args: [],
     set: [],
     remove: [],
-    machineSet: [],
-    machineRemove: [],
-    machineFromLocal: false,
     mcpText: '',
     hooksText: '',
     hibernateAfter: '',
@@ -72,21 +73,10 @@ export function toForm(config: AgentConfig): AgentForm {
     args: [...config.args],
     set: Object.entries(config.env.set).map(([key, value]) => ({ key, value })),
     remove: [...config.env.remove],
-    machineSet: Object.entries(config.machine_env?.set ?? {}).map(([key, value]) => ({
-      key,
-      value,
-    })),
-    machineRemove: [...(config.machine_env?.remove ?? [])],
-    machineFromLocal: config.machine_env_from_local ?? false,
     mcpText: pretty(config.mcp),
     hooksText: pretty(config.hooks),
     hibernateAfter: config.hibernate_after_min == null ? '' : String(config.hibernate_after_min),
   };
-}
-
-export function copyLocalEnv(form: AgentForm): void {
-  form.machineSet = form.set.map((row) => ({ ...row }));
-  form.machineRemove = [...form.remove];
 }
 
 function envSettings(rows: EnvRow[], remove: string[]): { env: EnvSettings; duplicate?: string } {
@@ -122,9 +112,7 @@ export function fromForm(
 ): { config: AgentConfig } | { errors: FormErrors } {
   const errors: FormErrors = {};
   const local = envSettings(form.set, form.remove);
-  const machine = envSettings(form.machineSet, form.machineRemove);
   if (local.duplicate) errors.env = `${local.duplicate} is set twice`;
-  if (machine.duplicate) errors.machineEnv = `${machine.duplicate} is set twice`;
   const mcp: Parsed = sections.mcp ? parseObject(form.mcpText, 'MCP servers') : { value: null };
   const hooks: Parsed = sections.hooks ? parseObject(form.hooksText, 'Hooks') : { value: null };
   const minutes = form.hibernateAfter.trim();
@@ -140,8 +128,6 @@ export function fromForm(
     config: {
       args: sections.args ? form.args.filter((arg) => arg.trim() !== '') : [],
       env: local.env,
-      machine_env: machine.env,
-      machine_env_from_local: form.machineFromLocal,
       mcp: mcp.value,
       hooks: hooks.value,
       hibernate_after_min: hibernate,
@@ -155,4 +141,94 @@ function quote(arg: string): string {
 
 export function commandPreview(agent: string, form: AgentForm): string {
   return [agent, '…', ...form.args.filter((arg) => arg !== '').map(quote)].join(' ');
+}
+
+export interface SettingsDraft {
+  values: Record<string, SettingValue>;
+  secrets: Record<string, string>;
+  cleared: string[];
+}
+
+function shown(spec: SettingSpec, settings: IntegrationSettings): SettingValue {
+  return settings.values[spec.key] ?? (spec.type === 'bool' ? false : '');
+}
+
+export function draftFrom(settings: IntegrationSettings): SettingsDraft {
+  const values: Record<string, SettingValue> = {};
+  for (const spec of settings.schema)
+    if (spec.type !== 'secret') values[spec.key] = shown(spec, settings);
+  return { values, secrets: {}, cleared: [] };
+}
+
+/** Only changes: empty text restores the default; secrets are sent only when typed or cleared. */
+export function settingsPatch(
+  settings: IntegrationSettings,
+  draft: SettingsDraft,
+): Record<string, SettingValue | null> {
+  const patch: Record<string, SettingValue | null> = {};
+  for (const spec of settings.schema) {
+    if (spec.type === 'secret') {
+      if (draft.secrets[spec.key]) patch[spec.key] = draft.secrets[spec.key];
+      else if (draft.cleared.includes(spec.key)) patch[spec.key] = null;
+      continue;
+    }
+    const value = draft.values[spec.key];
+    if (value === shown(spec, settings)) continue;
+    patch[spec.key] = value === '' ? null : value;
+  }
+  return patch;
+}
+
+export interface CustomAgentForm {
+  displayName: string;
+  binary: string;
+  start: string;
+  prompt: string;
+  resume: string;
+  waitingPatterns: string;
+  backgroundMarker: string;
+  reservedArgs: string;
+}
+
+export const blankCustomAgent = (): CustomAgent => ({
+  binary: '',
+  start: [],
+  prompt: [],
+  resume: [],
+  waiting_patterns: [],
+  reserved_args: [],
+});
+
+const lines = (list: string[]) => list.join('\n');
+const tokens = (text: string) =>
+  text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+export function customAgentForm(agent: CustomAgent): CustomAgentForm {
+  return {
+    displayName: agent.display_name ?? '',
+    binary: agent.binary,
+    start: lines(agent.start),
+    prompt: lines(agent.prompt),
+    resume: lines(agent.resume),
+    waitingPatterns: lines(agent.waiting_patterns),
+    backgroundMarker: agent.background_marker ?? '',
+    reservedArgs: lines(agent.reserved_args),
+  };
+}
+
+export function customAgentFrom(form: CustomAgentForm): CustomAgent {
+  const agent: CustomAgent = {
+    binary: form.binary.trim(),
+    start: tokens(form.start),
+    prompt: tokens(form.prompt),
+    resume: tokens(form.resume),
+    waiting_patterns: tokens(form.waitingPatterns),
+    reserved_args: tokens(form.reservedArgs),
+  };
+  if (form.displayName.trim()) agent.display_name = form.displayName.trim();
+  if (form.backgroundMarker.trim()) agent.background_marker = form.backgroundMarker.trim();
+  return agent;
 }

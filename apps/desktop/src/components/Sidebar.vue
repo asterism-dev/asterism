@@ -13,8 +13,11 @@ import {
   SquarePlus,
 } from '@lucide/vue';
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
-import { api, errorMessage } from '../api';
+import { app, apiFor, errorMessage } from '../api';
+import { inTauri } from '../platform';
+import { homeServer, keyOf } from '../serverKey';
 import {
+  agentsOf,
   applyPrList,
   isConnected,
   notificationBadgeCount,
@@ -30,22 +33,23 @@ import {
   relativeTime,
   saveCollapsed,
   saveSortMode,
+  sidebarGroups,
+  type ProjectGroup,
   type SortMode,
-  workspaceProjects,
 } from '../projects';
 import { loadMoreOpen, saveMoreOpen } from '../workspaces';
 import { leaveSettings } from '../settingsGuard';
 import { startSession } from '../sessionActions';
-import { localTaskActions, taskMachine } from '../machines';
 import { withHint } from '../shortcuts';
 import { archiveTask, deleteTask } from '../taskActions';
 import Kbd from './Kbd.vue';
 import NotificationsView from './NotificationsView.vue';
-import MachineBadge from './MachineBadge.vue';
+import ServerBadge from './ServerBadge.vue';
 import PrBadge from './PrBadge.vue';
 import StatusIndicator from './StatusIndicator.vue';
 import WorkspaceRail from './WorkspaceRail.vue';
 import { DOCS_URL, installUpdate, updateLabel, updater } from '../updater';
+import { serverOnline } from '../servers';
 import type { Project, Task } from '../types';
 
 const connected = computed(() => isConnected(state.node));
@@ -68,9 +72,18 @@ const offlineLabel = computed(() => {
 const sortMode = ref<SortMode>(loadSortMode());
 const query = ref('');
 const searching = computed(() => query.value.trim() !== '');
-const grouped = computed(() =>
-  groupProjects(state.projects, state.tasks, state.activeWorkspace, query.value, sortMode.value),
+const sidebarRows = computed(() =>
+  sidebarGroups(state.projects, state.workspaces, state.activeWorkspace),
 );
+const grouped = computed(() =>
+  groupProjects(sidebarRows.value, state.tasks, query.value, sortMode.value),
+);
+const online = (server: string) =>
+  server === homeServer() ? connected.value : serverOnline(server);
+// A remote-only row has nowhere to create a task while its server is offline.
+const newTaskBlocked = (p: Project) => p.server !== homeServer() && !online(p.server);
+// A row folds when all its servers' projects are folded, so expanding any member opens it.
+const isCollapsed = (g: ProjectGroup) => g.members.every((p) => state.collapsed[keyOf(p)]);
 const moreOpen = reactive<Record<number, boolean>>({});
 const showIdle = computed(
   () => state.activeWorkspace !== null && !!moreOpen[state.activeWorkspace],
@@ -88,7 +101,6 @@ let clock: ReturnType<typeof setInterval> | undefined;
 const formatDate = (seconds: number) =>
   new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const report = (e: unknown) => toast(errorMessage(e));
-const machineOf = (t: Task) => taskMachine(t, state.machines);
 
 function openIssue(url: string) {
   openUrl(url).catch(report);
@@ -121,9 +133,12 @@ function sortMenu(e: MouseEvent) {
 }
 watch(() => state.collapsed, saveCollapsed, { deep: true });
 
-function toggle(p: Project) {
-  if (state.collapsed[p.id]) delete state.collapsed[p.id];
-  else state.collapsed[p.id] = true;
+function toggle(g: ProjectGroup) {
+  const fold = !isCollapsed(g);
+  for (const key of g.members.map(keyOf)) {
+    if (fold) state.collapsed[key] = true;
+    else delete state.collapsed[key];
+  }
 }
 
 function openTask(t: Task) {
@@ -131,7 +146,7 @@ function openTask(t: Task) {
     .then((left) => {
       if (!left) return;
       state.projectPage = null;
-      state.selectedTaskId = t.id;
+      state.selectedTask = keyOf(t);
     })
     .catch(report);
 }
@@ -139,7 +154,7 @@ function openTask(t: Task) {
 function openProject(p: Project) {
   leaveSettings()
     .then((left) => {
-      if (left) state.projectPage = p.id;
+      if (left) state.projectPage = keyOf(p);
     })
     .catch(report);
 }
@@ -152,7 +167,7 @@ async function restartDaemon() {
       kind: 'warning',
     },
   );
-  if (confirmed) api.restartDaemon().catch(report);
+  if (confirmed) app.restartDaemon().catch(report);
 }
 
 async function removeProject(p: Project) {
@@ -160,42 +175,53 @@ async function removeProject(p: Project) {
     title: 'Remove project',
     kind: 'warning',
   });
-  if (confirmed) api.removeProject(p.id).catch(report);
+  if (confirmed) apiFor(p.server).removeProject(p.id).catch(report);
 }
 
 function nodeMenu(e: MouseEvent) {
   showMenu(e, [
     { label: 'Settings…', action: () => (state.settingsOpen = true) },
-    { label: 'Restart daemon', danger: true, action: restartDaemon },
+    ...(inTauri ? [{ label: 'Restart daemon', danger: true, action: restartDaemon }] : []),
   ]);
 }
 
 function projectMenu(e: MouseEvent, p: Project) {
+  const offline = !online(p.server);
   showMenu(e, [
     { label: 'Open project page', action: () => openProject(p) },
-    { label: 'New task…', action: () => (state.newTaskFor = p.id) },
+    {
+      label: 'New task…',
+      disabled: newTaskBlocked(p),
+      action: () => (state.newTaskFor = keyOf(p)),
+    },
     {
       label: 'Refresh PR status',
+      disabled: offline,
       action: () =>
-        api
+        apiFor(p.server)
           .refreshPrs(p.id)
-          .then((l) => applyPrList(state, l, p.id))
+          .then((l) => applyPrList(state, p.server, l, p.id))
           .catch(report),
     },
-    { label: 'Reveal in file manager', action: () => revealItemInDir(p.path).catch(report) },
-    { label: 'Remove project', danger: true, action: () => removeProject(p) },
+    ...(inTauri && p.server === homeServer()
+      ? [{ label: 'Reveal in file manager', action: () => revealItemInDir(p.path).catch(report) }]
+      : []),
+    { label: 'Remove project', danger: true, disabled: offline, action: () => removeProject(p) },
   ]);
 }
 
 function taskMenu(e: MouseEvent, t: Task) {
-  const local = localTaskActions(t, state.machines, state.agents);
+  const disabled = !online(t.server);
   showMenu(e, [
-    ...local.agents.map((a) => ({
-      label: `New ${a.display_name || a.name} session`,
-      action: () => startSession(t.id, { type: 'agent', name: a.name }),
-    })),
-    { label: 'New shell', action: () => startSession(t.id, { type: 'shell' }) },
-    ...(local.reveal
+    ...agentsOf(state, t.server)
+      .filter((a) => a.available)
+      .map((a) => ({
+        label: `New ${a.display_name || a.name} session`,
+        disabled,
+        action: () => startSession(keyOf(t), { type: 'agent', name: a.name }),
+      })),
+    { label: 'New shell', disabled, action: () => startSession(keyOf(t), { type: 'shell' }) },
+    ...(inTauri && t.server === homeServer()
       ? [{ label: 'Reveal worktree', action: () => revealItemInDir(t.worktree_path).catch(report) }]
       : []),
     {
@@ -203,8 +229,8 @@ function taskMenu(e: MouseEvent, t: Task) {
       action: () =>
         navigator.clipboard.writeText(t.branch).then(() => toast(`Copied ${t.branch}`), report),
     },
-    { label: 'Archive task', action: () => archiveTask(t) },
-    { label: 'Delete task', danger: true, action: () => deleteTask(t) },
+    { label: 'Archive task', disabled, action: () => archiveTask(t) },
+    { label: 'Delete task', danger: true, disabled, action: () => deleteTask(t) },
   ]);
 }
 </script>
@@ -263,7 +289,7 @@ function taskMenu(e: MouseEvent, t: Task) {
             />
             <Kbd v-if="!query" action="search" class="search-kbd" />
           </div>
-          <template v-for="item in rows" :key="item === 'more' ? 'more' : item.project.id">
+          <template v-for="item in rows" :key="item === 'more' ? 'more' : item.key">
             <button
               v-if="item === 'more'"
               type="button"
@@ -274,26 +300,24 @@ function taskMenu(e: MouseEvent, t: Task) {
               <ChevronDown v-if="showIdle" /><ChevronRight v-else />{{ grouped.idle.length }} more
               {{ grouped.idle.length === 1 ? 'project' : 'projects' }}
             </button>
-            <div v-else class="project" :class="{ offline: !connected }">
+            <div v-else class="project" :class="{ offline: !online(item.project.server) }">
               <div class="row project-row" @contextmenu="projectMenu($event, item.project)">
                 <button
                   type="button"
                   class="disclosure"
-                  :aria-expanded="!state.collapsed[item.project.id]"
+                  :aria-expanded="!isCollapsed(item)"
                   :aria-label="
-                    state.collapsed[item.project.id]
+                    isCollapsed(item)
                       ? `Expand ${item.project.name}`
                       : `Collapse ${item.project.name}`
                   "
-                  @click="toggle(item.project)"
+                  @click="toggle(item)"
                 >
-                  <ChevronRight v-if="state.collapsed[item.project.id] && !searching" /><ChevronDown
-                    v-else
-                  />
+                  <ChevronRight v-if="isCollapsed(item) && !searching" /><ChevronDown v-else />
                 </button>
                 <span
                   class="name"
-                  :class="{ current: state.projectPage === item.project.id }"
+                  :class="{ current: state.projectPage === keyOf(item.project) }"
                   @click="openProject(item.project)"
                   >{{ item.project.name }}</span
                 >
@@ -303,26 +327,27 @@ function taskMenu(e: MouseEvent, t: Task) {
                   class="hover-action"
                   :icon="Plus"
                   :title="withHint('New task', 'newTask')"
-                  @click="state.newTaskFor = item.project.id"
+                  :disabled="newTaskBlocked(item.project)"
+                  @click="state.newTaskFor = keyOf(item.project)"
                 >
                   Task
                 </Button>
               </div>
-              <template v-if="searching || !state.collapsed[item.project.id]">
+              <template v-if="searching || !isCollapsed(item)">
                 <div
                   v-for="t in item.tasks"
-                  :key="t.id"
+                  :key="keyOf(t)"
                   class="row task-row"
                   :class="{
-                    selected: state.selectedTaskId === t.id,
-                    hibernated: taskStatus(state, t.id) === 'hibernated',
+                    selected: state.selectedTask === keyOf(t),
+                    hibernated: taskStatus(state, keyOf(t)) === 'hibernated',
                   }"
                   @click="openTask(t)"
                   @contextmenu="taskMenu($event, t)"
                 >
                   <div class="line">
                     <span class="name">{{ t.title }}</span>
-                    <StatusIndicator :status="taskStatus(state, t.id)" />
+                    <StatusIndicator :status="taskStatus(state, keyOf(t))" />
                     <span
                       class="age muted"
                       :title="`Created ${formatDate(t.created_at)} · Last activity ${formatDate(t.last_activity_at)}`"
@@ -330,7 +355,10 @@ function taskMenu(e: MouseEvent, t: Task) {
                       {{ relativeTime(t.last_activity_at, now) }}
                     </span>
                   </div>
-                  <div v-if="t.issue || state.prs[t.id] || machineOf(t)" class="line meta">
+                  <div
+                    v-if="t.issue || state.prs[keyOf(t)] || t.server !== homeServer()"
+                    class="line meta"
+                  >
                     <a
                       v-if="t.issue"
                       class="issue-key muted"
@@ -339,18 +367,15 @@ function taskMenu(e: MouseEvent, t: Task) {
                       @click.prevent.stop="openIssue(t.issue.url)"
                       >{{ t.issue.key }}</a
                     >
-                    <PrBadge v-if="state.prs[t.id]" :pr="state.prs[t.id]!" />
-                    <MachineBadge v-if="machineOf(t)" v-bind="machineOf(t)!" />
+                    <PrBadge v-if="state.prs[keyOf(t)]" :pr="state.prs[keyOf(t)]!" />
+                    <ServerBadge v-if="t.server !== homeServer()" :server="t.server" />
                   </div>
                 </div>
               </template>
             </div>
           </template>
           <p v-if="searching && !rows.length" class="hint muted">No matches</p>
-          <p
-            v-if="connected && !workspaceProjects(state.projects, state.activeWorkspace).length"
-            class="hint"
-          >
+          <p v-if="connected && !sidebarRows.length" class="hint">
             Click + to add, clone or create a project.
           </p>
         </template>
@@ -362,12 +387,7 @@ function taskMenu(e: MouseEvent, t: Task) {
         :icon="Settings"
         @click="state.settingsOpen = true"
       >
-        Settings<Kbd action="settings" /><span
-          v-if="state.pluginUpdates"
-          class="badge update-badge"
-          :title="`${state.pluginUpdates} plugin update(s)`"
-          >{{ state.pluginUpdates }}</span
-        >
+        Settings<Kbd action="settings" />
       </Button>
       <div class="version-row">
         <Button
@@ -506,9 +526,6 @@ function taskMenu(e: MouseEvent, t: Task) {
 }
 .add.active {
   color: var(--accent);
-}
-.update-badge {
-  margin-left: 6px;
 }
 .add {
   position: relative;

@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { Button, Dialog, NumberInput, Select, Switch, TextInput } from '@asterism-dev/lumen';
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  NumberInput,
+  Select,
+  Switch,
+  TextInput,
+} from '@asterism-dev/lumen';
 import { ask } from '@tauri-apps/plugin-dialog';
 import QRCode from 'qrcode';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
@@ -31,6 +39,7 @@ const form = ref<RemoteConfig>({
   port: 7420,
   serve: 'off',
   serve_port: 8443,
+  web_ui: true,
 });
 const newName = ref('');
 const pairing = ref<{ name: string; url: string; qr: string } | null>(null);
@@ -139,6 +148,8 @@ function lastSeen(d: RemoteDevice): string {
       <h3>Remote access</h3>
       <p class="hint">Use asterism from your phone or tablet over Tailscale.</p>
       <Switch v-model="form.enabled">Enable remote access</Switch>
+      <Checkbox v-model="form.web_ui">Serve the web app</Checkbox>
+      <p class="hint">Wide browser windows get the full app; phones get the mobile layout.</p>
       <div class="settings-row">
         <label for="remote-serve" class="serve-label">HTTPS via Tailscale serve</label>
         <Select id="remote-serve" v-model="form.serve" :options="SERVE_OPTIONS" />

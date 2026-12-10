@@ -2,97 +2,94 @@
 import { Button, SegmentedControl } from '@asterism-dev/lumen';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { computed, ref, useTemplateRef, watch } from 'vue';
-import { api } from '../api';
-import { pluginTabs, type PluginTab } from '../pluginsView';
-import { BASE_AGENTS } from '../settingsForm';
+import { computed, ref, watch } from 'vue';
+import { apiFor, errorMessage } from '../api';
+import { inTauri } from '../platform';
+import { homeServer } from '../serverKey';
+import { blankCustomAgent, BASE_AGENTS } from '../settingsForm';
 import { leaveSettings } from '../settingsGuard';
-import { state, toast } from '../store';
+import { servers } from '../servers';
+import { showMenu, state, toast } from '../store';
 import { setTheme, themeChoice, type ThemeChoice } from '../theme';
 import { checkForUpdates, installUpdate, RELEASES_URL, updateLabel, updater } from '../updater';
+import type { AgentInfo, AgentPreset, CustomAgent } from '../types';
 import AgentSettings from './AgentSettings.vue';
+import CustomAgentForm from './CustomAgentForm.vue';
+import IntegrationsSettings from './IntegrationsSettings.vue';
 import PathsSettings from './PathsSettings.vue';
 import ShortcutsSettings from './ShortcutsSettings.vue';
-import PluginSettingsForm from './plugins/PluginSettingsForm.vue';
-import PluginsSettings from './PluginsSettings.vue';
 import MachinesSettings from './MachinesSettings.vue';
 import RemoteSettings from './RemoteSettings.vue';
+import ServerPicker from './ServerPicker.vue';
+import ServersSettings from './ServersSettings.vue';
 
 type Section =
   | 'interface'
   | 'shortcuts'
+  | 'servers'
   | 'paths'
   | 'remote'
   | 'machines'
   | 'sessions'
-  | 'plugins'
-  | 'about'
-  | `plugin:${string}`;
+  | 'integrations'
+  | 'about';
 const section = ref<Section>('interface');
+const server = ref(homeServer());
+const remoteAgents = ref<AgentInfo[]>([]);
+const agents = computed(() => (server.value === homeServer() ? state.agents : remoteAgents.value));
 const sessionKind = ref(BASE_AGENTS[0]);
-const tabs = ref<PluginTab[]>([]);
-const plugin = computed(() =>
-  section.value.startsWith('plugin:') ? section.value.slice('plugin:'.length) : null,
+const presets = ref<AgentPreset[]>([]);
+let formKey = 0;
+const editing = ref<{ key: number; id: string; agent: CustomAgent; existing: boolean } | null>(
+  null,
 );
-const pluginAgents = computed(() => state.agents.filter((a) => a.plugin === plugin.value));
-type SettingsForm = { dirty: boolean; save: () => Promise<boolean> };
-const pluginForm = useTemplateRef<SettingsForm>('pluginForm');
-const agentForms = useTemplateRef<SettingsForm[]>('agentForms');
-const pluginForms = computed<SettingsForm[]>(() =>
-  [pluginForm.value, ...(agentForms.value ?? [])].filter((f): f is SettingsForm => !!f),
-);
-const pluginDirty = computed(() => pluginForms.value.some((f) => f.dirty));
-const savingPlugin = ref(false);
-
-watch(pluginDirty, (value) => {
-  if (plugin.value) state.settingsDirty = value;
-});
-
-// Forms save one after another; a failed one stays dirty and shows its own error.
-async function savePlugin() {
-  savingPlugin.value = true;
-  try {
-    let ok = true;
-    for (const form of pluginForms.value.filter((f) => f.dirty)) {
-      ok = (await form.save()) && ok;
-    }
-    if (ok) toast(`Saved ${plugin.value} settings`);
-  } finally {
-    savingPlugin.value = false;
-  }
-}
+const agentInfo = computed(() => agents.value.find((a) => a.name === sessionKind.value));
 
 watch(
-  () => state.pluginSettingsRequest,
-  (name) => {
-    if (!name) return;
-    section.value = `plugin:${name}`;
-    state.pluginSettingsRequest = null;
+  () => state.integrationsRequested,
+  (requested) => {
+    if (!requested) return;
+    section.value = 'integrations';
+    state.integrationsRequested = false;
   },
   { immediate: true },
 );
 
-async function loadTabs() {
-  try {
-    const plugins = await api.plugins();
-    const withSettings: string[] = [];
-    await Promise.all(
-      plugins.map(async (p) => {
-        // Broken or disabled plugins may not report settings; they get no tab anyway.
-        const settings = await api.pluginSettings(p.name).catch(() => null);
-        if (settings?.schema.length) withSettings.push(p.name);
-      }),
-    );
-    tabs.value = pluginTabs(plugins, withSettings, state.agents);
-  } catch {
-    // Keep the previous tabs; the Plugins section shows the error.
-  }
+async function loadAgents() {
+  const id = server.value;
+  const [list, found] = await Promise.all([
+    apiFor(id)
+      .agentPresets()
+      .catch(() => []),
+    server.value === homeServer()
+      ? []
+      : apiFor(id)
+          .agents()
+          .catch(() => []),
+  ]);
+  if (id !== server.value) return;
+  presets.value = list;
+  remoteAgents.value = found;
 }
-watch(() => [state.pluginsVersion, state.agents], loadTabs, { immediate: true });
-const agentOptions = BASE_AGENTS.map((name) => ({
-  value: name,
-  label: name.charAt(0).toUpperCase() + name.slice(1),
-}));
+
+watch(server, loadAgents, { immediate: true });
+let shownHome = homeServer();
+// Also follows home's id being adopted on connect; the placeholder id's api is dead afterwards.
+watch(
+  () => Object.keys(servers),
+  () => {
+    if (server.value === shownHome || !servers[server.value]) server.value = homeServer();
+    shownHome = homeServer();
+  },
+);
+
+const agentOptions = computed(() => [
+  ...BASE_AGENTS.map((name) => ({
+    value: name,
+    label: name.charAt(0).toUpperCase() + name.slice(1),
+  })),
+  ...agents.value.map((a) => ({ value: a.name, label: a.display_name || a.name })),
+]);
 const themes: { value: ThemeChoice; label: string }[] = [
   { value: 'system', label: 'System' },
   { value: 'light', label: 'Light' },
@@ -107,8 +104,62 @@ async function discardChanges(): Promise<boolean> {
 }
 
 async function pick(name: string) {
-  if (name === sessionKind.value || !(await discardChanges())) return;
+  if (name === sessionKind.value && !editing.value) return;
+  if (!(await discardChanges())) return;
+  editing.value = null;
   sessionKind.value = name;
+}
+
+async function openForm(id: string, agent: CustomAgent, existing = false) {
+  if (!(await discardChanges())) return;
+  state.settingsDirty = false;
+  editing.value = { key: ++formKey, id, agent, existing };
+}
+
+function addMenu(e: MouseEvent) {
+  showMenu(e, [
+    ...presets.value.map((p) => ({
+      label: `From preset → ${p.agent.display_name || p.id}`,
+      action: () => void openForm(p.id, p.agent),
+    })),
+    { label: 'Blank', action: () => void openForm('', blankCustomAgent()) },
+  ]);
+}
+
+async function reloadAgents() {
+  if (server.value === homeServer()) state.agents = await apiFor(server.value).agents();
+  else remoteAgents.value = await apiFor(server.value).agents();
+}
+
+async function switchServer(next: string) {
+  if (next === server.value || !(await discardChanges())) return;
+  state.settingsDirty = false;
+  editing.value = null;
+  sessionKind.value = BASE_AGENTS[0];
+  server.value = next;
+}
+
+async function agentSaved(id: string) {
+  try {
+    await reloadAgents();
+  } catch (e) {
+    toast(errorMessage(e));
+  }
+  state.settingsDirty = false;
+  editing.value = null;
+  sessionKind.value = id;
+}
+
+async function deleteAgent(id: string) {
+  const confirmed = await ask(`Delete agent ${id}?`, { title: 'Delete agent', kind: 'warning' });
+  if (!confirmed) return;
+  try {
+    await apiFor(server.value).removeCustomAgent(id);
+    await reloadAgents();
+    sessionKind.value = BASE_AGENTS[0];
+  } catch (e) {
+    toast(errorMessage(e));
+  }
 }
 
 async function open(next: Section) {
@@ -140,19 +191,25 @@ async function open(next: Section) {
         >
           Shortcuts
         </Button>
+        <Button variant="ghost" :class="{ active: section === 'servers' }" @click="open('servers')">
+          Servers
+        </Button>
         <Button variant="ghost" :class="{ active: section === 'paths' }" @click="open('paths')"
           >Paths</Button
         >
-        <Button variant="ghost" :class="{ active: section === 'remote' }" @click="open('remote')">
-          Remote access
-        </Button>
-        <Button
-          variant="ghost"
-          :class="{ active: section === 'machines' }"
-          @click="open('machines')"
-        >
-          Machines
-        </Button>
+        <!-- The daemon refuses remote.* and machine.* calls from a browser. -->
+        <template v-if="inTauri">
+          <Button variant="ghost" :class="{ active: section === 'remote' }" @click="open('remote')">
+            Remote access
+          </Button>
+          <Button
+            variant="ghost"
+            :class="{ active: section === 'machines' }"
+            @click="open('machines')"
+          >
+            Machines
+          </Button>
+        </template>
         <Button
           variant="ghost"
           :class="{ active: section === 'sessions' }"
@@ -160,17 +217,12 @@ async function open(next: Section) {
         >
           Sessions
         </Button>
-        <Button variant="ghost" :class="{ active: section === 'plugins' }" @click="open('plugins')"
-          >Plugins</Button
-        >
         <Button
-          v-for="t in tabs"
-          :key="t.name"
           variant="ghost"
-          :class="{ active: plugin === t.name }"
-          @click="open(`plugin:${t.name}`)"
+          :class="{ active: section === 'integrations' }"
+          @click="open('integrations')"
         >
-          {{ t.title }}
+          Integrations
         </Button>
         <Button variant="ghost" :class="{ active: section === 'about' }" @click="open('about')"
           >About</Button
@@ -194,8 +246,16 @@ async function open(next: Section) {
       <div v-else-if="section === 'shortcuts'" class="settings-content">
         <ShortcutsSettings />
       </div>
+      <div v-else-if="section === 'servers'" class="settings-content">
+        <ServersSettings />
+      </div>
       <div v-else-if="section === 'paths'" class="settings-content">
-        <PathsSettings />
+        <ServerPicker
+          class="server-picker"
+          :model-value="server"
+          @update:model-value="switchServer"
+        />
+        <PathsSettings :key="server" :server="server" />
       </div>
       <div v-else-if="section === 'remote'" class="settings-content">
         <RemoteSettings />
@@ -203,33 +263,18 @@ async function open(next: Section) {
       <div v-else-if="section === 'machines'" class="settings-content">
         <MachinesSettings />
       </div>
-      <div v-else-if="section === 'plugins'" class="settings-content">
-        <PluginsSettings />
-      </div>
-      <div v-else-if="plugin" class="settings-content">
-        <PluginSettingsForm ref="pluginForm" :key="plugin" :plugin="plugin" />
-        <template v-for="a in pluginAgents" :key="`${plugin}:${a.name}`">
-          <h2 v-if="pluginAgents.length > 1">{{ a.display_name }}</h2>
-          <p v-if="!a.available" class="muted">
-            {{ a.display_name }} is not installed on this node.
-          </p>
-          <AgentSettings ref="agentForms" :agent="a.name" :info="a" embedded />
-        </template>
-        <div class="save-bar">
-          <Button
-            :variant="pluginDirty ? 'accent' : 'default'"
-            :disabled="savingPlugin || !pluginDirty"
-            @click="savePlugin"
-          >
-            Save
-          </Button>
-          <span class="muted">Applies to newly started sessions.</span>
-        </div>
+      <div v-else-if="section === 'integrations'" class="settings-content">
+        <ServerPicker
+          class="server-picker"
+          :model-value="server"
+          @update:model-value="switchServer"
+        />
+        <IntegrationsSettings :key="server" :server="server" />
       </div>
       <div v-else-if="section === 'about'" class="settings-content">
         <section>
           <h3>asterism {{ updater.current }}</h3>
-          <div class="about-actions">
+          <div v-if="inTauri" class="about-actions">
             <Button
               :disabled="updater.checking || updater.installing"
               @click="checkForUpdates(true)"
@@ -255,13 +300,51 @@ async function open(next: Section) {
         </section>
       </div>
       <div v-else class="settings-content">
-        <SegmentedControl
-          class="agent-picker"
-          :options="agentOptions"
-          :model-value="sessionKind"
-          @update:model-value="pick"
+        <ServerPicker
+          class="server-picker"
+          :model-value="server"
+          @update:model-value="switchServer"
         />
-        <AgentSettings :key="sessionKind" :agent="sessionKind" />
+        <div class="agent-bar">
+          <SegmentedControl
+            :options="agentOptions"
+            :model-value="editing && !editing.existing ? '' : sessionKind"
+            @update:model-value="pick"
+          />
+          <Button @click="addMenu">Add agent</Button>
+        </div>
+        <section v-if="editing" class="agent-definition">
+          <h3>{{ editing.existing ? 'Edit definition' : 'New agent' }}</h3>
+          <CustomAgentForm
+            :id="editing.id"
+            :key="editing.key"
+            :server="server"
+            :agent="editing.agent"
+            :existing="editing.existing"
+            @saved="agentSaved"
+            @cancel="editing = null"
+          />
+        </section>
+        <template v-else>
+          <p v-if="agentInfo && !agentInfo.available" class="muted">
+            {{ agentInfo.display_name }} is not installed on this node.
+          </p>
+          <div v-if="agentInfo?.custom" class="agent-definition">
+            <Button
+              v-if="agentInfo.custom_agent"
+              @click="openForm(agentInfo.name, agentInfo.custom_agent, true)"
+            >
+              Edit definition
+            </Button>
+            <Button variant="danger" @click="deleteAgent(agentInfo.name)">Delete</Button>
+          </div>
+          <AgentSettings
+            :key="`${server}/${sessionKind}`"
+            :server="server"
+            :agent="sessionKind"
+            :info="agentInfo"
+          />
+        </template>
       </div>
     </div>
   </section>
@@ -309,8 +392,19 @@ async function open(next: Section) {
   overflow-y: auto;
   padding: 14px 18px;
 }
+.server-picker {
+  margin-bottom: 12px;
+}
 .agent-picker {
   margin-bottom: 12px;
+}
+.agent-bar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.agent-definition {
+  margin-bottom: 18px;
 }
 .settings-content h3 {
   font-size: 13px;

@@ -3,7 +3,7 @@ use std::io;
 use std::path::Path;
 
 use asterism_proto::rpc::ErrorKind;
-use asterism_proto::types::{ArchiveSettings, SessionKind};
+use asterism_proto::types::{ArchiveSettings, CustomAgent, SessionKind};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -18,8 +18,13 @@ pub struct Config {
     pub paths: PathsConfig,
     #[serde(default)]
     pub agents: BTreeMap<String, AgentConfig>,
-    /// Non-secret plugin setting values, by plugin name; secrets live in `secrets.toml`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_agents: BTreeMap<String, CustomAgent>,
+    /// Non-secret integration setting values, by integration name; secrets live in `secrets.toml`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub integrations: BTreeMap<String, BTreeMap<String, toml::Value>>,
+    /// Left over from before the built-in integrations; merged into `integrations` on load.
+    #[serde(default, skip_serializing)]
     pub plugins: BTreeMap<String, BTreeMap<String, toml::Value>>,
     /// Forge for `owner/repo` shorthand; the first installed forge when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,12 +57,13 @@ pub struct AgentConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: EnvPolicy,
-    #[serde(default, skip_serializing_if = "EnvPolicy::is_empty")]
-    pub machine_env: EnvPolicy,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub machine_env_from_local: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hibernate_after_min: Option<u32>,
+    /// Removed with machine task mirroring; still accepted so older files load, and dropped on save.
+    #[serde(default, skip_serializing, rename = "machine_env")]
+    removed_machine_env: Option<EnvPolicy>,
+    #[serde(default, skip_serializing, rename = "machine_env_from_local")]
+    removed_machine_env_from_local: bool,
 }
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -80,9 +86,18 @@ impl Config {
     /// Reads the node config; a missing file means no customisation.
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|e| {
-                Error::new(ErrorKind::InvalidParams, format!("{}: {e}", path.display()))
-            }),
+            Ok(text) => {
+                let mut config: Self = toml::from_str(&text).map_err(|e| {
+                    Error::new(ErrorKind::InvalidParams, format!("{}: {e}", path.display()))
+                })?;
+                for (name, legacy) in std::mem::take(&mut config.plugins) {
+                    let values = config.integrations.entry(name).or_default();
+                    for (key, value) in legacy {
+                        values.entry(key).or_insert(value);
+                    }
+                }
+                Ok(config)
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
@@ -148,6 +163,22 @@ mod tests {
         toml::from_str::<Config>(toml_text)
             .unwrap()
             .env_policy(agent)
+    }
+
+    #[test]
+    fn removed_machine_env_keys_still_load() {
+        let policy = policy(
+            r#"
+            [agents.claude]
+            machine_env_from_local = true
+            [agents.claude.env]
+            remove = ["AWS_*"]
+            [agents.claude.machine_env]
+            set = { A = "1" }
+            "#,
+            "claude",
+        );
+        assert_eq!(policy.remove, ["AWS_*"]);
     }
 
     #[test]
@@ -224,6 +255,38 @@ mod tests {
             }),
             "command"
         );
+    }
+
+    #[test]
+    fn config_reads_legacy_plugins_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[plugins.linear]\nfoo = 1\n").unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(
+            config.integrations["linear"]["foo"],
+            toml::Value::Integer(1)
+        );
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("[integrations.linear]"), "{text}");
+    }
+
+    #[test]
+    fn config_merges_legacy_plugins_with_integrations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[plugins.linear]\nfoo = 1\nbar = 2\n[plugins.github]\nx = 3\n[integrations.linear]\nfoo = 9\n",
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        let int = toml::Value::Integer;
+        assert_eq!(config.integrations["linear"]["foo"], int(9));
+        assert_eq!(config.integrations["linear"]["bar"], int(2));
+        assert_eq!(config.integrations["github"]["x"], int(3));
+        let text = toml::to_string(&config).unwrap();
+        assert!(!text.contains("plugins"), "{text}");
     }
 
     #[test]

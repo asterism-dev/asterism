@@ -12,12 +12,13 @@ import {
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { computed, ref, watch } from 'vue';
-import { api, errorMessage } from '../api';
+import { apiFor, errorMessage } from '../api';
+import { inTauri } from '../platform';
+import { entityKey, keyOf, parseKey, withServer } from '../serverKey';
 import BulkDeleteDialog from './BulkDeleteDialog.vue';
 import PrBadge from './PrBadge.vue';
 import { prSummary } from '../prBadge';
 import { staleDefault } from '../baseBranch';
-import { machineOptions } from '../machines';
 import {
   filterTasks,
   formatSize,
@@ -26,17 +27,25 @@ import {
   type TaskFilter,
 } from '../projectPage';
 import { relativeTime } from '../projects';
-import { applyPrList, state, toast } from '../store';
+import { applyPrList, findProject, state, toast } from '../store';
 import { archiveTask, archiveTasks, deleteTask, restoreTask, restoreTasks } from '../taskActions';
 import type { ProjectBranches, Task, Worktree } from '../types';
 
-const props = defineProps<{ projectId: number }>();
+const props = defineProps<{ projectKey: string }>();
+const server = computed(() => parseKey(props.projectKey).server);
+const projectId = computed(() => parseKey(props.projectKey).id);
+const api = () => apiFor(server.value);
+const serverWorkspaces = computed(() =>
+  state.workspaces
+    .filter((w) => w.server === server.value)
+    .map((w) => ({ value: w.id, label: w.name })),
+);
 const report = (e: unknown) => toast(errorMessage(e));
 
 function openIssue(url: string) {
   openUrl(url).catch(report);
 }
-const project = computed(() => state.projects.find((p) => p.id === props.projectId) ?? null);
+const project = computed(() => findProject(state, props.projectKey) ?? null);
 const TABS = [
   { value: 'tasks', label: 'Tasks' },
   { value: 'worktrees', label: 'Worktrees' },
@@ -82,33 +91,39 @@ const bulkDeleting = ref(false);
 const taskTitle = (id: number | null) => tasks.value.find((t) => t.id === id)?.title ?? '—';
 
 async function loadTasks() {
-  tasks.value = await api.projectTasks(props.projectId).catch((e) => (report(e), []));
+  const from = server.value;
+  tasks.value = await api()
+    .projectTasks(projectId.value)
+    .then((list) => list.map((t) => withServer(from, t)))
+    .catch((e) => (report(e), []));
   now.value = Date.now() / 1000;
 }
 
 async function loadWorktrees() {
-  worktrees.value = await api.worktrees(props.projectId).catch((e) => (report(e), []));
-  const projectId = props.projectId;
-  const measured = await api.worktreeSizes(projectId).catch(() => []);
-  if (projectId === props.projectId)
+  worktrees.value = await api()
+    .worktrees(projectId.value)
+    .catch((e) => (report(e), []));
+  const key = props.projectKey;
+  const measured = await api()
+    .worktreeSizes(projectId.value)
+    .catch(() => []);
+  if (key === props.projectKey)
     sizes.value = Object.fromEntries(measured.map((s) => [s.path, s.bytes]));
 }
 
 async function loadBranches() {
-  const id = props.projectId;
-  const result = await api.projectBranches(id).catch((e) => (report(e), null));
-  if (id === props.projectId) branches.value = result;
+  const key = props.projectKey;
+  const result = await api()
+    .projectBranches(projectId.value)
+    .catch((e) => (report(e), null));
+  if (key === props.projectKey) branches.value = result;
 }
 
 function setDefaultBase(value: string) {
-  api
-    .updateProject(props.projectId, value || null)
+  api()
+    .updateProject(projectId.value, value || null)
     .then(loadBranches)
     .catch(report);
-}
-
-function setDefaultMachine(id: number) {
-  api.setDefaultMachine(props.projectId, id || null).catch(report);
 }
 
 // A local copy so a failed move can put the select back.
@@ -120,10 +135,12 @@ watch(
 );
 
 function moveToWorkspace(id: number) {
-  api.moveProject(props.projectId, id).catch((e) => {
-    workspaceId.value = project.value?.workspace_id ?? 0;
-    report(e);
-  });
+  api()
+    .moveProject(projectId.value, id)
+    .catch((e) => {
+      workspaceId.value = project.value?.workspace_id ?? 0;
+      report(e);
+    });
 }
 
 function togglePick(id: number) {
@@ -144,7 +161,7 @@ async function bulk(run: (tasks: Task[]) => Promise<void>, tasks: Task[]) {
 function openTask(id: number | null) {
   if (id === null) return;
   state.projectPage = null;
-  state.selectedTaskId = id;
+  state.selectedTask = entityKey(server.value, id);
 }
 
 async function removeWorktree(w: Worktree) {
@@ -152,17 +169,18 @@ async function removeWorktree(w: Worktree) {
     `Remove the worktree at ${w.path}? Uncommitted changes there are lost.`,
     { title: 'Remove worktree', kind: 'warning' },
   );
-  if (confirmed) api.removeWorktree(props.projectId, w.path).then(loadWorktrees).catch(report);
+  if (confirmed) api().removeWorktree(projectId.value, w.path).then(loadWorktrees).catch(report);
 }
 
-watch(() => [props.projectId, state.tasksVersion], loadTasks, { immediate: true });
-watch([filter, () => props.projectId], () => (picked.value = new Set()));
+watch(() => [props.projectKey, state.tasksVersion], loadTasks, { immediate: true });
+watch([filter, () => props.projectKey], () => (picked.value = new Set()));
 watch(
-  () => props.projectId,
-  (id) => {
-    api
+  () => props.projectKey,
+  (key) => {
+    const { server: from, id } = parseKey(key);
+    apiFor(from)
       .refreshPrs(id)
-      .then((l) => applyPrList(state, l, id))
+      .then((l) => applyPrList(state, from, l, id))
       .catch(report);
   },
   { immediate: true },
@@ -172,7 +190,7 @@ watch(tab, (t) => {
   if (t === 'settings') loadBranches();
 });
 watch(
-  () => props.projectId,
+  () => props.projectKey,
   () => {
     sizes.value = {};
     branches.value = null;
@@ -214,8 +232,8 @@ watch(
             </Button>
             <Button variant="danger" @click="bulkDeleting = true">Delete</Button>
           </div>
-          <p v-if="state.prErrors[projectId]" class="error">
-            PR status: {{ state.prErrors[projectId] }}
+          <p v-if="state.prErrors[projectKey]" class="error">
+            PR status: {{ state.prErrors[projectKey] }}
           </p>
           <Table :columns="TASK_COLUMNS" :rows="shown" row-key="id" size="sm" hover="clickable">
             <template #header-pick>
@@ -243,9 +261,9 @@ watch(
               >
             </template>
             <template #cell-pr="{ row: t }">
-              <template v-if="state.prs[t.id]"
-                ><PrBadge :pr="state.prs[t.id]!" />
-                <span class="muted">{{ prSummary(state.prs[t.id]!) }}</span></template
+              <template v-if="state.prs[keyOf(t)]"
+                ><PrBadge :pr="state.prs[keyOf(t)]!" />
+                <span class="muted">{{ prSummary(state.prs[keyOf(t)]!) }}</span></template
               >
             </template>
             <template #cell-created="{ row: t }">{{ relativeTime(t.created_at, now) }}</template>
@@ -272,7 +290,7 @@ watch(
       <template #worktrees>
         <div class="body">
           <div v-if="worktrees.some((w) => w.prunable)" class="toolbar">
-            <Button @click="api.pruneWorktrees(projectId).then(loadWorktrees).catch(report)">
+            <Button @click="api().pruneWorktrees(projectId).then(loadWorktrees).catch(report)">
               Prune missing worktrees
             </Button>
           </div>
@@ -298,7 +316,7 @@ watch(
               w.task_ids.length ? w.task_ids.map(taskTitle).join(', ') : '—'
             }}</template>
             <template #cell-actions="{ row: w }">
-              <Button v-if="!w.prunable" @click="revealItemInDir(w.path).catch(report)">
+              <Button v-if="inTauri && !w.prunable" @click="revealItemInDir(w.path).catch(report)">
                 Reveal
               </Button>
               <Button v-if="worktreeActions(w).open" @click="openTask(w.task_ids[0])">
@@ -316,7 +334,7 @@ watch(
           <Field label="Workspace">
             <Select
               v-model="workspaceId"
-              :options="state.workspaces.map((w) => ({ value: w.id, label: w.name }))"
+              :options="serverWorkspaces"
               @update:model-value="moveToWorkspace"
             />
           </Field>
@@ -332,13 +350,6 @@ watch(
               ]"
               :disabled="!branches"
               @update:model-value="setDefaultBase"
-            />
-          </Field>
-          <Field v-if="state.machines.length" label="Default machine">
-            <Select
-              :model-value="project?.default_machine_id ?? 0"
-              :options="machineOptions(state.machines)"
-              @update:model-value="setDefaultMachine"
             />
           </Field>
           <p v-if="staleDefault(branches)" class="muted">

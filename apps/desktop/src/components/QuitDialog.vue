@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Button, Dialog } from '@asterism-dev/lumen';
 import { onMounted, ref } from 'vue';
-import { api, errorMessage } from '../api';
+import { app, errorMessage } from '../api';
 import { toast } from '../store';
 
 defineProps<{ running: number }>();
@@ -19,7 +19,7 @@ function close() {
 async function quit(stopDaemon: boolean) {
   busy.value = true;
   try {
-    await api.quit(stopDaemon);
+    await app.quit(stopDaemon);
   } catch (e) {
     toast(errorMessage(e));
     busy.value = false;

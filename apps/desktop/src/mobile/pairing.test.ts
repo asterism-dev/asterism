@@ -3,6 +3,7 @@ import {
   adoptPairing,
   clearToken,
   loadToken,
+  pairingTarget,
   socketUrl,
   tokenFromPairingInput,
   tokenFromHash,
@@ -79,5 +80,23 @@ describe('tokenFromPairingInput', () => {
     expect(tokenFromPairingInput('')).toBeNull();
     expect(tokenFromPairingInput('not a token!')).toBeNull();
     expect(tokenFromPairingInput('http://host/#/tasks')).toBeNull();
+  });
+});
+
+describe('pairingTarget', () => {
+  it('maps the pairing page to its socket', () => {
+    expect(pairingTarget('https://h/#token=T')).toEqual({ url: 'wss://h/ws', token: 'T' });
+    expect(pairingTarget('http://h:7420/#token=T')).toEqual({ url: 'ws://h:7420/ws', token: 'T' });
+  });
+  it('accepts a bare host', () => {
+    expect(pairingTarget(' mac.ts.net:7420#token=T ')).toEqual({
+      url: 'ws://mac.ts.net:7420/ws',
+      token: 'T',
+    });
+  });
+  it('rejects input without a token', () => {
+    expect(pairingTarget('https://h/')).toBeNull();
+    expect(pairingTarget('https://h/#token=')).toBeNull();
+    expect(pairingTarget('abc_DEF-123')).toBeNull();
   });
 });

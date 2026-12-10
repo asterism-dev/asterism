@@ -2,16 +2,18 @@ import { describe, expect, it } from 'vitest';
 import {
   filterTasks,
   groupProjects,
+  normalizeOrigin,
   relativeTime,
   repoNameError,
-  sortProjects,
+  sortGroups,
+  sidebarGroups,
   sortTasks,
   sourceOwnerRepo,
   targetPath,
   visibilityChoices,
-  workspaceProjects,
+  type SortMode,
 } from './projects';
-import type { ForgeStatus, Project, Task } from './types';
+import type { ForgeStatus, Project, Task, Workspace } from './types';
 
 const status: ForgeStatus = {
   available: true,
@@ -89,7 +91,10 @@ const proj = (id: number, name: string, created_at: number): Project => ({
   created_at,
   default_base: null,
   workspace_id: 1,
+  origin_url: null,
+  server: 'home',
 });
+const solo = (p: Project) => ({ key: `${p.id}`, home: p, members: [p] });
 const tsk = (
   id: number,
   project_id: number,
@@ -109,6 +114,7 @@ const tsk = (
   archived: false,
   created_at,
   last_activity_at,
+  server: 'home',
 });
 
 describe('sorting', () => {
@@ -128,9 +134,11 @@ describe('sorting', () => {
   });
 
   it('sorts projects by their most active task, falling back to creation', () => {
-    expect(ids(sortProjects(projects, tasks, 'alphabetical'))).toEqual([2, 3, 1]);
-    expect(ids(sortProjects(projects, tasks, 'activity'))).toEqual([1, 2, 3]);
-    expect(ids(sortProjects(projects, tasks, 'added'))).toEqual([3, 2, 1]);
+    const sorted = (mode: SortMode) =>
+      sortGroups(projects.map(solo), tasks, mode).map((g) => g.home!.id);
+    expect(sorted('alphabetical')).toEqual([2, 3, 1]);
+    expect(sorted('activity')).toEqual([1, 2, 3]);
+    expect(sorted('added')).toEqual([3, 2, 1]);
   });
 });
 
@@ -143,14 +151,14 @@ describe('filterTasks', () => {
   const ids = (items: Task[] | null) => items?.map((t) => t.id) ?? null;
 
   it('keeps all tasks without a query or when the project name matches', () => {
-    expect(ids(filterTasks(proj(1, 'web', 0), tasks, ' '))).toEqual([1, 2]);
-    expect(ids(filterTasks(proj(1, 'Website', 0), tasks, 'site'))).toEqual([1, 2]);
+    expect(ids(filterTasks(solo(proj(1, 'web', 0)), tasks, ' '))).toEqual([1, 2]);
+    expect(ids(filterTasks(solo(proj(1, 'Website', 0)), tasks, 'site'))).toEqual([1, 2]);
   });
 
   it('matches task titles and branches case-insensitively and hides projects without hits', () => {
-    expect(ids(filterTasks(proj(1, 'web', 0), tasks, 'Login'))).toEqual([1, 2]);
-    expect(ids(filterTasks(proj(1, 'web', 0), tasks, 'docs'))).toEqual([2]);
-    expect(filterTasks(proj(2, 'api', 0), tasks, 'login')).toBeNull();
+    expect(ids(filterTasks(solo(proj(1, 'web', 0)), tasks, 'Login'))).toEqual([1, 2]);
+    expect(ids(filterTasks(solo(proj(1, 'web', 0)), tasks, 'docs'))).toEqual([2]);
+    expect(filterTasks(solo(proj(2, 'api', 0)), tasks, 'login')).toBeNull();
   });
 });
 
@@ -174,20 +182,84 @@ describe('workspace grouping', () => {
   const projects = [inWs(1, 'p1name', 1), inWs(2, 'p2name', 1), inWs(3, 'p3name', 2)];
   const tasks = [tsk(1, 1, 'a', 1, 1), tsk(2, 3, 'b', 1, 1)];
 
+  const rows = (ws: number) => sidebarGroups(projects, [], ws);
+
   it('limits projects to a workspace', () => {
-    expect(workspaceProjects(projects, 2).map((x) => x.id)).toEqual([3]);
+    expect(rows(2).map((g) => g.home?.id)).toEqual([3]);
   });
 
   it('splits a workspace into active and idle projects', () => {
-    const g = groupProjects(projects, tasks, 1, '', 'added');
+    const g = groupProjects(rows(1), tasks, '', 'added');
     expect(g.active.map((x) => x.project.id)).toEqual([1]);
     expect(g.idle.map((x) => x.project.id)).toEqual([2]);
   });
 
   it('search finds idle projects of the workspace only', () => {
-    const g = groupProjects(projects, tasks, 1, 'p2name', 'added');
+    const g = groupProjects(rows(1), tasks, 'p2name', 'added');
     expect(g.active.map((x) => x.project.id)).toEqual([2]);
     expect(g.idle).toEqual([]);
-    expect(groupProjects(projects, tasks, 1, 'p3name', 'added').active).toEqual([]);
+    expect(groupProjects(rows(1), tasks, 'p3name', 'added').active).toEqual([]);
+  });
+});
+
+describe('normalizeOrigin', () => {
+  it('normalizeOrigin treats ssh and https as one repo', () => {
+    for (const url of [
+      'git@github.com:o/r.git',
+      'https://github.com/o/r',
+      'https://github.com/o/r.git/',
+      'ssh://git@github.com/o/r',
+    ])
+      expect(normalizeOrigin(url)).toBe('github.com/o/r');
+  });
+
+  it('lowercases the host only and keeps the port', () => {
+    expect(normalizeOrigin('https://GitHub.com/Org/Repo')).toBe('github.com/Org/Repo');
+    expect(normalizeOrigin('ssh://git@host:2222/o/r.git')).toBe('host:2222/o/r');
+  });
+
+  it('null stays null', () => {
+    expect(normalizeOrigin(null)).toBeNull();
+  });
+});
+
+describe('sidebarGroups', () => {
+  const ws = (id: number, name: string, server = 'home', position = id): Workspace => ({
+    id,
+    server,
+    name,
+    label: name,
+    position,
+    repos: '',
+    worktrees: '',
+    color: '',
+  });
+  const at = (p: Project, over: Partial<Project>): Project => ({ ...p, ...over });
+  const workspaces = [ws(1, 'main'), ws(2, 'infra'), ws(1, 'infra', 'b'), ws(2, 'other', 'b')];
+
+  it('sidebarGroups merges remote projects by origin', () => {
+    const home = at(proj(1, 'asterism', 0), { origin_url: 'git@github.com:o/asterism.git' });
+    const remote = at(proj(1, 'asterism', 0), {
+      server: 'b',
+      workspace_id: 2,
+      origin_url: 'https://github.com/o/asterism',
+    });
+    const groups = sidebarGroups([remote, home], workspaces, 1);
+    expect(groups).toEqual([{ key: 'github.com/o/asterism', home, members: [home, remote] }]);
+  });
+
+  it('sidebarGroups places remote-only projects by workspace name', () => {
+    const infra = at(proj(5, 'tools', 0), { server: 'b', workspace_id: 1 });
+    const other = at(proj(6, 'misc', 0), { server: 'b', workspace_id: 2 });
+    const keys = (active: number) =>
+      sidebarGroups([infra, other], workspaces, active).map((g) => g.key);
+    expect(keys(2)).toEqual(['b/5']);
+    expect(keys(1)).toEqual(['b/6']);
+  });
+
+  it('keeps home projects with one origin apart', () => {
+    const a = at(proj(1, 'r', 0), { origin_url: 'https://github.com/o/r' });
+    const copy = at(proj(2, 'r', 0), { origin_url: 'https://github.com/o/r' });
+    expect(sidebarGroups([a, copy], workspaces, 1).map((g) => g.members)).toEqual([[a], [copy]]);
   });
 });

@@ -13,7 +13,11 @@ export function taskState(
 ): 'archived' | SessionStatus | 'no sessions' {
   if (task.archived) return 'archived';
   return (
-    aggregate(sessions.filter((s) => s.task_id === task.id).map((s) => s.status)) ?? 'no sessions'
+    aggregate(
+      sessions
+        .filter((s) => s.server === task.server && s.task_id === task.id)
+        .map((s) => s.status),
+    ) ?? 'no sessions'
   );
 }
 

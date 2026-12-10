@@ -3,41 +3,25 @@ import { Button, Switch } from '@asterism-dev/lumen';
 import { ChevronRight, Ellipsis } from '@lucide/vue';
 import { computed, onMounted, ref } from 'vue';
 import { api, errorMessage } from '../api';
-import { canUpdateMachine, machineStatusLine, machineTaskList, providerLabel } from '../machines';
-import { leaveSettings } from '../settingsGuard';
-import { showMenu, state, taskStatus, toast } from '../store';
-import type { Machine, PluginInfo, Task } from '../types';
+import { canUpdateMachine, machineStatusLine, providerLabel } from '../machines';
+import { showMenu, toast } from '../store';
+import type { IntegrationInfo, Machine } from '../types';
 import MachineDot from './MachineDot.vue';
 
 const props = defineProps<{ machine: Machine; updating: boolean }>();
 const emit = defineEmits<{ back: []; update: []; remove: []; forget: [] }>();
 
-const tasks = computed(() => machineTaskList(props.machine, state.tasks));
 const status = computed(() => props.machine.status);
 const needsRetry = computed(
   () => status.value.state !== 'ready' && status.value.state !== 'connecting',
 );
-const plugins = ref<PluginInfo[]>([]);
+const integrations = ref<IntegrationInfo[]>([]);
 onMounted(() => {
-  api.plugins().then(
-    (l) => (plugins.value = l),
+  api.integrations().then(
+    (l) => (integrations.value = l),
     () => {},
   );
 });
-const agents = computed(() => status.value.agents ?? []);
-
-const projectName = (t: Task) => state.projects.find((p) => p.id === t.project_id)?.name;
-const taskLine = (t: Task) => [projectName(t), taskStatus(state, t.id)].filter(Boolean).join(' · ');
-
-function openTask(t: Task) {
-  leaveSettings()
-    .then((left) => {
-      if (!left) return;
-      state.projectPage = null;
-      state.selectedTaskId = t.id;
-    })
-    .catch((e) => toast(errorMessage(e)));
-}
 
 function menu(e: MouseEvent) {
   showMenu(e, [
@@ -76,9 +60,10 @@ function menu(e: MouseEvent) {
         >
       </div>
       <p v-if="status.error" class="error">{{ status.error }}</p>
+      <p v-if="status.server_id" class="muted">Server {{ status.server_id }}</p>
       <div v-if="machine.provider" class="line">
         <span class="grow muted"
-          >Provider: {{ providerLabel(plugins, machine.provider.provider) }}</span
+          >Provider: {{ providerLabel(integrations, machine.provider.provider) }}</span
         >
         <template v-if="machine.provider.owned">
           <label for="delete-with-tasks">Delete VM with its last task</label>
@@ -104,26 +89,7 @@ function menu(e: MouseEvent) {
         <span v-else-if="status.state === 'ready'">✓ Up to date</span>
         <span v-else class="muted">Known once connected</span>
       </div>
-    </section>
-    <section class="card">
-      <h4>Agents</h4>
-      <div v-if="agents.length" class="line agents">
-        <span v-for="a in agents" :key="a.name">
-          {{ a.display_name || a.name }} <template v-if="a.available">✓</template>
-          <span v-else class="muted">– not installed</span>
-        </span>
-      </div>
-      <span v-else class="muted">Shown once connected</span>
-    </section>
-    <section class="card">
-      <h4>Tasks on this machine</h4>
-      <button v-for="t in tasks" :key="t.id" type="button" class="task" @click="openTask(t)">
-        <span class="grow"
-          >{{ t.title }} <span class="muted">{{ taskLine(t) }}</span></span
-        >
-        <ChevronRight :size="14" />
-      </button>
-      <span v-if="!tasks.length" class="muted">No active tasks</span>
+      <p v-if="status.service" class="muted">Runs as a {{ status.service }} service</p>
     </section>
   </div>
 </template>
@@ -173,25 +139,7 @@ h3 {
   align-items: center;
   gap: 8px;
 }
-.agents {
-  gap: 16px;
-}
 .grow {
   flex: 1;
-}
-.task {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  padding: 4px 0;
-  background: none;
-  border: none;
-  font: inherit;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.task:hover {
-  background: var(--select);
 }
 </style>
