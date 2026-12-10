@@ -2032,6 +2032,10 @@ impl Daemon {
         let due = self.store().archived_due(now - i64::from(hours) * 3600)?;
         for task in due {
             if task.project_id.is_none() {
+                // Scratch tasks own nothing on disk; deletion only drops the rows.
+                if let Err(e) = self.delete_task(task.id, false).await {
+                    eprintln!("asterismd: archive cleanup of task {} failed: {e}", task.id);
+                }
                 continue;
             }
             let check = match self.delete_check(task.id).await {

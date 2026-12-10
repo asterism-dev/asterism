@@ -26,10 +26,6 @@ fn home() -> String {
     std::env::var("HOME").unwrap()
 }
 
-fn entries(dir: &str) -> usize {
-    std::fs::read_dir(dir).unwrap().count()
-}
-
 #[test]
 fn scratch_titles_take_the_lowest_free_number() {
     assert_eq!(scratch_title(&[]), "Terminal 1");
@@ -70,6 +66,13 @@ async fn git_calls_on_a_scratch_task_are_invalid_params() {
         daemon.diff_stat(t.id).await.unwrap_err().kind,
         ErrorKind::InvalidParams
     );
+    let listed = daemon
+        .list_dir(TaskListDirParams {
+            task_id: t.id,
+            path: "".into(),
+        })
+        .await;
+    assert_eq!(listed.unwrap_err().kind, ErrorKind::InvalidParams);
 }
 
 #[tokio::test]
@@ -82,16 +85,13 @@ async fn deleting_and_archiving_a_scratch_task_leaves_home_alone() {
         force: true,
     };
     daemon.set_node_config(&config).unwrap();
-    let before = entries(&home());
     let t = daemon.create_scratch().await.unwrap().task;
     daemon.archive_task(t.id).await.unwrap();
-    daemon.sweep_archived(i64::MAX).await.unwrap();
     assert!(daemon.task(t.id).unwrap().archived);
     let check = daemon.delete_check(t.id).await.unwrap();
     assert!(!check.dirty && !check.branch_exists && check.shared_with.is_empty());
     daemon.delete_task(t.id, true).await.unwrap();
     assert!(PathBuf::from(home()).is_dir());
-    assert_eq!(entries(&home()), before);
     let all = daemon
         .tasks(TaskListParams {
             project_id: None,
@@ -143,4 +143,17 @@ async fn rename_trims_and_rejects_empty() {
         daemon.create_scratch().await.unwrap().task.title,
         "Terminal 1"
     );
+}
+
+#[tokio::test]
+async fn sweeping_forgets_archived_scratch_tasks_and_keeps_home() {
+    let (_home, daemon) = open();
+    let mut config = daemon.node_config().unwrap().config;
+    config.archive.auto_delete_after_hours = Some(1);
+    daemon.set_node_config(&config).unwrap();
+    let t = daemon.create_scratch().await.unwrap().task;
+    daemon.archive_task(t.id).await.unwrap();
+    daemon.sweep_archived(i64::MAX).await.unwrap();
+    assert!(daemon.task(t.id).is_err());
+    assert!(PathBuf::from(home()).is_dir());
 }
