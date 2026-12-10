@@ -37,11 +37,19 @@ async function pair(url: string) {
 
 async function scan() {
   error.value = '';
+  busy.value = true;
+  let url: string;
   try {
-    await pair(await scanPairingUrl());
+    url = await scanPairingUrl();
   } catch (e) {
-    error.value = errorMessage(e);
+    const message = errorMessage(e);
+    // The scanner plugin rejects with a bare "cancelled" when the user backs out.
+    error.value = /cancel/i.test(message) ? 'Scan cancelled' : message;
+    return;
+  } finally {
+    busy.value = false;
   }
+  await pair(url);
 }
 
 async function remove(c: ServerConn) {

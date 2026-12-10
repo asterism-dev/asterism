@@ -22,7 +22,7 @@ import {
   vmOptionsDraft,
   vmOptionsPayload,
 } from '../machines';
-import { desktopApp, nativeMobile } from '../platform';
+import { desktopApp } from '../platform';
 import type { SettingsDraft } from '../settingsForm';
 import { leaveSettings } from '../settingsGuard';
 import { matchAction } from '../shortcuts';
@@ -94,7 +94,6 @@ const hasOrigin = computed(() => !!findProject(state, projectKey.value)?.origin_
 const serverOptions = computed(() =>
   serverList()
     .filter(({ entry }) => entry.id !== project.value.server)
-    .filter(({ entry }) => !(nativeMobile && entry.id === homeServer()))
     .map(({ entry }) => {
       const hibernated = managedState(entry.id) === 'hibernated';
       const name = entry.id === homeServer() ? 'This computer' : entry.name || entry.id;
