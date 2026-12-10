@@ -14,8 +14,8 @@ use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{
     method, Event, Machine, MachineForgetResult, MachinePairResult, MachineProvider,
     MachineSessionRef, MachineState, MachineStatus, MachineTestResult, MachineUpdatePreview,
-    RemoteDevice, RemoteDeviceAddParams, RemoteDeviceIdParams, RemotePairing, RemoteStatus, Session,
-    SessionListParams, SessionStatus, Task, TaskListParams,
+    RemoteDevice, RemoteDeviceAddParams, RemoteDeviceIdParams, RemotePairing, RemoteStatus,
+    Session, SessionListParams, SessionStatus, Task, TaskListParams,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -374,13 +374,18 @@ impl Machines {
             .call_awake(id, timeout, method::REMOTE_DEVICE_LIST, Value::Null)
             .await?;
         for device in devices.into_iter().filter(|d| {
-            minted.contains(&d.id) && d.name == name && d.last_seen_at.is_none() && d.connections == 0
+            minted.contains(&d.id)
+                && d.name == name
+                && d.last_seen_at.is_none()
+                && d.connections == 0
         }) {
             self.call_awake::<_, Value>(
                 id,
                 timeout,
                 method::REMOTE_DEVICE_REMOVE,
-                RemoteDeviceIdParams { device_id: device.id },
+                RemoteDeviceIdParams {
+                    device_id: device.id,
+                },
             )
             .await?;
             daemon.store().remove_machine_device(id, device.id)?;
