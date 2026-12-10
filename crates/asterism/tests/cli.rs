@@ -594,6 +594,21 @@ fn server_setup_enables_remote_and_prints_pairing_url() {
 }
 
 #[test]
+fn server_setup_prints_json_urls() {
+    let installed = Installed::new();
+    let out = installed
+        .command(&["--json", "server", "setup", "--no-service"])
+        .output()
+        .unwrap();
+    let urls = json_stdout(&out);
+    let urls = urls.as_array().unwrap();
+    assert!(!urls.is_empty());
+    assert!(urls
+        .iter()
+        .all(|u| u.as_str().unwrap().contains("/#token=")));
+}
+
+#[test]
 fn server_setup_is_idempotent() {
     let installed = Installed::new();
     let first = String::from_utf8_lossy(&installed.setup().stdout).into_owned();

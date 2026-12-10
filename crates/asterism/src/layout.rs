@@ -17,7 +17,6 @@ pub fn systemd_unit(home: &str) -> String {
     )
 }
 
-/// Managed installs pass `$HOME` as `user_home`: the unquoted heredoc that writes the plist expands it on the machine.
 pub fn launchd_plist(home: &str, user_home: &Path) -> String {
     let user_home = user_home.display();
     format!(
@@ -43,7 +42,12 @@ pub fn remote_config_untouched(config: &RemoteConfig) -> bool {
 /// Installs and starts the server in `$HOME/$1` as a user service; prints `systemd`, `launchd` or `none`, then `nolinger` if lingering is off.
 pub fn service_install_script(home: &str) -> String {
     let unit = systemd_unit(home);
-    let plist = launchd_plist(home, Path::new("$HOME"));
+    // Home paths go in as "$h" arguments to printf, so nothing in them is expanded by the shell.
+    let plist = launchd_plist("\u{1e}", Path::new("\u{1f}"))
+        .split("\u{1f}/\u{1e}")
+        .map(|piece| format!("'{}'", piece.replace('\'', r"'\''")))
+        .collect::<Vec<_>>()
+        .join(r#" "$h" "#);
     // Started only while no daemon listens (a second one would crash-loop on the lock); waits so `attach` cannot race it.
     format!(
         r#"h="$HOME/$1"
@@ -51,9 +55,7 @@ wait_socket() {{ i=0; while [ ! -S "$h/asterismd.sock" ] && [ $i -lt 150 ]; do s
 if [ "$(uname -s)" = Darwin ]; then
   p="$HOME/Library/LaunchAgents/{SERVICE_LABEL}.plist"
   mkdir -p "$HOME/Library/LaunchAgents"
-  cat > "$p" <<EOF
-{plist}
-EOF
+  {{ printf %s {plist}; echo; }} > "$p"
   u=$(id -u)
   if ! launchctl print "gui/$u/{SERVICE_LABEL}" >/dev/null 2>&1 && ! launchctl print "user/$u/{SERVICE_LABEL}" >/dev/null 2>&1 && [ ! -S "$h/asterismd.sock" ]; then
     launchctl bootstrap "gui/$u" "$p" 2>/dev/null || launchctl bootstrap "user/$u" "$p" || exit 1
@@ -81,7 +83,7 @@ fi"#
 mod tests {
     use std::path::Path;
 
-    use super::{install_key, launchd_plist, systemd_unit};
+    use super::{install_key, launchd_plist, service_install_script, systemd_unit};
 
     const KEY_AA_BB: &str = "fa0dafbf43f1f551";
 
@@ -118,6 +120,24 @@ mod tests {
         assert!(
             plist.contains("<string>$HOME/.asterism/bin/current/asterismd</string>"),
             "{plist}"
+        );
+    }
+
+    #[test]
+    fn service_script_writes_plist_without_expanding_home() {
+        let home = ".a $(touch x)`y`'\\";
+        let script = service_install_script(home);
+        let start = script.find("{ printf").unwrap();
+        let end = script.find(r#" > "$p""#).unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(r#"h="/u/$1"; {}"#, &script[start..end]))
+            .args(["sh", home])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            launchd_plist(home, Path::new("/u")) + "\n"
         );
     }
 }

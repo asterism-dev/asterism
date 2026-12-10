@@ -89,31 +89,53 @@ async fn setup(name: Option<String>, no_service: bool, json: bool) -> Result<(),
     let pairing: RemotePairing = client
         .call(method::REMOTE_DEVICE_ADD, RemoteDeviceAddParams { name })
         .await?;
-    // A specific bind or Tailscale serve has exactly one reachable URL, which the daemon already built.
-    let urls = if bound.ip().is_unspecified() {
-        let token = pairing
-            .pairing_url
-            .split_once("#token=")
-            .map(|(_, token)| token)
-            .unwrap_or_default();
-        let interfaces: Vec<RemoteInterface> =
-            client.call(method::REMOTE_INTERFACES, Value::Null).await?;
-        interfaces
-            .iter()
-            .filter_map(|i| i.address.parse::<IpAddr>().ok())
-            .filter(|ip| ip.is_ipv4() == bound.is_ipv4() && is_routable(*ip))
-            .map(|ip| {
-                format!(
-                    "http://{}/#token={token}",
-                    SocketAddr::new(ip, bound.port())
-                )
-            })
-            .collect()
+    let interfaces: Vec<RemoteInterface> = if bound.ip().is_unspecified() {
+        client.call(method::REMOTE_INTERFACES, Value::Null).await?
     } else {
-        vec![pairing.pairing_url]
+        Vec::new()
     };
+    let urls = pairing_urls(bound, &interfaces, pairing.pairing_url).map_err(invalid)?;
     print(json, &urls, || urls.join("\n"));
     Ok(())
+}
+
+/// One URL per routable interface for an unspecified bind; otherwise, or without such an interface, the daemon's own URL.
+fn pairing_urls(
+    bound: SocketAddr,
+    interfaces: &[RemoteInterface],
+    pairing_url: String,
+) -> Result<Vec<String>, String> {
+    // A specific bind or Tailscale serve has exactly one reachable URL, which the daemon already built.
+    if !bound.ip().is_unspecified() {
+        return Ok(vec![pairing_url]);
+    }
+    let token = pairing_url
+        .split_once("#token=")
+        .map(|(_, token)| token)
+        .filter(|token| !token.is_empty())
+        .ok_or("the server returned a pairing URL without a token")?;
+    let urls: Vec<String> = interfaces
+        .iter()
+        .filter_map(|i| i.address.parse::<IpAddr>().ok())
+        .filter(|ip| ip.is_ipv4() == bound.is_ipv4() && is_routable(*ip))
+        .map(|ip| {
+            format!(
+                "http://{}/#token={token}",
+                SocketAddr::new(ip, bound.port())
+            )
+        })
+        .collect();
+    if !urls.is_empty() {
+        return Ok(urls);
+    }
+    let host = pairing_url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split_once('/'))
+        .and_then(|(host, _)| host.parse::<SocketAddr>().ok());
+    if host.is_some_and(|a| a.ip().is_unspecified()) {
+        return Err("no network interface to pair over".into());
+    }
+    Ok(vec![pairing_url])
 }
 
 /// The key of the install this CLI runs from, if it is `<home>/bin/<key>/asterism`.
@@ -136,13 +158,9 @@ fn point_current(bin: &Path, key: &str) -> std::io::Result<()> {
 }
 
 fn install_service(paths: &Paths) -> Result<(), ClientError> {
-    let user_home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let home = paths
-        .home
-        .strip_prefix(&user_home)
-        .ok()
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .and_then(|user_home| paths.home.strip_prefix(user_home).ok())
         .and_then(Path::to_str)
         .filter(|h| !h.is_empty())
         .ok_or_else(|| {
@@ -209,4 +227,61 @@ fn remote_port() -> u16 {
         return port;
     }
     REMOTE_PORT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pairing_urls;
+    use asterism_proto::types::RemoteInterface;
+
+    fn interface(address: &str, tailscale: bool) -> RemoteInterface {
+        RemoteInterface {
+            name: "x".into(),
+            address: address.into(),
+            tailscale,
+        }
+    }
+
+    #[test]
+    fn pairing_urls_list_routable_interfaces_of_the_bound_family() {
+        let interfaces = [
+            interface("100.64.0.1", true),
+            interface("127.0.0.1", false),
+            interface("fe80::1", false),
+            interface("192.168.1.2", false),
+            interface("0.0.0.0", false),
+        ];
+        let urls = pairing_urls(
+            "0.0.0.0:7420".parse().unwrap(),
+            &interfaces,
+            "http://100.64.0.1:7420/#token=t".into(),
+        );
+        assert_eq!(
+            urls.unwrap(),
+            [
+                "http://100.64.0.1:7420/#token=t",
+                "http://192.168.1.2:7420/#token=t"
+            ]
+        );
+    }
+
+    #[test]
+    fn pairing_urls_fall_back_to_the_daemon_url() {
+        let loopback = [interface("127.0.0.1", false)];
+        let any = "0.0.0.0:7420".parse().unwrap();
+        assert_eq!(
+            pairing_urls(
+                "127.0.0.1:7420".parse().unwrap(),
+                &[],
+                "http://127.0.0.1:7420/#token=t".into()
+            )
+            .unwrap(),
+            ["http://127.0.0.1:7420/#token=t"]
+        );
+        assert_eq!(
+            pairing_urls(any, &loopback, "http://0.0.0.0:7420/#token=t".into()).unwrap_err(),
+            "no network interface to pair over"
+        );
+        assert!(pairing_urls(any, &loopback, "http://0.0.0.0:7420/".into()).is_err());
+    }
 }
