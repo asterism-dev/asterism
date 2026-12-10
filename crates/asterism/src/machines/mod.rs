@@ -14,7 +14,7 @@ use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::{
     method, Event, Machine, MachineForgetResult, MachinePairResult, MachineProvider,
     MachineSessionRef, MachineState, MachineStatus, MachineTestResult, MachineUpdatePreview,
-    RemoteDeviceAddParams, RemoteDeviceIdParams, RemotePairing, RemoteStatus, Session,
+    RemoteDevice, RemoteDeviceAddParams, RemoteDeviceIdParams, RemotePairing, RemoteStatus, Session,
     SessionListParams, SessionStatus, Task, TaskListParams,
 };
 use serde::de::DeserializeOwned;
@@ -339,6 +339,7 @@ impl Machines {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
+        self.drop_unused_devices(id, name, timeout).await?;
         let pairing: RemotePairing = self
             .call_awake(
                 id,
@@ -363,6 +364,28 @@ impl Machines {
             url: format!("http://{}:{port}/#token={token}", pairing_host(&host)),
             server_id: machine.status.server_id,
         })
+    }
+
+    /// A pairing that never connected (a failed or abandoned attempt) would otherwise linger as a device.
+    async fn drop_unused_devices(&self, id: i64, name: &str, timeout: Duration) -> Result<()> {
+        let daemon = self.daemon()?;
+        let minted = daemon.store().machine_devices(id)?;
+        let devices: Vec<RemoteDevice> = self
+            .call_awake(id, timeout, method::REMOTE_DEVICE_LIST, Value::Null)
+            .await?;
+        for device in devices.into_iter().filter(|d| {
+            minted.contains(&d.id) && d.name == name && d.last_seen_at.is_none() && d.connections == 0
+        }) {
+            self.call_awake::<_, Value>(
+                id,
+                timeout,
+                method::REMOTE_DEVICE_REMOVE,
+                RemoteDeviceIdParams { device_id: device.id },
+            )
+            .await?;
+            daemon.store().remove_machine_device(id, device.id)?;
+        }
+        Ok(())
     }
 
     /// Best effort: an unreachable server keeps the devices, whose rows go with the machine anyway.

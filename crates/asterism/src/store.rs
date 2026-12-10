@@ -948,6 +948,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn remove_machine_device(&self, machine_id: i64, device_id: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM machine_devices WHERE machine_id = ?1 AND device_id = ?2",
+            [machine_id, device_id],
+        )?;
+        Ok(())
+    }
+
     pub fn machine_devices(&self, machine_id: i64) -> rusqlite::Result<Vec<i64>> {
         let mut stmt = self.conn.prepare(
             "SELECT device_id FROM machine_devices WHERE machine_id = ?1 ORDER BY device_id",

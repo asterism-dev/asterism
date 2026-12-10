@@ -1875,6 +1875,30 @@ async fn pair_asks_to_update_a_busy_machine() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn pair_replaces_its_own_unused_devices_only() {
+    let (d, fake) = start_with_fake_ssh().await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    let _: RemotePairing = machine_client(&fake)
+        .await
+        .call(
+            method::REMOTE_DEVICE_ADD,
+            RemoteDeviceAddParams {
+                name: "phone".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    pair(&d, m.id).await;
+    pair(&d, m.id).await;
+
+    let devices = managed_devices(&fake).await;
+    assert_eq!(devices.len(), 2, "{devices:?}");
+    assert!(devices.iter().all(|dev| dev.name == "phone"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn remove_revokes_minted_devices() {
     let (d, fake) = start_with_fake_ssh().await;
     let m = add_machine(&d, "vm").await;
