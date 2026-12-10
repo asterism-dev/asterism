@@ -42,6 +42,8 @@ const INCOMPATIBLE: &str = "incompatible version";
 pub(crate) struct Settings {
     pub ssh_bin: PathBuf,
     pub bins_dir: Option<PathBuf>,
+    pub web_dir: Option<PathBuf>,
+    pub host_name: String,
     pub health_interval: Duration,
     pub health_timeout: Duration,
     pub backoff_max: Duration,
@@ -406,6 +408,12 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
         if !service_first {
             install_service(shared, &ssh, &mut notes).await;
         }
+        if let Err(e) =
+            install::write_managed_marker(&ssh, home, &settings.host_name, settings.open_deadline)
+                .await
+        {
+            notes.push(format!("marking the server as managed failed: {e}"));
+        }
         let mut update_available = link.protocol != PROTO_VERSION;
         if hello.role == Role::Machine || !runs_from(&hello.exe, &key) {
             let sessions = tokio::time::timeout(
@@ -573,9 +581,17 @@ async fn ensure_installed(
         .or_default()
         .clone();
     let _installing = guard.lock().await;
-    install::ensure_installed(ssh, home, platform, bins_dir, settings.open_deadline)
-        .await
-        .map_err(install_failure)
+    let web_dir = settings.web_dir.as_deref().filter(|dir| dir.is_dir());
+    install::ensure_installed(
+        ssh,
+        home,
+        platform,
+        bins_dir,
+        web_dir,
+        settings.open_deadline,
+    )
+    .await
+    .map_err(install_failure)
 }
 
 async fn install_service(shared: &Shared, ssh: &Ssh, notes: &mut Vec<String>) {

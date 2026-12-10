@@ -13,6 +13,7 @@ pub mod git;
 pub mod hibernate;
 pub mod integration_settings;
 pub mod integrations;
+pub mod layout;
 pub mod login_path;
 pub mod machines;
 pub mod node_settings;

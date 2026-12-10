@@ -127,12 +127,26 @@ impl Default for DaemonOptions {
     }
 }
 
-/// Inside `asterism.app` the daemon sits in `Contents/MacOS`, the mobile app in `Contents/Resources/mobile`.
+fn host_name(node_name: Option<&str>) -> String {
+    node_name.map_or_else(
+        || gethostname::gethostname().to_string_lossy().into_owned(),
+        str::to_string,
+    )
+}
+
 fn default_mobile_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("ASTERISM_MOBILE_DIR") {
         return Some(dir.into());
     }
-    let exe = std::env::current_exe().ok()?;
+    mobile_dir_for(&std::env::current_exe().ok()?)
+}
+
+/// A `web` dir next to the daemon (installs, dev builds), else inside `asterism.app` where the daemon sits in `Contents/MacOS` and the mobile app in `Contents/Resources/mobile`.
+fn mobile_dir_for(exe: &Path) -> Option<PathBuf> {
+    let beside = exe.parent()?.join("web");
+    if beside.join("mobile.html").is_file() {
+        return Some(beside);
+    }
     Some(exe.parent()?.parent()?.join("Resources").join("mobile"))
 }
 
@@ -228,6 +242,8 @@ impl Daemon {
                 crate::machines::conn::Settings {
                     ssh_bin: options.ssh_bin.clone(),
                     bins_dir: options.machine_bins_dir.clone(),
+                    web_dir: options.mobile_dir.clone(),
+                    host_name: host_name(options.node_name.as_deref()),
                     health_interval: options.machine_health_interval,
                     health_timeout: options.machine_health_timeout,
                     backoff_max: options.machine_backoff_max,
@@ -423,11 +439,7 @@ impl Daemon {
             daemon_version: env!("CARGO_PKG_VERSION").into(),
             daemon_build: asterism_proto::BUILD_ID.into(),
             pid: std::process::id(),
-            hostname: self
-                .options
-                .node_name
-                .clone()
-                .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned()),
+            hostname: host_name(self.options.node_name.as_deref()),
             os: std::env::consts::OS.into(),
             agents: self.agent_infos(),
             role: role(),
@@ -3541,6 +3553,19 @@ fn proto_version() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_dir_prefers_web_next_to_exe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("bin/asterismd");
+        assert_eq!(
+            mobile_dir_for(&exe),
+            Some(tmp.path().join("Resources/mobile"))
+        );
+        std::fs::create_dir_all(tmp.path().join("bin/web")).unwrap();
+        std::fs::write(tmp.path().join("bin/web/mobile.html"), "").unwrap();
+        assert_eq!(mobile_dir_for(&exe), Some(tmp.path().join("bin/web")));
+    }
 
     #[test]
     fn session_name_prefixes_a_missing_issue_key() {

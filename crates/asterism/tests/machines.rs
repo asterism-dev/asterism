@@ -245,9 +245,16 @@ async fn install_uploads_binaries_once_into_a_home_with_spaces() {
     assert!(fake.home().to_string_lossy().contains(' '));
     let ssh = fake.ssh("vm");
     let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let first = install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
-        .await
-        .unwrap();
+    let first = install::ensure_installed(
+        &ssh,
+        ".asterism",
+        &platform,
+        &fake.bins_dir(),
+        None,
+        DEADLINE,
+    )
+    .await
+    .unwrap();
     let dir = fake.home().join(".asterism/bin").join(&first.key);
     assert!(dir.join("asterismd").is_file() && dir.join("asterism").is_file());
     assert_eq!(
@@ -258,10 +265,16 @@ async fn install_uploads_binaries_once_into_a_home_with_spaces() {
         .unwrap()
         .modified()
         .unwrap();
-    let second =
-        install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
-            .await
-            .unwrap();
+    let second = install::ensure_installed(
+        &ssh,
+        ".asterism",
+        &platform,
+        &fake.bins_dir(),
+        None,
+        DEADLINE,
+    )
+    .await
+    .unwrap();
     assert_eq!(first.key, second.key);
     assert_eq!(
         mtime,
@@ -277,18 +290,31 @@ async fn changed_cli_is_uploaded_again() {
     let fake = FakeSsh::new();
     let ssh = fake.ssh("vm");
     let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let first = install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
-        .await
-        .unwrap();
+    let first = install::ensure_installed(
+        &ssh,
+        ".asterism",
+        &platform,
+        &fake.bins_dir(),
+        None,
+        DEADLINE,
+    )
+    .await
+    .unwrap();
     let cli = fake.bins_dir().join(host_platform()).join("asterism");
     let mut changed = std::fs::read(&cli).unwrap();
     changed.push(0);
     std::fs::remove_file(&cli).unwrap();
     std::fs::write(&cli, &changed).unwrap();
-    let second =
-        install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
-            .await
-            .unwrap();
+    let second = install::ensure_installed(
+        &ssh,
+        ".asterism",
+        &platform,
+        &fake.bins_dir(),
+        None,
+        DEADLINE,
+    )
+    .await
+    .unwrap();
     assert_ne!(first.key, second.key);
     let dir = fake.home().join(".asterism/bin").join(&second.key);
     assert_eq!(std::fs::read(dir.join("asterism")).unwrap(), changed);
@@ -300,7 +326,7 @@ async fn install_fails_without_binaries_for_the_platform() {
     let empty = tempfile::tempdir().unwrap();
     let ssh = fake.ssh("vm");
     let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let err = install::ensure_installed(&ssh, ".asterism", &platform, empty.path(), DEADLINE)
+    let err = install::ensure_installed(&ssh, ".asterism", &platform, empty.path(), None, DEADLINE)
         .await
         .unwrap_err();
     assert!(matches!(err, InstallError::MissingBinaries(_)));
@@ -322,15 +348,29 @@ async fn interrupted_install_is_uploaded_again() {
     let fake = FakeSsh::new();
     let ssh = fake.ssh("vm");
     let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let first = install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
-        .await
-        .unwrap();
+    let first = install::ensure_installed(
+        &ssh,
+        ".asterism",
+        &platform,
+        &fake.bins_dir(),
+        None,
+        DEADLINE,
+    )
+    .await
+    .unwrap();
     let dir = fake.home().join(".asterism/bin").join(&first.key);
     std::fs::remove_file(dir.join("ok")).unwrap();
     std::fs::write(dir.join("asterismd"), b"truncated").unwrap();
-    install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
-        .await
-        .unwrap();
+    install::ensure_installed(
+        &ssh,
+        ".asterism",
+        &platform,
+        &fake.bins_dir(),
+        None,
+        DEADLINE,
+    )
+    .await
+    .unwrap();
     assert!(dir.join("ok").is_file());
     assert_eq!(
         std::fs::read(dir.join("asterismd")).unwrap(),
@@ -374,6 +414,53 @@ async fn machine_install_includes_the_cli() {
         .permissions()
         .mode();
     assert_ne!(mode & 0o111, 0, "not executable: {mode:o}");
+}
+
+async fn managed_install_with_web() -> (D, FakeSsh, Machine, TempDir) {
+    let web = tempfile::tempdir().unwrap();
+    std::fs::write(web.path().join("mobile.html"), "mobile page").unwrap();
+    std::fs::write(web.path().join("web.html"), "web page").unwrap();
+    let fake = FakeSsh::new();
+    let options = DaemonOptions {
+        mobile_dir: Some(web.path().to_path_buf()),
+        node_name: Some("boss".into()),
+        ..options(&fake, DEADLINE)
+    };
+    let (d, fake) = start_with(fake, options).await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    (d, fake, m, web)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn managed_install_uploads_web_assets() {
+    let (_d, fake, _m, _web) = managed_install_with_web().await;
+    let key = std::fs::read_link(fake.machine_home().join("bin/current")).unwrap();
+    let web = fake.machine_home().join("bin").join(key).join("web");
+    assert_eq!(
+        std::fs::read_to_string(web.join("web.html")).unwrap(),
+        "web page"
+    );
+    let status: RemoteStatus = machine_client(&fake)
+        .await
+        .call(method::REMOTE_STATUS, Value::Null)
+        .await
+        .unwrap();
+    let url = format!("http://{}/", status.address.unwrap());
+    let body =
+        tokio::task::spawn_blocking(move || ureq::get(&url).call().unwrap().into_string().unwrap())
+            .await
+            .unwrap();
+    assert_eq!(body, "web page");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn managed_install_writes_marker() {
+    let (_d, fake, _m, _web) = managed_install_with_web().await;
+    assert_eq!(
+        std::fs::read_to_string(fake.machine_home().join("managed")).unwrap(),
+        "boss\n"
+    );
 }
 
 fn write_script(path: &Path, body: &str) {
@@ -1503,10 +1590,17 @@ async fn old_machine_role_daemon_with_sessions_is_not_restarted() {
     let (d, fake) = start_with_fake_ssh().await;
     let ssh = fake.ssh("vm");
     let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let key = install::ensure_installed(&ssh, ".asterism", &platform, &fake.bins_dir(), DEADLINE)
-        .await
-        .unwrap()
-        .key;
+    let key = install::ensure_installed(
+        &ssh,
+        ".asterism",
+        &platform,
+        &fake.bins_dir(),
+        None,
+        DEADLINE,
+    )
+    .await
+    .unwrap()
+    .key;
     // Like a daemon the previous `attach` started with the machine role, from the current install dir.
     let exe = fake.machine_home().join("bin").join(&key).join("asterismd");
     let mut old = std::process::Command::new(exe)
