@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds target/machine/<platform>/{asterismd,asterism} for the platforms the daemon installs on machines.
+# Builds target/machine/linux-<arch>/{asterismd,asterism} for Linux machines; a machine of the daemon's own platform gets the daemon's own build.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -17,14 +17,3 @@ for pair in $linux_pairs; do
 	mkdir -p "target/machine/linux-$arch"
 	for bin in $BINS; do cp "target/linux-$arch/release/$bin" "target/machine/linux-$arch/"; done
 done
-
-cargo build -p asterism --bin asterismd --bin asterism
-# A cargo config or CARGO_TARGET_DIR may move the host build out of ./target.
-host_target=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
-case "$(uname -s)-$(uname -m)" in
-	Darwin-arm64) host=darwin-aarch64 ;;
-	Darwin-x86_64) host=darwin-x86_64 ;;
-	*) exit 0 ;;
-esac
-mkdir -p "target/machine/$host"
-for bin in $BINS; do cp "$host_target/debug/$bin" "target/machine/$host/"; done

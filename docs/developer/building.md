@@ -91,7 +91,7 @@ To connect to a machine, the daemon installs `asterismd` and `asterism` there. F
 3. The cache `~/.asterism/cache/machine/v<version>/<platform>/`, once it holds an `ok` file.
 4. Release builds only: `asterism-server-<platform>.tar.gz` of the daemon's own version, downloaded from `ASTERISM_RELEASE_URL` (default `https://github.com/asterism-dev/asterism/releases`), checked against the release's `SHA256SUMS` and unpacked into that cache. Its `web/` is installed on the machine when the daemon has no web app of its own.
 
-Otherwise the machine is blocked with "missing machine binaries". A release build is one compiled with `ASTERISM_RELEASE=1`; local builds never download, because their version number would fetch an older release.
+A download that fails on the network or with an HTTP error (for example a release that is not published yet) leaves the machine offline and is retried with the backoff; a bad release (checksum mismatch, a binary missing from the tarball) or no source at all blocks it with "missing machine binaries". After a download, caches of other versions are removed. A release build is one compiled with `ASTERISM_RELEASE=1`; local builds never download, because their version number would fetch an older release.
 
 `make dev` sets `ASTERISM_MACHINE_BINS` to `target/machine`; machines of the Mac's own platform get the debug build from rule 2. The Linux binaries take a while to build, so run this once, and again after changing daemon or CLI code you want on Linux machines:
 
@@ -99,7 +99,7 @@ Otherwise the machine is blocked with "missing machine binaries". A release buil
 make machine-bins
 ```
 
-`scripts/build-machine-bins.sh` needs Docker. It builds static `linux-x86_64` and `linux-aarch64` binaries in `rust:<version>-alpine` containers (the amd64 one runs emulated on Apple silicon and is slow) and copies the host's debug build as `darwin-*`.
+`scripts/build-machine-bins.sh` needs Docker. It builds static `linux-x86_64` and `linux-aarch64` binaries in `rust:<version>-alpine` containers (the amd64 one runs emulated on Apple silicon and is slow). Remove a `target/machine/darwin-*` left by earlier runs: it would take precedence over the current debug build for Macs.
 
 ### Server tarballs
 
@@ -137,10 +137,10 @@ Releases are automated with [Commitizen](https://commitizen-tools.github.io/comm
 2. **machine-bins**: builds `asterismd` and `asterism` as static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries with `cargo-zigbuild` on Ubuntu and uploads them as an artifact.
 3. **build**: per target (`aarch64-apple-darwin`, `x86_64-apple-darwin`), builds that target's server binaries into `server-bins/darwin-<arch>/`, then builds the app with `tauri-action`, signs the updater artifacts and uploads them to the draft release, including the updater's `latest.json`. The app carries no machine binaries.
 4. **server-linux**: builds the web app and packages both Linux server tarballs from the `machine-bins` artifact; **build** packages its macOS tarball the same way from `server-bins/`.
-
-**machine-bins** and **build** compile with `ASTERISM_RELEASE=1`, so the released daemons download the server tarballs of their own version for machines (see [Machine binaries](#machine-binaries)).
 5. **server-publish**: writes `SHA256SUMS` for all four tarballs and uploads them with `install.sh` to the draft release.
 6. **publish**: checks that `latest.json` lists both platforms, then publishes the release as latest.
 7. **docs**: calls `.github/workflows/docs.yml` for the new tag, which builds this site with `zensical build --clean` and deploys it to GitHub Pages.
+
+**machine-bins** and **build** compile with `ASTERISM_RELEASE=1`, so the released daemons download the server tarballs of their own version for machines (see [Machine binaries](#machine-binaries)).
 
 A manual run (`workflow_dispatch`) defaults to a dry run, which builds everything without bumping, tagging, uploading or publishing; runs from any branch other than `main` are always dry runs. `docs.yml` can also be dispatched on its own to redeploy the docs from any ref.
