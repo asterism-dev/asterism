@@ -70,6 +70,9 @@ jobs:
     needs: bump
     if: needs.bump.outputs.released == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Lets a managing server download the binaries of this release for its machines.
+      ASTERISM_RELEASE: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -101,9 +104,11 @@ jobs:
           if-no-files-found: error
 
   build:
-    needs: [bump, machine-bins]
+    needs: bump
     if: needs.bump.outputs.released == 'true'
     runs-on: macos-15
+    env:
+      ASTERISM_RELEASE: "1"
     strategy:
       # tauri-action merges each platform into latest.json; parallel uploads could drop one.
       max-parallel: 1
@@ -126,17 +131,13 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - run: npm ci
         working-directory: apps/desktop
-      - uses: actions/download-artifact@v4
-        with:
-          name: machine-bins
-          path: apps/desktop/src-tauri/machine
-      - name: Build macOS machine binaries
+      - name: Build the macOS server binaries
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          for arch in aarch64 x86_64; do
-            cargo build -p asterism --release --target "$arch-apple-darwin" --bin asterismd --bin asterism
-            mkdir -p "apps/desktop/src-tauri/machine/darwin-$arch"
-            for bin in asterismd asterism; do cp "target/$arch-apple-darwin/release/$bin" "apps/desktop/src-tauri/machine/darwin-$arch/"; done
-          done
+          cargo build -p asterism --release --target "$TARGET" --bin asterismd --bin asterism
+          mkdir -p "server-bins/darwin-${TARGET%%-*}"
+          for bin in asterismd asterism; do cp "target/$TARGET/release/$bin" "server-bins/darwin-${TARGET%%-*}/"; done
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -152,7 +153,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           platform="darwin-${TARGET%%-*}"
-          scripts/package-server.sh "$platform" "apps/desktop/src-tauri/machine/$platform" apps/desktop/dist-mobile server
+          scripts/package-server.sh "$platform" "server-bins/$platform" apps/desktop/dist-mobile server
       - uses: actions/upload-artifact@v4
         with:
           name: server-${{ matrix.target }}
