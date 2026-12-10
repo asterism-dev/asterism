@@ -4,7 +4,7 @@ import { Archive, ChevronLeft } from '@lucide/vue';
 import { computed } from 'vue';
 import StatusIndicator from '../components/StatusIndicator.vue';
 import { apiFor, errorMessage } from '../api';
-import { entityKey, homeServer } from '../serverKey';
+import { parseKey } from '../serverKey';
 import { closeSession } from '../sessionActions';
 import { addSession, findTask, sessionLabel, state, taskSessions, toast } from '../store';
 import { archiveTask } from '../taskActions';
@@ -13,12 +13,11 @@ import MobileTerminal from './MobileTerminal.vue';
 import type { DetailTab } from './route';
 import { go } from './useRoute';
 
-const props = defineProps<{ taskId: number; tab: DetailTab; sessionId: number | null }>();
+const props = defineProps<{ taskKey: string; tab: DetailTab; sessionId: number | null }>();
 
-// Routes carry bare ids: a phone only talks to the server that serves it.
-const taskKey = computed(() => entityKey(homeServer(), props.taskId));
-const task = computed(() => findTask(state, taskKey.value) ?? null);
-const sessions = computed(() => taskSessions(state, taskKey.value));
+const target = computed(() => parseKey(props.taskKey));
+const task = computed(() => findTask(state, props.taskKey) ?? null);
+const sessions = computed(() => taskSessions(state, props.taskKey));
 const agents = computed(() => state.agents.filter((a) => a.available));
 const terminal = computed<Session | null>(
   () =>
@@ -33,7 +32,7 @@ const TABS = [
 ];
 
 function show(tab: DetailTab, sessionId: number | null = null) {
-  go({ name: 'task', taskId: props.taskId, tab, sessionId });
+  go({ name: 'task', taskKey: props.taskKey, tab, sessionId });
 }
 
 function selectTab(tab: string) {
@@ -43,9 +42,9 @@ function selectTab(tab: string) {
 
 // Not sessionActions.startSession: on mobile a new session should open its terminal right away.
 function start(kind: SessionKind) {
-  const server = homeServer();
+  const { server, id } = target.value;
   apiFor(server)
-    .startSession(props.taskId, kind)
+    .startSession(id, kind)
     .then((s) => {
       addSession(state, { ...s, server });
       show('terminal', s.id);

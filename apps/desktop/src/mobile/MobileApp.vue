@@ -24,8 +24,8 @@ const reload = () => window.location.reload();
       <section class="detail-pane">
         <TaskDetail
           v-if="route.name === 'task'"
-          :key="route.taskId"
-          :task-id="route.taskId"
+          :key="route.taskKey"
+          :task-key="route.taskKey"
           :tab="route.tab"
           :session-id="route.sessionId"
         />

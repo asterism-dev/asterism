@@ -4,9 +4,11 @@ import { Plus } from '@lucide/vue';
 import { computed, reactive, ref, watch } from 'vue';
 import StatusIndicator from '../components/StatusIndicator.vue';
 import { groupProjects, loadSortMode, sidebarGroups } from '../projects';
-import { entityKey, homeServer, keyOf } from '../serverKey';
+import { serverList, serverOnline, serverStatusLabel, type ServerConn } from '../servers';
+import { keyOf } from '../serverKey';
 import { sessionTaskKey, state, switchWorkspace, taskStatus, waitingSessions } from '../store';
 import { colorVar, loadMoreOpen, saveMoreOpen, waitingByWorkspace } from '../workspaces';
+import { serverSections } from './serverGroups';
 import { go, route } from './useRoute';
 
 const query = ref('');
@@ -31,10 +33,10 @@ function toggleMore() {
   if (state.activeWorkspace !== null) openByWorkspace[state.activeWorkspace] = !moreOpen.value;
 }
 watch(openByWorkspace, saveMoreOpen, { deep: true });
-// Routes carry bare ids: a phone only talks to the server that serves it.
-const selected = computed(() =>
-  route.value.name === 'task' ? entityKey(homeServer(), route.value.taskId) : null,
-);
+const sections = computed(() => serverSections(serverList(), grouped.value));
+const selected = computed(() => (route.value.name === 'task' ? route.value.taskKey : null));
+const offlineLabel = (c: ServerConn) =>
+  serverOnline(c.entry.id) ? '' : ` · ${serverStatusLabel(c)}`;
 </script>
 
 <template>
@@ -62,28 +64,33 @@ const selected = computed(() =>
       placeholder="Search projects and tasks"
       class="search"
     />
-    <section v-for="g in grouped.active" :key="keyOf(g.project)">
-      <header>
-        <h2>{{ g.project.name }}</h2>
-        <Button
-          variant="ghost"
-          :icon="Plus"
-          aria-label="New task"
-          @click="state.newTaskFor = keyOf(g.project)"
-        />
-      </header>
-      <button
-        v-for="t in g.tasks"
-        :key="keyOf(t)"
-        class="task"
-        :class="{ selected: keyOf(t) === selected, waiting: waitingTasks.has(keyOf(t)) }"
-        @click="go({ name: 'task', taskId: t.id, tab: 'sessions', sessionId: null })"
-      >
-        <span class="status"><StatusIndicator :status="taskStatus(state, keyOf(t))" /></span>
-        <span class="title">{{ t.title }}</span>
-      </button>
-      <p v-if="!g.tasks.length" class="empty">No tasks</p>
-    </section>
+    <div v-for="sec in sections" :key="sec.server.entry.id">
+      <h3 v-if="sections.length > 1" class="server">
+        {{ sec.server.entry.name }}{{ offlineLabel(sec.server) }}
+      </h3>
+      <section v-for="g in sec.active" :key="keyOf(g.project)">
+        <header>
+          <h2>{{ g.project.name }}</h2>
+          <Button
+            variant="ghost"
+            :icon="Plus"
+            aria-label="New task"
+            @click="state.newTaskFor = keyOf(g.project)"
+          />
+        </header>
+        <button
+          v-for="t in g.tasks"
+          :key="keyOf(t)"
+          class="task"
+          :class="{ selected: keyOf(t) === selected, waiting: waitingTasks.has(keyOf(t)) }"
+          @click="go({ name: 'task', taskKey: keyOf(t), tab: 'sessions', sessionId: null })"
+        >
+          <span class="status"><StatusIndicator :status="taskStatus(state, keyOf(t))" /></span>
+          <span class="title">{{ t.title }}</span>
+        </button>
+        <p v-if="!g.tasks.length" class="empty">No tasks</p>
+      </section>
+    </div>
     <button
       v-if="grouped.idle.length"
       type="button"
@@ -154,6 +161,11 @@ header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+h3.server {
+  margin: 8px 0 4px;
+  font-size: 12px;
+  opacity: 0.6;
 }
 h2 {
   font-size: 13px;
