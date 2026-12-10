@@ -522,7 +522,7 @@ pub(crate) async fn test(settings: &Settings, destination: &str) -> Result<Strin
 async fn enable_remote_access(settings: &Settings, client: &Client) -> Result<(), String> {
     let enable = async {
         let status: RemoteStatus = client.call(method::REMOTE_STATUS, Value::Null).await?;
-        if status.config == RemoteConfig::default() {
+        if crate::layout::remote_config_untouched(&status.config) {
             let config = settings.managed_remote.clone();
             client
                 .call::<_, Value>(method::REMOTE_CONFIG_SET, RemoteConfigSetParams { config })

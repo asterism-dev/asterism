@@ -481,3 +481,186 @@ fn machine_add_list_remove_and_forget() {
     assert!(node.cmd(&["machine", "forget", "vm"]).status.success());
     assert_eq!(node.json(&["machine", "list"]), serde_json::json!([]));
 }
+
+/// A HOME whose `~/.asterism/bin/k1` holds copies of the test binaries, like an installed server.
+struct Installed {
+    home: tempfile::TempDir,
+    repo: tempfile::TempDir,
+}
+
+impl Installed {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        common::init_repo(repo.path());
+        let installed = Self { home, repo };
+        std::fs::create_dir_all(installed.key_dir()).unwrap();
+        for (name, path) in [
+            ("asterism", env!("CARGO_BIN_EXE_asterism")),
+            ("asterismd", env!("CARGO_BIN_EXE_asterismd")),
+        ] {
+            std::fs::copy(path, installed.key_dir().join(name)).unwrap();
+        }
+        installed
+    }
+
+    fn dir(&self) -> std::path::PathBuf {
+        self.home.path().join(".asterism")
+    }
+
+    fn key_dir(&self) -> std::path::PathBuf {
+        self.dir().join("bin/k1")
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut cmd = std::process::Command::new(self.key_dir().join("asterism"));
+        cmd.args(args)
+            .env("HOME", self.home.path())
+            .env("ASTERISM_TEST_REMOTE_PORT", "0")
+            .env_remove("ASTERISM_HOME")
+            .env_remove("ASTERISM_SOCKET")
+            .env_remove("ASTERISM_TASK")
+            .env_remove("ASTERISM_SESSION")
+            .current_dir(self.repo.path());
+        cmd
+    }
+
+    fn setup(&self) -> std::process::Output {
+        let out = self
+            .command(&["server", "setup", "--no-service"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        out
+    }
+
+    fn call(&self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use asterism_proto::types::*;
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client =
+                asterism_proto::client::Client::connect_unix(&self.dir().join("asterismd.sock"))
+                    .await
+                    .unwrap();
+            let _: HelloResult = client
+                .call(
+                    method::HELLO,
+                    HelloParams {
+                        proto_version: asterism_proto::PROTO_VERSION,
+                        client_kind: ClientKind::Cli,
+                    },
+                )
+                .await
+                .unwrap();
+            client.call(method, params).await.unwrap()
+        })
+    }
+}
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        let _ = self.command(&["daemon", "stop"]).output();
+    }
+}
+
+#[test]
+fn server_setup_enables_remote_and_prints_pairing_url() {
+    let installed = Installed::new();
+    let out = installed.setup();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("#token="), "{stdout}");
+    let port = installed.call("remote.status", serde_json::Value::Null)["address"]
+        .as_str()
+        .unwrap()
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .to_string();
+    assert!(
+        stdout
+            .lines()
+            .all(|l| l.starts_with("http://") && l.contains(&format!(":{port}/#token="))),
+        "{stdout}"
+    );
+    let config: toml::Value =
+        toml::from_str(&std::fs::read_to_string(installed.dir().join("config.toml")).unwrap())
+            .unwrap();
+    assert_eq!(config["remote"]["enabled"].as_bool(), Some(true));
+    assert_eq!(config["remote"]["bind"].as_str(), Some("0.0.0.0"));
+    assert_eq!(
+        std::fs::read_link(installed.dir().join("bin/current")).unwrap(),
+        Path::new("k1")
+    );
+    assert!(installed.key_dir().join("ok").exists());
+}
+
+#[test]
+fn server_setup_is_idempotent() {
+    let installed = Installed::new();
+    let first = String::from_utf8_lossy(&installed.setup().stdout).into_owned();
+    let task = installed
+        .command(&["--json", "task", "new", "--no-agent", "kept"])
+        .output()
+        .unwrap();
+    assert!(task.status.success(), "{}", stderr(&task));
+
+    let second = String::from_utf8_lossy(&installed.setup().stdout).into_owned();
+    assert!(second.contains("#token="), "{second}");
+    assert_ne!(first, second);
+    let devices = installed.call("remote.device_list", serde_json::json!({}));
+    assert_eq!(devices.as_array().unwrap().len(), 2, "{devices}");
+    let tasks = installed
+        .command(&["--json", "task", "list"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&tasks.stdout).contains("kept"));
+}
+
+#[test]
+fn server_setup_keeps_custom_remote_config() {
+    let installed = Installed::new();
+    let custom = "[remote]\nenabled = false\nbind = \"127.0.0.1\"\nport = 7555\n";
+    std::fs::write(installed.dir().join("config.toml"), custom).unwrap();
+    let out = installed.setup();
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .contains("remote access is disabled in config.toml; enable [remote] to pair"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(installed.dir().join("config.toml")).unwrap(),
+        custom
+    );
+}
+
+#[test]
+fn server_setup_refuses_outside_layout() {
+    let node = Node::new();
+    let out = node.cmd(&["server", "setup", "--no-service"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("run setup from an installed server (~/.asterism/bin/…)"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!node.home().join("asterismd.sock").exists());
+}
+
+#[test]
+fn server_key_prints_install_key() {
+    use sha2::{Digest, Sha256};
+    let sha = |path: &str| format!("{:x}", Sha256::digest(std::fs::read(path).unwrap()));
+    let (daemon, cli) = (
+        env!("CARGO_BIN_EXE_asterismd"),
+        env!("CARGO_BIN_EXE_asterism"),
+    );
+    let out = std::process::Command::new(cli)
+        .args(["server", "key", daemon, cli])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        asterism_core::layout::install_key(&sha(daemon), &sha(cli))
+    );
+}

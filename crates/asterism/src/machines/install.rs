@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
-use crate::layout::{self, MANAGED_MARKER, SERVICE_LABEL};
+use crate::layout::{self, MANAGED_MARKER};
 use crate::lock;
 
 const SSH_OPTIONS: &[&str] = &[
@@ -401,39 +401,7 @@ pub async fn install_service(
     home: &str,
     deadline: Duration,
 ) -> Result<(ServiceKind, Option<String>), InstallError> {
-    let unit = layout::systemd_unit(home);
-    let plist = layout::launchd_plist(home, Path::new("$HOME"));
-    // Started only while no daemon listens (a second one would crash-loop on the lock); waits so `attach` cannot race it.
-    let script = format!(
-        r#"h="$HOME/$1"
-wait_socket() {{ i=0; while [ ! -S "$h/asterismd.sock" ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done; }}
-if [ "$(uname -s)" = Darwin ]; then
-  p="$HOME/Library/LaunchAgents/{SERVICE_LABEL}.plist"
-  mkdir -p "$HOME/Library/LaunchAgents"
-  cat > "$p" <<EOF
-{plist}
-EOF
-  u=$(id -u)
-  if ! launchctl print "gui/$u/{SERVICE_LABEL}" >/dev/null 2>&1 && ! launchctl print "user/$u/{SERVICE_LABEL}" >/dev/null 2>&1 && [ ! -S "$h/asterismd.sock" ]; then
-    launchctl bootstrap "gui/$u" "$p" 2>/dev/null || launchctl bootstrap "user/$u" "$p" || exit 1
-    wait_socket
-  fi
-  echo launchd
-elif systemctl --user show-environment >/dev/null 2>&1; then
-  mkdir -p "$HOME/.config/systemd/user"
-  cat > "$HOME/.config/systemd/user/asterismd.service" <<'EOF'
-{unit}EOF
-  systemctl --user daemon-reload && systemctl --user enable asterismd 2>/dev/null || exit 1
-  case "$(systemctl --user is-active asterismd)" in
-    active|activating|reloading) wait_socket ;;
-    *) [ -S "$h/asterismd.sock" ] || {{ systemctl --user start asterismd || exit 1; wait_socket; }} ;;
-  esac
-  echo systemd
-  [ "$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null)" = yes ] || loginctl enable-linger "$USER" >/dev/null 2>&1 || echo nolinger
-else
-  echo none
-fi"#
-    );
+    let script = layout::service_install_script(home);
     let out = run(ssh, &script, &[home], None, Some(deadline)).await?;
     let mut lines = out.lines().map(str::trim);
     let kind = match lines.next() {
@@ -474,7 +442,7 @@ fn local_hashes(dir: &Path) -> Result<Vec<String>, InstallError> {
     Ok(hashes)
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))

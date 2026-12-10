@@ -15,6 +15,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use tokio::net::UnixStream;
 
+mod server;
+
 const SPAWN_ATTEMPTS: u32 = 60;
 const SPAWN_POLL: Duration = Duration::from_millis(50);
 const HOOK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -106,6 +108,8 @@ enum Cmd {
     Daemon(DaemonCmd),
     #[command(subcommand)]
     Integration(IntegrationCmd),
+    #[command(subcommand)]
+    Server(server::ServerCmd),
 }
 
 #[derive(Subcommand)]
@@ -387,6 +391,9 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
         }
         print_ok(json);
         return Ok(());
+    }
+    if let Cmd::Server(cmd) = cli.command {
+        return server::run(cmd, json).await;
     }
     let client = connect().await?;
     match cli.command {
@@ -874,7 +881,11 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
             value,
             clear,
         }) => integration_config(&client, json, name, key, value, clear).await?,
-        Cmd::Attach | Cmd::Hook { .. } | Cmd::ClaudeHook { .. } | Cmd::Daemon(DaemonCmd::Stop) => {}
+        Cmd::Attach
+        | Cmd::Hook { .. }
+        | Cmd::ClaudeHook { .. }
+        | Cmd::Daemon(DaemonCmd::Stop)
+        | Cmd::Server(_) => {}
     }
     Ok(())
 }
