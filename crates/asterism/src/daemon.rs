@@ -1644,6 +1644,35 @@ impl Daemon {
         outcome
     }
 
+    /// A project-less task holding one shell in `$HOME`.
+    pub async fn create_scratch(self: &Arc<Self>) -> Result<TaskCreateResult> {
+        let home = std::env::var("HOME")
+            .map_err(|_| Error::new(ErrorKind::Internal, "HOME is not set"))?;
+        let task = {
+            let store = self.store();
+            let taken: Vec<String> = store
+                .tasks(None, false)?
+                .into_iter()
+                .filter(|t| t.project_id.is_none())
+                .map(|t| t.title)
+                .collect();
+            store.insert_scratch_task(&scratch_title(&taken), &home)?
+        };
+        self.emit(Event::TaskChanged(task.clone()));
+        let session = self
+            .start_session(SessionStartParams {
+                task_id: task.id,
+                kind: SessionKind::Shell,
+                prompt: None,
+            })
+            .await?;
+        Ok(TaskCreateResult {
+            task,
+            session: Some(session),
+            warning: None,
+        })
+    }
+
     pub fn task(&self, id: i64) -> Result<Task> {
         self.store().task(id)?.ok_or_else(|| not_found("task", id))
     }
@@ -1987,6 +2016,9 @@ impl Daemon {
         };
         let due = self.store().archived_due(now - i64::from(hours) * 3600)?;
         for task in due {
+            if task.project_id.is_none() {
+                continue;
+            }
             let check = match self.delete_check(task.id).await {
                 Ok(check) => check,
                 Err(e) => {
@@ -2027,17 +2059,21 @@ impl Daemon {
         self.store().set_task_active(task_id)?;
         let task = self.task(task_id)?;
         self.emit(Event::TaskChanged(task.clone()));
-        let daemon = self.clone();
-        let project_id = task.project_id;
-        tokio::spawn(async move {
-            let _ = daemon.refresh_prs(project_id).await;
-        });
+        if let Some(project_id) = task.project_id {
+            let daemon = self.clone();
+            tokio::spawn(async move {
+                let _ = daemon.refresh_prs(project_id).await;
+            });
+        }
         Ok(task)
     }
 
     fn restore_worktree(&self, task: &Task) -> Result<()> {
+        if task.project_id.is_none() {
+            return Ok(());
+        }
         let worktree = PathBuf::from(&task.worktree_path);
-        let repo = self.project_path(task.project_id)?;
+        let repo = self.task_repo(task)?;
         if worktree.exists() {
             let listed = git::worktrees(&repo)?
                 .iter()
@@ -2070,7 +2106,16 @@ impl Daemon {
 
     fn local_delete_check(&self, task_id: i64) -> Result<TaskDeleteCheck> {
         let task = self.task(task_id)?;
-        let repo = self.project_path(task.project_id)?;
+        if task.project_id.is_none() {
+            return Ok(TaskDeleteCheck {
+                dirty: false,
+                branch: task.branch,
+                branch_exists: false,
+                unmerged_commits: 0,
+                shared_with: Vec::new(),
+            });
+        }
+        let repo = self.task_repo(&task)?;
         let worktree = Path::new(&task.worktree_path);
         let branch_exists = git::branch_exists(&repo, &task.branch);
         let shared_with = self.worktree_sharers(&task)?;
@@ -2098,7 +2143,10 @@ impl Daemon {
 
     fn delete_local_task(&self, task_id: i64, delete_branch: bool) -> Result<TaskDeleteResult> {
         let task = self.task(task_id)?;
-        let repo = self.project_path(task.project_id)?;
+        let repo = match task.project_id {
+            Some(id) => Some((id, self.project_path(id)?)),
+            None => None,
+        };
         let sessions = self.store().sessions(Some(task_id))?;
         for stored in &sessions {
             // Taken out first so the status forwarder sees it gone and reports nothing after `session.removed`.
@@ -2107,6 +2155,11 @@ impl Daemon {
                 let _ = live.pty.force_kill();
             }
         }
+        // A scratch task's worktree_path is $HOME; there is nothing on disk to clean up.
+        let Some((project_id, repo)) = repo else {
+            self.forget_task(task_id)?;
+            return Ok(TaskDeleteResult { warning: None });
+        };
         let mut warnings = Vec::new();
         let worktree = Path::new(&task.worktree_path);
         if self.worktree_sharers(&task)?.is_empty() {
@@ -2115,7 +2168,7 @@ impl Daemon {
                     warnings.push(e.message);
                 }
             }
-            self.tidy_worktree_parents(task.project_id, &repo, worktree);
+            self.tidy_worktree_parents(project_id, &repo, worktree);
             if delete_branch && git::branch_exists(&repo, &task.branch) {
                 if let Err(e) = git::delete_branch(&repo, &task.branch) {
                     warnings.push(e.message);
@@ -2167,8 +2220,8 @@ impl Daemon {
             None,
             &titles,
         );
-        let project_id = tasks.first().map(|t| t.project_id);
-        if tasks.iter().all(|t| Some(t.project_id) == project_id) {
+        let project_id = tasks.first().and_then(|t| t.project_id);
+        if tasks.iter().all(|t| t.project_id == project_id) {
             self.set_activity_refs(activity, project_id, None);
         }
         let daemon = self.clone();
@@ -2194,9 +2247,12 @@ impl Daemon {
     }
 
     fn worktree_sharers(&self, task: &Task) -> Result<Vec<i64>> {
+        let Some(project_id) = task.project_id else {
+            return Ok(Vec::new());
+        };
         Ok(self
             .store()
-            .tasks(Some(task.project_id), true)?
+            .tasks(Some(project_id), true)?
             .into_iter()
             .filter(|t| {
                 t.id != task.id
@@ -2284,10 +2340,20 @@ impl Daemon {
         Ok(PathBuf::from(project.path))
     }
 
+    pub fn task_repo(&self, task: &Task) -> Result<PathBuf> {
+        let project_id = task.project_id.ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidParams,
+                format!("task {} has no project", task.id),
+            )
+        })?;
+        self.project_path(project_id)
+    }
+
     pub async fn diff(self: &Arc<Self>, task_id: i64) -> Result<TaskDiffResult> {
         self.off_runtime(move |d| {
             let task = d.task(task_id)?;
-            let base = d.effective_base(&d.project_path(task.project_id)?, &task);
+            let base = d.effective_base(&d.task_repo(&task)?, &task);
             Ok(TaskDiffResult {
                 patch: git::diff(Path::new(&task.worktree_path), &base)?,
             })
@@ -2299,7 +2365,7 @@ impl Daemon {
         self.off_runtime(move |d| {
             let task = d.task(params.task_id)?;
             let worktree = Path::new(&task.worktree_path);
-            let base = d.effective_base(&d.project_path(task.project_id)?, &task);
+            let base = d.effective_base(&d.task_repo(&task)?, &task);
             let changed = git::changed_paths(worktree, &base).unwrap_or_default();
             files::list_dir(worktree, &params.path, &changed)
         })
@@ -2309,7 +2375,7 @@ impl Daemon {
     pub async fn diff_stat(self: &Arc<Self>, task_id: i64) -> Result<DiffStat> {
         self.off_runtime(move |d| {
             let task = d.task(task_id)?;
-            let base = d.effective_base(&d.project_path(task.project_id)?, &task);
+            let base = d.effective_base(&d.task_repo(&task)?, &task);
             git::diff_stat(Path::new(&task.worktree_path), &base)
         })
         .await
@@ -2320,7 +2386,9 @@ impl Daemon {
         if git::resolves(repo, &task.base_branch) {
             return task.base_branch.clone();
         }
-        let project = self.store().project(task.project_id).ok().flatten();
+        let project = task
+            .project_id
+            .and_then(|id| self.store().project(id).ok().flatten());
         project
             .and_then(|p| default_base(repo, &p))
             .unwrap_or_else(|| task.base_branch.clone())
@@ -2517,11 +2585,12 @@ impl Daemon {
         let session = self.session(id)?;
         self.emit(Event::SessionChanged(session.clone()));
         self.touch_task(task.id);
-        let daemon = self.clone();
-        let project_id = task.project_id;
-        tokio::spawn(async move {
-            let _ = daemon.refresh_prs(project_id).await;
-        });
+        if let Some(project_id) = task.project_id {
+            let daemon = self.clone();
+            tokio::spawn(async move {
+                let _ = daemon.refresh_prs(project_id).await;
+            });
+        }
         Ok(session)
     }
 
@@ -2691,7 +2760,10 @@ impl Daemon {
             return Ok(None);
         }
         let task = self.task(task_id)?;
-        let project = self.store().project(task.project_id)?;
+        let project = match task.project_id {
+            Some(id) => self.store().project(id)?,
+            None => None,
+        };
         let entry = self.store().insert_notification(
             NOTIFICATION_KIND_WAITING,
             Some(task_id),
@@ -3466,6 +3538,13 @@ pub fn slugify(id: i64, title: &str) -> String {
     } else {
         format!("{id}-{slug}")
     }
+}
+
+pub fn scratch_title(taken: &[String]) -> String {
+    (1..)
+        .map(|n| format!("Terminal {n}"))
+        .find(|title| !taken.contains(title))
+        .unwrap_or_default()
 }
 
 /// Issue tasks usually carry the key in their title already, so it is only prefixed when missing.

@@ -527,6 +527,7 @@ pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value
         }
         method::TASK_LIST => to_value(daemon.tasks(params(raw)?)?),
         method::TASK_CREATE => to_value(daemon.create_task(params(raw)?).await?),
+        method::TASK_CREATE_SCRATCH => to_value(daemon.create_scratch().await?),
         method::TASK_ARCHIVE => to_value(
             daemon
                 .archive_task(params::<TaskArchiveParams>(raw)?.task_id)

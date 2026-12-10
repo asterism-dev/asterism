@@ -107,7 +107,7 @@ async fn prs_are_matched_to_tasks_and_changes_are_emitted_once() {
     write(&env.prs, json!({ (a.branch.clone()): pr(7, "open") }));
     let mut rx = env.daemon.subscribe();
 
-    let list = env.daemon.refresh_prs(a.project_id).await.unwrap();
+    let list = env.daemon.refresh_prs(a.project_id.unwrap()).await.unwrap();
     assert_eq!(
         list.prs
             .iter()
@@ -117,7 +117,7 @@ async fn prs_are_matched_to_tasks_and_changes_are_emitted_once() {
     );
     assert!(list.errors.is_empty());
     assert_eq!(drain(&mut rx), vec![(a.id, Some(7))]);
-    env.daemon.refresh_prs(a.project_id).await.unwrap();
+    env.daemon.refresh_prs(a.project_id.unwrap()).await.unwrap();
     assert!(drain(&mut rx).is_empty(), "an unchanged poll is silent");
     assert_eq!(env.daemon.pr_list(None).prs.len(), 1);
     assert_eq!(
@@ -129,14 +129,14 @@ async fn prs_are_matched_to_tasks_and_changes_are_emitted_once() {
         &env.prs,
         json!({ (a.branch.clone()): pr(7, "merged"), (b.branch.clone()): pr(8, "open") }),
     );
-    env.daemon.refresh_prs(a.project_id).await.unwrap();
-    env.daemon.refresh_prs(a.project_id).await.unwrap();
+    env.daemon.refresh_prs(a.project_id.unwrap()).await.unwrap();
+    env.daemon.refresh_prs(a.project_id.unwrap()).await.unwrap();
     assert_eq!(
         asked(&env).last().unwrap(),
         &b.branch,
         "merged branches are not asked again"
     );
-    let list = env.daemon.pr_list(Some(a.project_id));
+    let list = env.daemon.pr_list(a.project_id);
     assert_eq!(
         list.prs
             .iter()
@@ -162,13 +162,13 @@ async fn errors_are_kept_per_project_until_a_poll_succeeds() {
     let env = setup(Some("git@echo.test:acme/demo.git"));
     let a = task(&env, "Fix login").await;
     write(&env.prs, json!({ (a.branch.clone()): pr(7, "open") }));
-    env.daemon.refresh_prs(a.project_id).await.unwrap();
+    env.daemon.refresh_prs(a.project_id.unwrap()).await.unwrap();
     write(&env.prs, json!({"error": "API rate limit exceeded"}));
-    let list = env.daemon.refresh_prs(a.project_id).await.unwrap();
+    let list = env.daemon.refresh_prs(a.project_id.unwrap()).await.unwrap();
     assert_eq!(
         list.errors,
         vec![PrProjectError {
-            project_id: a.project_id,
+            project_id: a.project_id.unwrap(),
             message: "API rate limit exceeded".into()
         }]
     );
@@ -176,7 +176,7 @@ async fn errors_are_kept_per_project_until_a_poll_succeeds() {
     write(&env.prs, json!({ (a.branch.clone()): pr(7, "open") }));
     assert!(env
         .daemon
-        .refresh_prs(a.project_id)
+        .refresh_prs(a.project_id.unwrap())
         .await
         .unwrap()
         .errors
@@ -189,7 +189,7 @@ async fn projects_without_a_matching_forge_are_not_polled() {
         let env = setup(origin);
         let a = task(&env, "Fix login").await;
         write(&env.prs, json!({ (a.branch.clone()): pr(7, "open") }));
-        let list = env.daemon.refresh_prs(a.project_id).await.unwrap();
+        let list = env.daemon.refresh_prs(a.project_id.unwrap()).await.unwrap();
         assert!(list.prs.is_empty() && list.errors.is_empty());
         assert!(asked(&env).is_empty());
     }
@@ -200,7 +200,7 @@ async fn deleting_a_task_drops_its_pr() {
     let env = setup(Some("https://echo.test/acme/demo.git"));
     let a = task(&env, "Fix login").await;
     write(&env.prs, json!({ (a.branch.clone()): pr(7, "open") }));
-    env.daemon.refresh_prs(a.project_id).await.unwrap();
+    env.daemon.refresh_prs(a.project_id.unwrap()).await.unwrap();
     let mut rx = env.daemon.subscribe();
     env.daemon.delete_task(a.id, true).await.unwrap();
     assert_eq!(drain(&mut rx), vec![(a.id, None)]);

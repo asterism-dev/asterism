@@ -1668,7 +1668,7 @@ async fn migrated_machine_keeps_asterism_machine_home() {
     }
     .db();
     drop(Store::open(&db).unwrap());
-    // Back to the schema before the `home` column (and the later `machine_devices`), with a machine added then.
+    // Back to the schema before the `home` column (and the later `machine_devices` and tasks rebuild), with a machine added then.
     let conn = rusqlite::Connection::open(&db).unwrap();
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -1678,7 +1678,7 @@ async fn migrated_machine_keeps_asterism_machine_home() {
          ALTER TABLE machines DROP COLUMN home;
          PRAGMA user_version = {};
          INSERT INTO machines (name, destination, created_at) VALUES ('vm', 'vm', 0);",
-        version - 2
+        version - 3
     ))
     .unwrap();
     drop(conn);

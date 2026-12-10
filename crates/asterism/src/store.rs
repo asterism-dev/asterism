@@ -148,6 +148,36 @@ const MIGRATIONS: &[&str] = &[
         device_id INTEGER NOT NULL,
         PRIMARY KEY (machine_id, device_id)
      );",
+    // Scratch tasks have no project; SQLite can only drop NOT NULL by rebuilding the table.
+    "CREATE TABLE tasks_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id INTEGER,
+        title TEXT NOT NULL,
+        slug TEXT NOT NULL DEFAULT '',
+        branch TEXT NOT NULL DEFAULT '',
+        base_branch TEXT NOT NULL,
+        worktree_path TEXT NOT NULL DEFAULT '',
+        prompt TEXT,
+        archived INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL DEFAULT 0,
+        last_activity_at INTEGER NOT NULL DEFAULT 0,
+        issue_source TEXT,
+        issue_key TEXT,
+        issue_url TEXT,
+        archived_at INTEGER,
+        machine_id INTEGER,
+        remote_id INTEGER
+     );
+     INSERT INTO tasks_new (id, project_id, title, slug, branch, base_branch, worktree_path, prompt,
+        archived, created_at, last_activity_at, issue_source, issue_key, issue_url, archived_at,
+        machine_id, remote_id)
+     SELECT id, project_id, title, slug, branch, base_branch, worktree_path, prompt,
+        archived, created_at, last_activity_at, issue_source, issue_key, issue_url, archived_at,
+        machine_id, remote_id FROM tasks;
+     DELETE FROM sqlite_sequence WHERE name = 'tasks_new';
+     INSERT INTO sqlite_sequence (name, seq) SELECT 'tasks_new', seq FROM sqlite_sequence WHERE name = 'tasks';
+     DROP TABLE tasks;
+     ALTER TABLE tasks_new RENAME TO tasks;",
 ];
 
 const PROJECT_COLUMNS: &str = "id, name, path, created_at, default_base, workspace_id, origin_url";
@@ -410,6 +440,17 @@ impl Store {
             params![project_id, title, prompt, base_branch],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn insert_scratch_task(&self, title: &str, home: &str) -> rusqlite::Result<Task> {
+        self.conn.query_row(
+            &format!(
+                "INSERT INTO tasks (title, base_branch, worktree_path, created_at, last_activity_at)
+                 VALUES (?1, '', ?2, unixepoch(), unixepoch()) RETURNING {TASK_COLUMNS}"
+            ),
+            params![title, home],
+            task_row,
+        )
     }
 
     pub fn set_task_issue(&self, id: i64, issue: &IssueRef) -> rusqlite::Result<()> {
@@ -1389,6 +1430,54 @@ mod tests {
         };
         check();
         check();
+    }
+
+    #[test]
+    fn migration_keeps_tasks_and_allows_null_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let row = "SELECT id, project_id, title, slug, branch, base_branch, worktree_path, prompt,
+                   archived, created_at, last_activity_at, issue_source, issue_key, issue_url,
+                   archived_at, machine_id, remote_id FROM tasks";
+        let before = MIGRATIONS.len() - 1;
+        let read = |conn: &Connection| -> Vec<String> {
+            conn.prepare(row)
+                .unwrap()
+                .query_map([], |r| {
+                    (0..17)
+                        .map(|i| {
+                            r.get::<_, rusqlite::types::Value>(i)
+                                .map(|v| format!("{v:?}"))
+                        })
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .map(|r| r.unwrap().join("|"))
+                .collect()
+        };
+        let original = {
+            let conn = Connection::open(&path).unwrap();
+            for m in &MIGRATIONS[..before] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before).unwrap();
+            conn.execute_batch(
+                "INSERT INTO tasks (id, project_id, title, slug, branch, base_branch, worktree_path,
+                    prompt, archived, created_at, last_activity_at, issue_source, issue_key, issue_url,
+                    archived_at, machine_id, remote_id)
+                 VALUES (5, 1, 't', 's', 'b', 'main', '/w', 'p', 1, 10, 20, 'linear', 'K-1', 'u', 30, 7, 8);
+                 INSERT INTO tasks (project_id, title, base_branch) VALUES (1, 'gone', 'main');
+                 DELETE FROM tasks WHERE title = 'gone';",
+            )
+            .unwrap();
+            read(&conn)
+        };
+        let store = Store::open(&path).unwrap();
+        assert_eq!(read(&store.conn), original);
+        let scratch = store.insert_scratch_task("Terminal 1", "/home/u").unwrap();
+        assert_eq!(scratch.project_id, None);
+        assert_eq!(scratch.worktree_path, "/home/u");
+        assert!(scratch.id > 6, "deleted task ids are not reused");
     }
 
     #[test]

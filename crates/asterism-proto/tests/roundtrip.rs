@@ -5,7 +5,7 @@ use serde_json::json;
 fn sample_task() -> Task {
     Task {
         id: 1,
-        project_id: 2,
+        project_id: Some(2),
         title: "Fix login".into(),
         slug: "1-fix-login".into(),
         branch: "asterism/1-fix-login".into(),
