@@ -199,6 +199,7 @@ fn start_foreign_daemon_with(
 ) -> std::process::Child {
     let dir = fake.machine_home().join("bin").join("old");
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ok"), "").unwrap();
     for name in ["asterismd", "asterism"] {
         let built = Path::new(env!("CARGO_BIN_EXE_asterismd")).with_file_name(name);
         std::fs::copy(built, dir.join(name)).unwrap();
@@ -660,6 +661,52 @@ async fn another_asterism_in_the_machine_home_is_left_alone() {
     assert_eq!(status.config, RemoteConfig::default());
     fake.stop_daemon();
     other.wait().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_asterism_home_of_another_install_is_left_alone() {
+    let fake = FakeSsh::new();
+    let options = DaemonOptions {
+        machine_service: true,
+        ..options(&fake, DEADLINE)
+    };
+    let (d, fake) = start_with(fake, options).await;
+    std::fs::create_dir_all(fake.machine_home()).unwrap();
+    let db = fake.machine_home().join("state.db");
+    std::fs::write(&db, b"theirs").unwrap();
+    let mtime = std::fs::metadata(&db).unwrap().modified().unwrap();
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Blocked).await);
+    let error = machine(&d, m.id).await.status.error.unwrap();
+    assert!(
+        error.contains("another Asterism server already runs in ~/.asterism"),
+        "{error}"
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls.contains(".part") && !calls.contains("attach"),
+        "{calls}"
+    );
+    assert!(!calls.contains("systemctl"), "{calls}");
+    assert!(!fake.machine_home().join("bin").exists());
+    assert_eq!(std::fs::read(&db).unwrap(), b"theirs");
+    assert_eq!(std::fs::metadata(&db).unwrap().modified().unwrap(), mtime);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fresh_machine_installs_its_service_before_starting_the_daemon() {
+    let fake = FakeSsh::new();
+    let options = DaemonOptions {
+        machine_service: true,
+        ..options(&fake, DEADLINE)
+    };
+    let (d, fake) = start_with(fake, options).await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    let calls = fake.calls();
+    let service = calls.find("systemctl").expect(&calls);
+    let attach = calls.find("attach").expect(&calls);
+    assert!(service < attach, "{calls}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

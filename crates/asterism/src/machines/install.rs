@@ -188,6 +188,8 @@ pub enum InstallError {
     Unsupported(String),
     MissingBinaries(String),
     Checksum,
+    /// The home holds another Asterism's data and none of our installs.
+    Foreign(String),
 }
 
 impl fmt::Display for InstallError {
@@ -197,6 +199,9 @@ impl fmt::Display for InstallError {
             InstallError::Unsupported(uname) => write!(f, "unsupported platform: {uname}"),
             InstallError::MissingBinaries(path) => write!(f, "missing machine binaries: {path}"),
             InstallError::Checksum => f.write_str("uploaded binaries failed the checksum"),
+            InstallError::Foreign(home) => {
+                write!(f, "another Asterism server already runs in ~/{home}")
+            }
         }
     }
 }
@@ -206,6 +211,8 @@ impl std::error::Error for InstallError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteInstall {
     pub key: String,
+    /// A daemon socket existed in the home before installing.
+    pub running: bool,
 }
 
 pub async fn probe(ssh: &Ssh, deadline: Duration) -> Result<Platform, InstallError> {
@@ -243,14 +250,19 @@ pub async fn ensure_installed(
     let key = format!("{:x}", Sha256::digest(hashes.concat()))[..16].to_string();
 
     let check = format!(
-        r#"{INSTALL_DIR}; test -f "$d/ok" && ln -sfn "$2" "$HOME/$1/bin/current" && echo installed || true"#
+        r#"{INSTALL_DIR}; h="$HOME/$1"
+if [ -f "$h/state.db" ] && ! ls -d "$h/bin/current" "$h"/bin/*/ok 2>/dev/null | grep -q .; then echo foreign; exit 0; fi
+[ -S "$h/asterismd.sock" ] && echo running
+test -f "$d/ok" && ln -sfn "$2" "$h/bin/current" && echo installed || true"#
     );
-    if run(ssh, &check, &[home, &key], None, Some(deadline))
-        .await?
-        .trim()
-        == "installed"
-    {
-        return Ok(RemoteInstall { key });
+    let out = run(ssh, &check, &[home, &key], None, Some(deadline)).await?;
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    if lines.contains(&"foreign") {
+        return Err(InstallError::Foreign(home.to_string()));
+    }
+    let running = lines.contains(&"running");
+    if lines.contains(&"installed") {
+        return Ok(RemoteInstall { key, running });
     }
 
     let upload = format!(
@@ -292,7 +304,7 @@ pub async fn ensure_installed(
         Some(deadline),
     )
     .await?;
-    Ok(RemoteInstall { key })
+    Ok(RemoteInstall { key, running })
 }
 
 /// Removes every install under `bin/` except `key`; only safe once no daemon or session runs from them.

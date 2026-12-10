@@ -365,7 +365,9 @@ pub(crate) async fn install_on(
     let platform = install::probe(&ssh, settings.open_deadline)
         .await
         .map_err(install_failure)?;
-    ensure_installed(settings, &ssh, destination, home, &platform).await
+    ensure_installed(settings, &ssh, destination, home, &platform)
+        .await
+        .map(|installed| installed.key)
 }
 
 /// Runs until the connection is lost; resets `backoff` once the machine daemon answers.
@@ -380,16 +382,18 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
         Err(e) => return install_failure(e),
     };
     shared.update(|state| state.machine.status.platform = Some(platform.to_string()));
-    let mut key = match ensure_installed(settings, &ssh, &destination, home, &platform).await {
-        Ok(key) => key,
-        Err(failure) => return failure,
-    };
+    let (mut key, running) =
+        match ensure_installed(settings, &ssh, &destination, home, &platform).await {
+            Ok(installed) => (installed.key, installed.running),
+            Err(failure) => return failure,
+        };
     let mut upgraded = false;
     loop {
         lock(&shared.state).installed_key = Some(key.clone());
         let mut notes = Vec::new();
-        // After a restart the service starts the new daemon before `attach` can race it.
-        if upgraded {
+        // The service starts a new daemon before `attach` can, so it runs under the service right away.
+        let service_first = upgraded || !running;
+        if service_first {
             install_service(shared, &ssh, &mut notes).await;
         }
         let (link, hello) = match Link::open(settings, &destination, home, &key).await {
@@ -397,9 +401,9 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
             Err(failure) => return failure,
         };
         if !managed_install(&hello.exe, home) {
-            return Failure::Blocked(format!("another Asterism server already runs in ~/{home}"));
+            return install_failure(InstallError::Foreign(home.into()));
         }
-        if !upgraded {
+        if !service_first {
             install_service(shared, &ssh, &mut notes).await;
         }
         let mut update_available = link.protocol != PROTO_VERSION;
@@ -496,8 +500,9 @@ pub(crate) async fn test(settings: &Settings, destination: &str) -> Result<Strin
     let platform = install::probe(&ssh, settings.open_deadline)
         .await
         .map_err(install_failure)?;
-    let key = ensure_installed(settings, &ssh, destination, NEW_MACHINE_HOME, &platform).await?;
-    Link::open(settings, destination, NEW_MACHINE_HOME, &key).await?;
+    let installed =
+        ensure_installed(settings, &ssh, destination, NEW_MACHINE_HOME, &platform).await?;
+    Link::open(settings, destination, NEW_MACHINE_HOME, &installed.key).await?;
     Ok(platform.to_string())
 }
 
@@ -557,7 +562,7 @@ async fn ensure_installed(
     destination: &str,
     home: &str,
     platform: &install::Platform,
-) -> Result<String, Failure> {
+) -> Result<install::RemoteInstall, Failure> {
     let Some(bins_dir) = &settings.bins_dir else {
         return Err(Failure::Blocked(
             "machine binaries are not bundled with this build".into(),
@@ -570,7 +575,6 @@ async fn ensure_installed(
     let _installing = guard.lock().await;
     install::ensure_installed(ssh, home, platform, bins_dir, settings.open_deadline)
         .await
-        .map(|installed| installed.key)
         .map_err(install_failure)
 }
 
