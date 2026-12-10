@@ -216,9 +216,13 @@ jobs:
     needs: bump
     if: needs.bump.outputs.released == 'true'
     runs-on: ubuntu-latest
-    env:
-      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
     steps:
+      # Secrets stay in step env so third-party actions never see them.
+      - name: Check for the signing key
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: echo "has_key=$([ -n "$KEYSTORE_B64" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.bump.outputs.ref }}
@@ -249,8 +253,9 @@ jobs:
       - run: npm ci
         working-directory: apps/mobile
       - name: Write the signing config
-        if: env.KEYSTORE_B64 != ''
+        if: steps.signing.outputs.has_key == 'true'
         env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -264,19 +269,26 @@ jobs:
             echo "keyPassword=$KEY_PASSWORD"
           } > "$android/keystore.properties"
       - name: Build the signed release
-        if: env.KEYSTORE_B64 != ''
+        if: steps.signing.outputs.has_key == 'true'
         working-directory: apps/mobile
         run: npx tauri android build --apk --aab --target aarch64
       - name: Build the unsigned debug APK
-        if: env.KEYSTORE_B64 == ''
+        if: steps.signing.outputs.has_key != 'true'
         working-directory: apps/mobile
         run: npx tauri android build --apk --debug --target aarch64
       - name: Collect the artifacts
+        env:
+          SIGNED: ${{ steps.signing.outputs.has_key }}
         run: |
           out=apps/mobile/src-tauri/gen/android/app/build/outputs
           mkdir -p dist-android
-          cp "$(find "$out/apk" -name '*.apk' | head -n 1)" dist-android/asterism-android.apk
-          if [ -n "$KEYSTORE_B64" ]; then cp "$(find "$out/bundle" -name '*.aab' | head -n 1)" dist-android/asterism-android.aab; fi
+          apk="$(find "$out/apk" -name '*.apk' | head -n 1)"
+          if [ "$SIGNED" = true ]; then
+            cp "$apk" dist-android/asterism-android.apk
+            cp "$(find "$out/bundle" -name '*.aab' | head -n 1)" dist-android/asterism-android.aab
+          else
+            cp "$apk" dist-android/asterism-android-debug.apk
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-android
@@ -293,9 +305,12 @@ jobs:
     needs: bump
     if: needs.bump.outputs.released == 'true'
     runs-on: macos-latest
-    env:
-      APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
     steps:
+      - name: Check for the App Store Connect key
+        id: signing
+        env:
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+        run: echo "has_key=$([ -n "$APPLE_API_KEY_BASE64" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.bump.outputs.ref }}
@@ -321,13 +336,14 @@ jobs:
         working-directory: apps/mobile
         run: npx tauri ios init
       - name: Build for the simulator
-        if: env.APPLE_API_KEY_BASE64 == ''
+        if: steps.signing.outputs.has_key != 'true'
         working-directory: apps/mobile
         run: npx tauri ios build --debug --target aarch64-sim
       - name: Build and upload to TestFlight
-        if: env.APPLE_API_KEY_BASE64 != ''
+        if: steps.signing.outputs.has_key == 'true'
         working-directory: apps/mobile
         env:
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
