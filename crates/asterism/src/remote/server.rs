@@ -245,8 +245,23 @@ fn same_origin(headers: &HeaderMap) -> bool {
         return false;
     };
     origin.to_str().is_ok_and(|o| {
-        o == format!("http://{host}") || o == format!("https://{host}") || APP_ORIGINS.contains(&o)
+        o == format!("http://{host}")
+            || o == format!("https://{host}")
+            || APP_ORIGINS.contains(&o)
+            || loopback_origin(o)
     })
+}
+
+/// The desktop app's dev build serves its page from a local Vite server.
+fn loopback_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let host = match rest.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host,
+        _ => rest,
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
 #[derive(Deserialize)]
@@ -382,6 +397,26 @@ mod tests {
             "https://tauri.localhost",
         ] {
             assert!(same_origin(&headers(Some(app), "100.1.2.3:7420")), "{app}");
+        }
+    }
+
+    #[test]
+    fn loopback_dev_origins_are_accepted() {
+        for o in [
+            "http://localhost:1420",
+            "http://localhost",
+            "http://127.0.0.1:1420",
+            "http://[::1]:1420",
+        ] {
+            assert!(same_origin(&headers(Some(o), "100.1.2.3:7420")), "{o}");
+        }
+        for o in [
+            "http://localhost.evil.example",
+            "http://localhost:1420.evil.example",
+            "https://evil.example/http://localhost",
+            "http://127.0.0.2:1420",
+        ] {
+            assert!(!same_origin(&headers(Some(o), "100.1.2.3:7420")), "{o}");
         }
     }
 }
