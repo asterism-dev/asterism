@@ -118,3 +118,29 @@ async fn waiting_notification_for_a_scratch_task_is_listed() {
     assert_eq!(entry.task_id, Some(r.task.id));
     assert_eq!(entry.project_name.as_deref().unwrap_or(""), "");
 }
+
+#[tokio::test]
+async fn rename_trims_and_rejects_empty() {
+    let (_home, daemon) = open();
+    let t = daemon.create_scratch().await.unwrap().task;
+    let renamed = daemon
+        .rename_task(TaskRenameParams {
+            task_id: t.id,
+            title: "  notes ".into(),
+        })
+        .unwrap();
+    assert_eq!(renamed.title, "notes");
+    assert_eq!(renamed.slug, t.slug);
+    assert_eq!(daemon.task(t.id).unwrap().title, "notes");
+    let err = daemon
+        .rename_task(TaskRenameParams {
+            task_id: t.id,
+            title: "  ".into(),
+        })
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidParams);
+    assert_eq!(
+        daemon.create_scratch().await.unwrap().task.title,
+        "Terminal 1"
+    );
+}

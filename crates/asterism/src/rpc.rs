@@ -533,6 +533,7 @@ pub async fn dispatch_method(daemon: &Arc<Daemon>, method_name: &str, raw: Value
                 .archive_task(params::<TaskArchiveParams>(raw)?.task_id)
                 .await?,
         ),
+        method::TASK_RENAME => to_value(daemon.rename_task(params(raw)?)?),
         method::TASK_RESTORE => to_value(
             daemon
                 .restore_task(params::<TaskIdParams>(raw)?.task_id)

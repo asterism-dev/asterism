@@ -24,6 +24,7 @@ pub mod method {
     pub const TASK_CREATE: &str = "task.create";
     pub const TASK_CREATE_SCRATCH: &str = "task.create_scratch";
     pub const TASK_ARCHIVE: &str = "task.archive";
+    pub const TASK_RENAME: &str = "task.rename";
     pub const TASK_DIFF: &str = "task.diff";
     pub const ACTIVITY_LIST: &str = "activity.list";
     pub const REVIEW_GET: &str = "review.get";
@@ -988,6 +989,12 @@ pub struct NotificationIdParams {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskIdParams {
     pub task_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskRenameParams {
+    pub task_id: i64,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

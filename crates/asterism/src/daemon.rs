@@ -1972,6 +1972,21 @@ impl Daemon {
         }
     }
 
+    pub fn rename_task(&self, p: TaskRenameParams) -> Result<Task> {
+        let title = p.title.trim();
+        if title.is_empty() {
+            return Err(Error::new(
+                ErrorKind::InvalidParams,
+                "title must not be empty",
+            ));
+        }
+        self.task(p.task_id)?;
+        self.store().set_task_title(p.task_id, title)?;
+        let task = self.task(p.task_id)?;
+        self.emit(Event::TaskChanged(task.clone()));
+        Ok(task)
+    }
+
     /// Stops the task's sessions; worktree, uncommitted changes and branch stay.
     pub async fn archive_task(&self, task_id: i64) -> Result<Task> {
         let task = self.task(task_id)?;
