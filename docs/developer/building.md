@@ -84,15 +84,22 @@ Quitting the app can leave the daemon running, as in a release build. `make dev-
 
 ### Machine binaries
 
-To connect to a machine, the daemon installs its own `asterismd` and `asterism` there, taken from `<platform>/` under `ASTERISM_MACHINE_BINS` (`linux-x86_64`, `linux-aarch64`, `darwin-aarch64`, `darwin-x86_64`). `make dev` sets it to `target/machine` and copies the host's debug build there on every start, so other Macs work right away. It does not build the Linux binaries, because they take a while. Run this once, and again after changing daemon or CLI code you want on Linux machines:
+To connect to a machine, the daemon installs `asterismd` and `asterism` there. For a machine of platform `<platform>` (`linux-x86_64`, `linux-aarch64`, `darwin-aarch64`, `darwin-x86_64`) it takes them from the first of:
+
+1. `<platform>/` under `ASTERISM_MACHINE_BINS`, if that directory exists.
+2. The directory of the running `asterismd`, if the machine has the daemon's own platform and both binaries are there (`Contents/MacOS/` in the app, `bin/<key>/` in a standalone install, `target/debug` in `make dev`).
+3. The cache `~/.asterism/cache/machine/v<version>/<platform>/`, once it holds an `ok` file.
+4. Release builds only: `asterism-server-<platform>.tar.gz` of the daemon's own version, downloaded from `ASTERISM_RELEASE_URL` (default `https://github.com/asterism-dev/asterism/releases`), checked against the release's `SHA256SUMS` and unpacked into that cache. Its `web/` is installed on the machine when the daemon has no web app of its own.
+
+Otherwise the machine is blocked with "missing machine binaries". A release build is one compiled with `ASTERISM_RELEASE=1`; local builds never download, because their version number would fetch an older release.
+
+`make dev` sets `ASTERISM_MACHINE_BINS` to `target/machine`; machines of the Mac's own platform get the debug build from rule 2. The Linux binaries take a while to build, so run this once, and again after changing daemon or CLI code you want on Linux machines:
 
 ```sh
 make machine-bins
 ```
 
 `scripts/build-machine-bins.sh` needs Docker. It builds static `linux-x86_64` and `linux-aarch64` binaries in `rust:<version>-alpine` containers (the amd64 one runs emulated on Apple silicon and is slow) and copies the host's debug build as `darwin-*`.
-
-Release bundles carry the same layout in `Contents/Resources/machine/<platform>/`, which the daemon uses when `ASTERISM_MACHINE_BINS` is unset. Tauri bundles `apps/desktop/src-tauri/machine/` (git-ignored) there; `npm run sidecars` creates it empty, because Tauri checks resource paths at compile time, so local builds ship no machine binaries and block machines with "missing machine binaries".
 
 ### Server tarballs
 
@@ -128,8 +135,10 @@ Releases are automated with [Commitizen](https://commitizen-tools.github.io/comm
 
 1. **bump**: `cz bump --get-next` decides whether the commits since the last tag warrant a release. If not, the workflow stops. Otherwise `cz bump` updates the version and changelog, commits, tags, pushes both atomically, and creates a draft GitHub release with the new changelog section as notes.
 2. **machine-bins**: builds `asterismd` and `asterism` as static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries with `cargo-zigbuild` on Ubuntu and uploads them as an artifact.
-3. **build**: downloads that artifact into `apps/desktop/src-tauri/machine/linux-*/`, builds both macOS machine sets into `machine/darwin-aarch64/` and `machine/darwin-x86_64/`, then builds the app for `aarch64-apple-darwin` and `x86_64-apple-darwin` with `tauri-action`, signs the updater artifacts and uploads them to the draft release, including the updater's `latest.json`.
-4. **server-linux**: builds the web app and packages both Linux server tarballs from the `machine-bins` artifact; **build** packages its macOS tarball the same way.
+3. **build**: per target (`aarch64-apple-darwin`, `x86_64-apple-darwin`), builds that target's server binaries into `server-bins/darwin-<arch>/`, then builds the app with `tauri-action`, signs the updater artifacts and uploads them to the draft release, including the updater's `latest.json`. The app carries no machine binaries.
+4. **server-linux**: builds the web app and packages both Linux server tarballs from the `machine-bins` artifact; **build** packages its macOS tarball the same way from `server-bins/`.
+
+**machine-bins** and **build** compile with `ASTERISM_RELEASE=1`, so the released daemons download the server tarballs of their own version for machines (see [Machine binaries](#machine-binaries)).
 5. **server-publish**: writes `SHA256SUMS` for all four tarballs and uploads them with `install.sh` to the draft release.
 6. **publish**: checks that `latest.json` lists both platforms, then publishes the release as latest.
 7. **docs**: calls `.github/workflows/docs.yml` for the new tag, which builds this site with `zensical build --clean` and deploys it to GitHub Pages.
