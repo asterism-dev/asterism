@@ -200,7 +200,10 @@ impl fmt::Display for InstallError {
         match self {
             InstallError::Ssh { line, .. } => write!(f, "ssh failed: {line}"),
             InstallError::Unsupported(uname) => write!(f, "unsupported platform: {uname}"),
-            InstallError::MissingBinaries(path) => write!(f, "missing machine binaries: {path}"),
+            InstallError::MissingBinaries(path) => write!(
+                f,
+                "missing machine binaries: {path} (a source build needs `make machine-bins`)"
+            ),
             InstallError::Checksum => f.write_str("uploaded binaries failed the checksum"),
             InstallError::Foreign(home) => {
                 write!(f, "another Asterism server already runs in ~/{home}")

@@ -84,7 +84,7 @@ Quitting the app can leave the daemon running, as in a release build. `make dev-
 
 ### Machine binaries
 
-To connect to a machine, the daemon installs its own `asterismd` and `asterism` there, taken from `<platform>/` under `ASTERISM_MACHINE_BINS` (`linux-x86_64`, `linux-aarch64`, `darwin-aarch64`, `darwin-x86_64`). `make dev` sets it to `target/machine` but does not build it, because the Linux builds take a while. Run this once, and again after changing daemon or CLI code you want on machines:
+To connect to a machine, the daemon installs its own `asterismd` and `asterism` there, taken from `<platform>/` under `ASTERISM_MACHINE_BINS` (`linux-x86_64`, `linux-aarch64`, `darwin-aarch64`, `darwin-x86_64`). `make dev` sets it to `target/machine` and copies the host's debug build there on every start, so other Macs work right away. It does not build the Linux binaries, because they take a while. Run this once, and again after changing daemon or CLI code you want on Linux machines:
 
 ```sh
 make machine-bins

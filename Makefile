@@ -15,6 +15,7 @@ NDK_HOME ?= $(ANDROID_HOME)/ndk/27.2.12479018
 dev:
 	@# tauri dev compiles the app while beforeDevCommand still builds the sidecars, so build them first.
 	@# The bundle.resources path is checked when tauri compiles, so dist-mobile must exist before beforeDevCommand runs.
+	./scripts/build-machine-bins.sh --host-only
 	cd $(DESKTOP) && npm run sidecars && npm run build:mobile && npm run build:web && ASTERISM_HOME=$(DEV_HOME) ASTERISM_DEV_PORT=$(DEV_PORT) ASTERISM_NODE_NAME=$(DEV_NAME) ASTERISM_MOBILE_DIR=$(CURDIR)/$(DESKTOP)/dist-mobile ASTERISM_MACHINE_BINS=$(CURDIR)/target/machine npm run tauri dev -- \
 		--config '{"build":{"devUrl":"http://localhost:$(DEV_PORT)"}}'
 
