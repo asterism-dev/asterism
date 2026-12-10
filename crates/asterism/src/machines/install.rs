@@ -213,6 +213,8 @@ pub struct RemoteInstall {
     pub key: String,
     /// A daemon socket existed in the home before installing.
     pub running: bool,
+    /// Web assets are optional, so their failure is reported instead of failing the install.
+    pub web_error: Option<String>,
 }
 
 pub async fn probe(ssh: &Ssh, deadline: Duration) -> Result<Platform, InstallError> {
@@ -254,7 +256,9 @@ pub async fn ensure_installed(
         r#"{INSTALL_DIR}; h="$HOME/$1"
 if [ -f "$h/state.db" ] && ! ls -d "$h/bin/current" "$h"/bin/*/ok 2>/dev/null | grep -q .; then echo foreign; exit 0; fi
 [ -S "$h/asterismd.sock" ] && echo running
-test -f "$d/ok" && ln -sfn "$2" "$h/bin/current" && echo installed || true"#
+test -f "$d/ok" && ln -sfn "$2" "$h/bin/current" && echo installed
+[ -f "$d/web/mobile.html" ] && echo web
+true"#
     );
     let out = run(ssh, &check, &[home, &key], None, Some(deadline)).await?;
     let lines: Vec<&str> = out.lines().map(str::trim).collect();
@@ -263,7 +267,17 @@ test -f "$d/ok" && ln -sfn "$2" "$h/bin/current" && echo installed || true"#
     }
     let running = lines.contains(&"running");
     if lines.contains(&"installed") {
-        return Ok(RemoteInstall { key, running });
+        let web_error = match web_dir {
+            Some(web_dir) if !lines.contains(&"web") => {
+                upload_web(ssh, home, &key, web_dir).await.err()
+            }
+            _ => None,
+        };
+        return Ok(RemoteInstall {
+            key,
+            running,
+            web_error,
+        });
     }
 
     let upload = format!(
@@ -275,9 +289,10 @@ test -f "$d/ok" && ln -sfn "$2" "$h/bin/current" && echo installed || true"#
         // A large upload over a slow link legitimately takes long.
         run(ssh, &upload, &[home, &key, name], Some(file.into()), None).await?;
     }
-    if let Some(web_dir) = web_dir {
-        upload_web(ssh, home, &key, web_dir).await?;
-    }
+    let web_error = match web_dir {
+        Some(web_dir) => upload_web(ssh, home, &key, web_dir).await.err(),
+        None => None,
+    };
 
     let files = BINARIES.map(|name| format!(r#""$d/{name}""#)).join(" ");
     let verify = format!(
@@ -308,11 +323,14 @@ test -f "$d/ok" && ln -sfn "$2" "$h/bin/current" && echo installed || true"#
         Some(deadline),
     )
     .await?;
-    Ok(RemoteInstall { key, running })
+    Ok(RemoteInstall {
+        key,
+        running,
+        web_error,
+    })
 }
 
-async fn upload_web(ssh: &Ssh, home: &str, key: &str, web_dir: &Path) -> Result<(), InstallError> {
-    let tar_failed = |e: std::io::Error| InstallError::MissingBinaries(format!("tar: {e}"));
+async fn upload_web(ssh: &Ssh, home: &str, key: &str, web_dir: &Path) -> Result<(), String> {
     let mut tar = std::process::Command::new("tar")
         .arg("-C")
         .arg(web_dir)
@@ -320,19 +338,14 @@ async fn upload_web(ssh: &Ssh, home: &str, key: &str, web_dir: &Path) -> Result<
         .env("COPYFILE_DISABLE", "1")
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(tar_failed)?;
-    let stream = tar
-        .stdout
-        .take()
-        .ok_or_else(|| InstallError::MissingBinaries("tar: no output".into()))?;
+        .map_err(|e| format!("tar: {e}"))?;
+    let stream = tar.stdout.take().ok_or("tar: no output")?;
     let script = format!(r#"{INSTALL_DIR}; mkdir -p "$d/web" && tar -xf - -C "$d/web""#);
     let sent = run(ssh, &script, &[home, key], Some(stream.into()), None).await;
-    let status = tar.wait().map_err(tar_failed)?;
-    sent?;
+    let status = tar.wait().map_err(|e| format!("tar: {e}"))?;
+    sent.map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err(InstallError::MissingBinaries(format!(
-            "tar exited with {status}"
-        )));
+        return Err(format!("tar exited with {status}"));
     }
     Ok(())
 }

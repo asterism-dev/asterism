@@ -384,15 +384,19 @@ async fn connect(shared: &Arc<Shared>, backoff: &mut Duration) -> Failure {
         Err(e) => return install_failure(e),
     };
     shared.update(|state| state.machine.status.platform = Some(platform.to_string()));
-    let (mut key, running) =
+    let (mut key, running, mut web_error) =
         match ensure_installed(settings, &ssh, &destination, home, &platform).await {
-            Ok(installed) => (installed.key, installed.running),
+            Ok(installed) => (installed.key, installed.running, installed.web_error),
             Err(failure) => return failure,
         };
     let mut upgraded = false;
     loop {
         lock(&shared.state).installed_key = Some(key.clone());
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = web_error
+            .take()
+            .map(|e| format!("uploading the web app failed: {e}"))
+            .into_iter()
+            .collect();
         // The service starts a new daemon before `attach` can, so it runs under the service right away.
         let service_first = upgraded || !running;
         if service_first {

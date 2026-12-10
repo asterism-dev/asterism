@@ -463,6 +463,69 @@ async fn managed_install_writes_marker() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_key_without_web_gets_only_the_web_assets() {
+    let fake = FakeSsh::new();
+    let ssh = fake.ssh("vm");
+    let platform = install::probe(&ssh, DEADLINE).await.unwrap();
+    let key = install::ensure_installed(
+        &ssh,
+        ".asterism",
+        &platform,
+        &fake.bins_dir(),
+        None,
+        DEADLINE,
+    )
+    .await
+    .unwrap()
+    .key;
+    let dir = fake.machine_home().join("bin").join(&key);
+    assert!(!dir.join("web").exists());
+    let mtime = std::fs::metadata(dir.join("asterismd"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let web = tempfile::tempdir().unwrap();
+    std::fs::write(web.path().join("mobile.html"), "mobile page").unwrap();
+    std::fs::write(web.path().join("web.html"), "web page").unwrap();
+    let options = DaemonOptions {
+        mobile_dir: Some(web.path().to_path_buf()),
+        ..options(&fake, DEADLINE)
+    };
+    let (d, fake) = start_with(fake, options).await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    let dir = fake.machine_home().join("bin").join(&key);
+    assert!(dir.join("web/web.html").is_file());
+    assert_eq!(
+        mtime,
+        std::fs::metadata(dir.join("asterismd"))
+            .unwrap()
+            .modified()
+            .unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_mobile_dir_skips_the_web_upload() {
+    let fake = FakeSsh::new();
+    let options = DaemonOptions {
+        mobile_dir: Some("/nonexistent/web".into()),
+        ..options(&fake, DEADLINE)
+    };
+    let (d, fake) = start_with(fake, options).await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    assert!(machine(&d, m.id).await.status.error.is_none());
+    let key = std::fs::read_link(fake.machine_home().join("bin/current")).unwrap();
+    assert!(!fake
+        .machine_home()
+        .join("bin")
+        .join(key)
+        .join("web")
+        .exists());
+}
+
 fn write_script(path: &Path, body: &str) {
     std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();

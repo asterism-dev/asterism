@@ -37,15 +37,14 @@ pub fn launchd_plist(home: &str, user_home: &Path) -> String {
 mod tests {
     use std::path::Path;
 
-    use sha2::{Digest, Sha256};
-
     use super::{install_key, launchd_plist, systemd_unit};
+
+    const KEY_AA_BB: &str = "fa0dafbf43f1f551";
 
     #[test]
     fn install_key_matches_plan3_scheme() {
         let (a, b) = ("aa".repeat(32), "bb".repeat(32));
-        let expected = format!("{:x}", Sha256::digest(format!("{a}{b}")))[..16].to_string();
-        assert_eq!(install_key(&a, &b), expected);
+        assert_eq!(install_key(&a, &b), KEY_AA_BB);
         assert_eq!(install_key(&a, &b).len(), 16);
         assert_ne!(install_key(&a, &b), install_key(&b, &a));
     }
