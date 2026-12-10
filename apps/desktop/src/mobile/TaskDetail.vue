@@ -6,7 +6,7 @@ import StatusIndicator from '../components/StatusIndicator.vue';
 import { apiFor, errorMessage } from '../api';
 import { parseKey } from '../serverKey';
 import { closeSession } from '../sessionActions';
-import { addSession, findTask, sessionLabel, state, taskSessions, toast } from '../store';
+import { addSession, agentsOf, findTask, sessionLabel, state, taskSessions, toast } from '../store';
 import { archiveTask } from '../taskActions';
 import type { Session, SessionKind } from '../types';
 import MobileTerminal from './MobileTerminal.vue';
@@ -18,7 +18,7 @@ const props = defineProps<{ taskKey: string; tab: DetailTab; sessionId: number |
 const target = computed(() => parseKey(props.taskKey));
 const task = computed(() => findTask(state, props.taskKey) ?? null);
 const sessions = computed(() => taskSessions(state, props.taskKey));
-const agents = computed(() => state.agents.filter((a) => a.available));
+const agents = computed(() => agentsOf(state, target.value.server).filter((a) => a.available));
 const terminal = computed<Session | null>(
   () =>
     sessions.value.find((s) => s.id === props.sessionId) ??
@@ -103,7 +103,10 @@ function archive() {
       </template>
     </Tabs>
   </div>
-  <p v-else class="empty">This task no longer exists.</p>
+  <div v-else class="gone">
+    <p class="empty">This task no longer exists.</p>
+    <Button @click="go({ name: 'list' })">Back</Button>
+  </div>
 </template>
 
 <style scoped>
@@ -124,6 +127,9 @@ h1 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.gone {
+  padding: 8px;
 }
 .tabs {
   flex: 1;
