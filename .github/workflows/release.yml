@@ -146,9 +146,74 @@ jobs:
           projectPath: apps/desktop
           releaseId: ${{ needs.bump.outputs.release_id }}
           args: --target ${{ matrix.target }} --config src-tauri/tauri.updater.conf.json
+      # tauri's beforeBuildCommand has built dist-mobile by now.
+      - name: Package the macOS server
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          platform="darwin-${TARGET%%-*}"
+          scripts/package-server.sh "$platform" "apps/desktop/src-tauri/machine/$platform" apps/desktop/dist-mobile server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.target }}
+          path: server/
+          if-no-files-found: error
+
+  server-linux:
+    needs: [bump, machine-bins]
+    if: needs.bump.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump.outputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci && npm run build:mobile && npm run build:web
+        working-directory: apps/desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: machine-bins
+          path: machine
+      - name: Package the Linux servers
+        run: |
+          for arch in x86_64 aarch64; do
+            scripts/package-server.sh "linux-$arch" "machine/linux-$arch" apps/desktop/dist-mobile server
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-linux
+          path: server/
+          if-no-files-found: error
+
+  server-publish:
+    needs: [bump, build, server-linux]
+    if: needs.bump.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump.outputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: server-*
+          path: server
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        working-directory: server
+        run: sha256sum asterism-server-*.tar.gz > SHA256SUMS
+      - name: Upload to the draft release
+        if: needs.bump.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.bump.outputs.version }}
+        run: gh release upload "v$VERSION" server/* scripts/install.sh --clobber
 
   publish:
-    needs: [bump, build]
+    needs: [bump, build, server-publish]
     if: needs.bump.outputs.released == 'true' && needs.bump.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     env:

@@ -76,6 +76,57 @@ that task's project. Elsewhere, `--project` (a project name or ID) defaults to t
 directory, which is registered as a project if it is not one yet. Add `--json` to any command for
 machine-readable output.
 
+## Server on Linux or macOS
+
+To run Asterism on a computer without the desktop app, such as a Linux server or a spare Mac, install the
+server on its own and use it from the desktop app or a browser. Releases are built for Linux (`x86_64`,
+`aarch64`) and macOS (Apple silicon, Intel). Run, as the user that should own the server:
+
+```sh
+curl -fsSL https://github.com/asterism-dev/asterism/releases/latest/download/install.sh | sh
+```
+
+The script:
+
+1. downloads `asterism-server-<platform>.tar.gz` of the latest release and checks it against the release's
+   `SHA256SUMS`;
+2. unpacks `asterismd`, `asterism` and the web app to `~/.asterism/bin/<build-key>/`, with `bin/current`
+   pointing at it;
+3. installs a systemd user service (`asterismd.service`, with lingering so it runs after you log out) or a
+   launchd agent (`dev.asterism.asterismd`) and starts it;
+4. turns on [remote access](remote-access.md) on `0.0.0.0:7420`, unless you have changed `[remote]` in
+   `config.toml`;
+5. adds a device and prints one pairing URL per network interface.
+
+Arguments after `sh -s --` are passed on to `asterism server setup`:
+
+```sh
+curl -fsSL https://github.com/asterism-dev/asterism/releases/latest/download/install.sh | sh -s -- --name mybox
+```
+
+| Option | Effect |
+|---|---|
+| `--name <name>` | Names the paired device (default: `setup <hostname>`). |
+| `--no-service` | Starts the daemon directly instead of installing a service. |
+
+Set `ASTERISM_VERSION` (`… | ASTERISM_VERSION=0.9.0 sh`) to install that version instead of the latest. Running the script again is safe: it
+keeps the database, `config.toml`, `secrets.toml` and paired devices, and prints a new pairing URL.
+
+Open a URL in a browser, or paste it into **Settings → Servers** of the desktop app; see
+[Pair a standalone server](remote-access.md#pair-a-standalone-server). The server listens on every network
+interface; firewall port 7420 to your devices or use it only on a private network such as a tailnet.
+
+### Update the server
+
+```sh
+~/.asterism/bin/current/asterism self-update
+```
+
+It downloads and verifies the latest release, then restarts the server on it. If sessions are running it
+lists the ones that resume and the ones that end and asks first; without a terminal it refuses unless you
+pass `--yes`. `--version <x.y.z>` installs a specific version. A server added as a
+[machine](machines.md) is updated by its managing server instead.
+
 ## Uninstall and data
 
 Everything Asterism stores lives in `~/.asterism` (or in `$ASTERISM_HOME` if you set it):

@@ -68,6 +68,21 @@ make machine-bins
 
 Release bundles carry the same layout in `Contents/Resources/machine/<platform>/`, which the daemon uses when `ASTERISM_MACHINE_BINS` is unset. Tauri bundles `apps/desktop/src-tauri/machine/` (git-ignored) there; `npm run sidecars` creates it empty, because Tauri checks resource paths at compile time, so local builds ship no machine binaries and block machines with "missing machine binaries".
 
+### Server tarballs
+
+Releases also ship the server on its own: `asterism-server-<platform>.tar.gz` for `linux-x86_64`,
+`linux-aarch64`, `darwin-aarch64` and `darwin-x86_64`, each with `asterismd`, `asterism` and `web/` (the
+`dist-mobile` build) at its root, plus a `SHA256SUMS` for all of them and `scripts/install.sh`. To build one:
+
+```sh
+scripts/package-server.sh linux-x86_64 target/machine/linux-x86_64 apps/desktop/dist-mobile out
+(cd out && sha256sum asterism-server-*.tar.gz > SHA256SUMS)
+```
+
+`scripts/test-install.sh` (Linux) packages the debug build, serves it as a fake release on `127.0.0.1` and
+checks `install.sh` against it in a temporary `HOME`: install, a second run, a tampered tarball and an
+unsupported platform.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every pull request, on `macos-15` with stable Rust and Node LTS: `npm ci` in `apps/desktop`, then `make lint` and `make test`. Run both locally before pushing.
@@ -88,7 +103,9 @@ Releases are automated with [Commitizen](https://commitizen-tools.github.io/comm
 1. **bump**: `cz bump --get-next` decides whether the commits since the last tag warrant a release. If not, the workflow stops. Otherwise `cz bump` updates the version and changelog, commits, tags, pushes both atomically, and creates a draft GitHub release with the new changelog section as notes.
 2. **machine-bins**: builds `asterismd` and `asterism` as static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries with `cargo-zigbuild` on Ubuntu and uploads them as an artifact.
 3. **build**: downloads that artifact into `apps/desktop/src-tauri/machine/linux-*/`, builds both macOS machine sets into `machine/darwin-aarch64/` and `machine/darwin-x86_64/`, then builds the app for `aarch64-apple-darwin` and `x86_64-apple-darwin` with `tauri-action`, signs the updater artifacts and uploads them to the draft release, including the updater's `latest.json`.
-4. **publish**: checks that `latest.json` lists both platforms, then publishes the release as latest.
-5. **docs**: calls `.github/workflows/docs.yml` for the new tag, which builds this site with `zensical build --clean` and deploys it to GitHub Pages.
+4. **server-linux**: builds the web app and packages both Linux server tarballs from the `machine-bins` artifact; **build** packages its macOS tarball the same way.
+5. **server-publish**: writes `SHA256SUMS` for all four tarballs and uploads them with `install.sh` to the draft release.
+6. **publish**: checks that `latest.json` lists both platforms, then publishes the release as latest.
+7. **docs**: calls `.github/workflows/docs.yml` for the new tag, which builds this site with `zensical build --clean` and deploys it to GitHub Pages.
 
-A manual run (`workflow_dispatch`) defaults to a dry run, which builds without bumping, tagging or publishing; runs from any branch other than `main` are always dry runs. `docs.yml` can also be dispatched on its own to redeploy the docs from any ref.
+A manual run (`workflow_dispatch`) defaults to a dry run, which builds everything without bumping, tagging, uploading or publishing; runs from any branch other than `main` are always dry runs. `docs.yml` can also be dispatched on its own to redeploy the docs from any ref.

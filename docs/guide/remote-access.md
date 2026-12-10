@@ -64,6 +64,21 @@ The desktop app can work with projects, tasks and sessions on another computer r
 
 The server then appears in the sidebar and in **Settings → Servers**. If the token is replaced or the device is removed, the server shows **Pairing revoked, pair again**; paste a new pairing URL to restore it.
 
+## Pair a standalone server
+
+A [server installed on its own](install.md#server-on-linux-or-macos) has no settings window. The install
+script prints its pairing URLs, for example `http://192.168.1.20:7420/#token=…`. Open one in a browser, or
+paste it into **Settings → Servers → Add server** of the desktop app.
+
+To pair another device later, run on the server:
+
+```sh
+~/.asterism/bin/current/asterism server setup --name phone
+```
+
+It adds a device named `phone` and prints its pairing URLs; existing devices and settings stay as they are. Add `--json` for the URLs
+as a JSON list.
+
 ## Manage devices
 
 Each device lists when it was last seen and whether it is connected.
