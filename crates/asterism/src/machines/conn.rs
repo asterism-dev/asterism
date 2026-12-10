@@ -84,6 +84,7 @@ fn classify(status: Option<i32>, line: String) -> Failure {
 fn install_failure(e: InstallError) -> Failure {
     match e {
         InstallError::Ssh { status, line } => classify(status, line),
+        e @ InstallError::Download(_) => Failure::Offline(e.to_string()),
         e => Failure::Blocked(e.to_string()),
     }
 }
@@ -780,4 +781,17 @@ async fn last_line(stderr: impl AsyncRead + Unpin) -> Option<String> {
 fn jitter(base: Duration) -> Duration {
     let random = RandomState::new().build_hasher().finish();
     base.mul_f64(0.8 + (random % 1000) as f64 / 1000.0 * 0.4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{install_failure, Failure, InstallError};
+
+    #[test]
+    fn failed_downloads_retry_but_bad_releases_block() {
+        let download = install_failure(InstallError::Download("404".into()));
+        assert!(matches!(download, Failure::Offline(_)));
+        let missing = install_failure(InstallError::MissingBinaries("checksum mismatch".into()));
+        assert!(matches!(missing, Failure::Blocked(_)));
+    }
 }

@@ -171,16 +171,22 @@ impl MachineBins {
         tried.push(cached.display().to_string());
         let Some(base) = &self.download_base else {
             return Err(InstallError::MissingBinaries(format!(
-                "no {platform} binaries in {} (a source build needs `make machine-bins`)",
-                tried.join(", ")
+                "no {platform} binaries in {}{}",
+                tried.join(", "),
+                source_build_hint()
             )));
         };
         self.download(base, platform).map_err(|e| {
-            InstallError::MissingBinaries(format!(
+            let detail = format!(
                 "no {platform} binaries in {}, and downloading release {} failed: {e}",
                 tried.join(", "),
                 self.version
-            ))
+            );
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                InstallError::MissingBinaries(detail)
+            } else {
+                InstallError::Download(detail)
+            }
         })
     }
 
@@ -197,6 +203,12 @@ impl MachineBins {
                 release::download_verified(base, &self.version, &platform.to_string(), &staging)?;
             let unpacked = staging.join("unpacked");
             release::unpack(&tarball, &unpacked)?;
+            if let Some(name) = BINARIES.iter().find(|name| !unpacked.join(name).is_file()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("the release has no {name}"),
+                ));
+            }
             std::fs::write(unpacked.join("ok"), "")?;
             if dest.exists() && !dest.join("ok").exists() {
                 std::fs::remove_dir_all(&dest)?;
@@ -207,7 +219,37 @@ impl MachineBins {
             }
         })();
         let _ = std::fs::remove_dir_all(&staging);
-        staged.map(|()| dest)
+        staged?;
+        self.prune();
+        Ok(dest)
+    }
+
+    /// Best effort: drops other versions' caches and staging dirs that an earlier daemon left behind.
+    fn prune(&self) {
+        let own_staging = format!("-{}-", std::process::id());
+        let stale = |dir: &Path, keep: &dyn Fn(&str) -> bool| {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if !keep(&entry.file_name().to_string_lossy()) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        };
+        if let (Some(versions), Some(current)) = (self.cache.parent(), self.cache.file_name()) {
+            stale(versions, &|name| {
+                !name.starts_with('v') || name == current.to_string_lossy()
+            });
+        }
+        stale(&self.cache, &|name| {
+            !name.starts_with('.') || name.contains(&own_staging)
+        });
+    }
+}
+
+fn source_build_hint() -> &'static str {
+    if release::is_release_build() {
+        ""
+    } else {
+        " (a source build needs `make machine-bins`)"
     }
 }
 
@@ -292,6 +334,8 @@ pub enum InstallError {
     },
     Unsupported(String),
     MissingBinaries(String),
+    /// Fetching the release failed in a way a later attempt may not.
+    Download(String),
     Checksum,
     /// The home holds another Asterism's data and none of our installs.
     Foreign(String),
@@ -307,6 +351,7 @@ impl fmt::Display for InstallError {
             InstallError::MissingBinaries(detail) => {
                 write!(f, "missing machine binaries: {detail}")
             }
+            InstallError::Download(detail) => write!(f, "machine binaries: {detail}"),
             InstallError::Checksum => f.write_str("uploaded binaries failed the checksum"),
             InstallError::Foreign(home) => {
                 write!(f, "another Asterism server already runs in ~/{home}")
@@ -552,7 +597,7 @@ fn local_hashes(dir: &Path) -> Result<Vec<String>, InstallError> {
     type Stamps = Vec<(SystemTime, u64)>;
     static CACHE: Mutex<BTreeMap<PathBuf, (Stamps, Vec<String>)>> = Mutex::new(BTreeMap::new());
     let missing = |path: &Path, e: std::io::Error| {
-        InstallError::MissingBinaries(format!("{}: {e}", path.display()))
+        InstallError::MissingBinaries(format!("{}: {e}{}", path.display(), source_build_hint()))
     };
     let mut stamps = Vec::new();
     for name in BINARIES {
@@ -719,6 +764,14 @@ mod tests {
     }
 
     fn release(platform: Platform, sums_for: impl FnOnce(&str) -> String) -> String {
+        release_of(platform, &["asterismd", "asterism", "web"], sums_for)
+    }
+
+    fn release_of(
+        platform: Platform,
+        entries: &[&str],
+        sums_for: impl FnOnce(&str) -> String,
+    ) -> String {
         let src = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(src.path().join("web")).unwrap();
         fill(src.path(), &["asterismd", "asterism", "web/mobile.html"]);
@@ -729,7 +782,7 @@ mod tests {
             .arg(&tarball)
             .arg("-C")
             .arg(src.path())
-            .args(["asterismd", "asterism", "web"])
+            .args(entries)
             .status()
             .unwrap();
         assert!(status.success());
@@ -751,8 +804,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let platform = other_platform();
         let mut bins = bins(tmp.path());
+        let old = fill(&tmp.path().join("cache/v0.0.1/linux-x86_64"), &["ok"]);
+        let stale = fill(&bins.cache.join(".linux-x86_64-1-0"), &[]);
         bins.download_base = Some(release(platform, str::to_string));
         let dir = bins.resolve(platform).unwrap();
+        assert!(!old.parent().unwrap().exists() && !stale.exists());
         assert_eq!(dir, bins.cache.join(platform.to_string()));
         assert!(dir.join("ok").is_file() && dir.join("asterismd").is_file());
         assert!(dir.join("web/mobile.html").is_file());
@@ -769,9 +825,36 @@ mod tests {
         let mut bins = bins(tmp.path());
         bins.download_base = Some(release(platform, |_| "00".repeat(32)));
         let err = bins.resolve(platform).unwrap_err();
+        assert!(matches!(err, InstallError::MissingBinaries(_)), "{err}");
         assert!(err.to_string().contains("checksum mismatch"), "{err}");
         assert!(!bins.cache.join(platform.to_string()).exists());
         assert_eq!(std::fs::read_dir(&bins.cache).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn release_without_a_binary_leaves_no_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let platform = other_platform();
+        let mut bins = bins(tmp.path());
+        bins.download_base = Some(release_of(platform, &["asterismd", "web"], str::to_string));
+        let err = bins.resolve(platform).unwrap_err();
+        assert!(matches!(err, InstallError::MissingBinaries(_)), "{err}");
+        assert!(err.to_string().ends_with("has no asterism"), "{err}");
+        assert_eq!(std::fs::read_dir(&bins.cache).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn unreachable_or_unpublished_release_is_a_download_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut bins = bins(tmp.path());
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let unreachable = format!("http://{}/releases", closed.local_addr().unwrap());
+        drop(closed);
+        for base in [serve(Vec::new()), unreachable] {
+            bins.download_base = Some(base);
+            let err = bins.resolve(other_platform()).unwrap_err();
+            assert!(matches!(err, InstallError::Download(_)), "{err}");
+        }
     }
 
     #[test]

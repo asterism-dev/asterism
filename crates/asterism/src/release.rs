@@ -24,6 +24,7 @@ pub fn agent() -> ureq::AgentBuilder {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(60))
+        .timeout(Duration::from_secs(600))
 }
 
 fn download(url: &str, to: &Path) -> io::Result<()> {
@@ -37,7 +38,7 @@ fn download(url: &str, to: &Path) -> io::Result<()> {
     file.flush()
 }
 
-/// Downloads `asterism-server-<platform>.tar.gz` into `tmp`, deleting it again unless its checksum matches `SHA256SUMS`.
+/// Downloads `asterism-server-<platform>.tar.gz` into `tmp` unless its checksum fails; a bad release is `InvalidData`, other errors may pass on retry.
 pub fn download_verified(
     base: &str,
     version: &str,
@@ -52,13 +53,13 @@ pub fn download_verified(
     let sums = std::fs::read_to_string(&sums_path);
     let _ = std::fs::remove_file(&sums_path);
     let expected = expected_sha256(&sums?, &name)
-        .ok_or_else(|| io::Error::other(format!("SHA256SUMS has no entry for {name}")))?;
+        .ok_or_else(|| invalid_data(format!("SHA256SUMS has no entry for {name}")))?;
     let tarball = tmp.join(&name);
     let verified = download(&format!("{release}/{name}"), &tarball).and_then(|()| {
         if sha256_file(&tarball)? == expected {
             Ok(())
         } else {
-            Err(io::Error::other("checksum mismatch"))
+            Err(invalid_data("checksum mismatch".into()))
         }
     });
     if let Err(e) = verified {
@@ -85,11 +86,15 @@ pub fn unpack(tarball: &Path, dest: &Path) -> io::Result<()> {
         .arg(dest)
         .status()?;
     if !status.success() {
-        return Err(io::Error::other(format!(
+        return Err(invalid_data(format!(
             "unpacking the release failed: tar {status}"
         )));
     }
     Ok(())
+}
+
+fn invalid_data(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
 #[cfg(test)]
