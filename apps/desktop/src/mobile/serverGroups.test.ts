@@ -1,36 +1,103 @@
 import { describe, expect, it } from 'vitest';
-import type { ProjectGroup } from '../projects';
 import type { ServerConn } from '../servers';
+import { homeWorkspaces, state } from '../store';
+import type { Project, Task, Workspace } from '../types';
 import { serverSections } from './serverGroups';
 
 const conn = (id: string, state: 'connected' | 'disconnected' = 'connected'): ServerConn => ({
   entry: { id, name: id, url: `ws://${id}/ws` },
   status: (state === 'connected' ? { state } : { state, reason: 'down' }) as ServerConn['status'],
 });
-const group = (server: string, id: number) =>
-  ({ project: { id, server }, tasks: [] }) as unknown as ProjectGroup;
+const project = (server: string, id: number, origin: string | null = null, workspace = 1) =>
+  ({
+    id,
+    server,
+    name: `p${id}`,
+    origin_url: origin,
+    workspace_id: workspace,
+    created_at: id,
+  }) as unknown as Project;
+const task = (server: string, id: number, projectId: number) =>
+  ({
+    id,
+    server,
+    project_id: projectId,
+    title: `t${id}`,
+    branch: `b${id}`,
+    created_at: id,
+    last_activity_at: id,
+  }) as unknown as Task;
+const workspace = (server: string, id: number) =>
+  ({ id, server, name: `w${id}`, position: id }) as unknown as Workspace;
+
+const sections = (
+  conns: ServerConn[],
+  projects: Project[],
+  tasks: Task[],
+  query = '',
+  workspaces: Workspace[] = [workspace('home', 1)],
+  active: number | null = 1,
+) => serverSections(conns, projects, workspaces, active, tasks, query, 'added');
+const shape = (s: ReturnType<typeof sections>) =>
+  s.map((sec) => [
+    sec.server.entry.id,
+    sec.active.map((g) => [g.project.id, g.tasks.map((t) => t.id)]),
+  ]);
 
 describe('serverSections', () => {
-  it('splits groups per server in catalog order', () => {
-    const sections = serverSections([conn('home'), conn('r1')], {
-      active: [group('r1', 2), group('home', 1)],
-    });
-    expect(sections.map((s) => [s.server.entry.id, s.active.map((g) => g.project.id)])).toEqual([
-      ['home', [1]],
-      ['r1', [2]],
+  it('splits projects per server in catalog order', () => {
+    const s = sections(
+      [conn('home'), conn('r1')],
+      [project('r1', 2), project('home', 1)],
+      [task('r1', 20, 2), task('home', 10, 1)],
+    );
+    expect(shape(s)).toEqual([
+      ['home', [[1, [10]]]],
+      ['r1', [[2, [20]]]],
     ]);
   });
 
-  it('keeps the section of an offline server that still has projects', () => {
-    const sections = serverSections([conn('home'), conn('r1', 'disconnected')], {
-      active: [group('r1', 2)],
-    });
-    expect(sections.map((s) => s.server.entry.id)).toEqual(['home', 'r1']);
-    expect(sections[1].active).toHaveLength(1);
+  it('keeps same-origin projects of two servers under their own server', () => {
+    const origin = 'git@github.com:acme/api.git';
+    const s = sections(
+      [conn('a'), conn('b')],
+      [project('a', 1, origin), project('b', 1, origin)],
+      [task('a', 10, 1), task('b', 20, 1)],
+      '',
+      [],
+      null,
+    );
+    expect(shape(s)).toEqual([
+      ['a', [[1, [10]]]],
+      ['b', [[1, [20]]]],
+    ]);
+    expect(s.map((sec) => sec.active[0].project.server)).toEqual(['a', 'b']);
   });
 
-  it('yields one section for one server', () => {
-    const sections = serverSections([conn('home')], { active: [group('home', 1)] });
-    expect(sections).toHaveLength(1);
+  it('shows remote-only projects when there is no home workspace', () => {
+    const s = sections(
+      [conn('r1')],
+      [project('r1', 1, null, 7)],
+      [task('r1', 10, 1)],
+      '',
+      [workspace('r1', 7)],
+      null,
+    );
+    expect(shape(s)).toEqual([['r1', [[1, [10]]]]]);
+    state.workspaces = [workspace('r1', 7)];
+    expect(homeWorkspaces(state)).toEqual([]);
+  });
+
+  it('flags offline servers and keeps their header while searching', () => {
+    const s = sections(
+      [conn('home'), conn('r1'), conn('r2', 'disconnected')],
+      [project('home', 1), project('r1', 2), project('r2', 3)],
+      [task('home', 10, 1), task('r1', 20, 2), task('r2', 30, 3)],
+      't10',
+    );
+    expect(s.map((sec) => [sec.server.entry.id, sec.online])).toEqual([
+      ['home', true],
+      ['r2', false],
+    ]);
   });
 });
