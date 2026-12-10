@@ -139,7 +139,7 @@ fn pairing_urls(
 }
 
 /// The key of the install this CLI runs from, if it is `<home>/bin/<key>/asterism`.
-fn installed_key(home: &Path) -> Option<String> {
+pub(super) fn installed_key(home: &Path) -> Option<String> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let key_dir = exe.parent()?;
     if exe.file_name()? != "asterism"
@@ -150,7 +150,7 @@ fn installed_key(home: &Path) -> Option<String> {
     key_dir.file_name()?.to_str().map(str::to_string)
 }
 
-fn point_current(bin: &Path, key: &str) -> std::io::Result<()> {
+pub(super) fn point_current(bin: &Path, key: &str) -> std::io::Result<()> {
     let tmp = bin.join("current.tmp");
     let _ = std::fs::remove_file(&tmp);
     std::os::unix::fs::symlink(key, &tmp)?;

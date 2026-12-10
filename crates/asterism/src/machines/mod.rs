@@ -517,12 +517,12 @@ impl Machines {
 }
 
 /// A hibernated session is not running, so a restart neither resumes nor ends it.
-fn running(status: SessionStatus) -> bool {
+pub fn running(status: SessionStatus) -> bool {
     !matches!(status, SessionStatus::Exited | SessionStatus::Hibernated)
 }
 
 /// Sessions of unknown resumability are listed under `end`, which makes the preview inexact.
-fn split_preview(entries: Vec<(MachineSessionRef, Option<bool>)>) -> MachineUpdatePreview {
+pub fn split_preview(entries: Vec<(MachineSessionRef, Option<bool>)>) -> MachineUpdatePreview {
     let mut preview = MachineUpdatePreview {
         exact: true,
         ..Default::default()

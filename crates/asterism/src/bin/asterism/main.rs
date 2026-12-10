@@ -1,7 +1,7 @@
 use std::fs::OpenOptions;
 use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use tokio::net::UnixStream;
 
+mod self_update;
 mod server;
 
 const SPAWN_ATTEMPTS: u32 = 60;
@@ -110,6 +111,14 @@ enum Cmd {
     Integration(IntegrationCmd),
     #[command(subcommand)]
     Server(server::ServerCmd),
+    /// Update this standalone server to the latest release (or --version).
+    SelfUpdate {
+        /// Restart even while sessions run.
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        version: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -394,6 +403,9 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
     }
     if let Cmd::Server(cmd) = cli.command {
         return server::run(cmd, json).await;
+    }
+    if let Cmd::SelfUpdate { yes, version } = cli.command {
+        return self_update::run(yes, version).await;
     }
     let client = connect().await?;
     match cli.command {
@@ -885,7 +897,8 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
         | Cmd::Hook { .. }
         | Cmd::ClaudeHook { .. }
         | Cmd::Daemon(DaemonCmd::Stop)
-        | Cmd::Server(_) => {}
+        | Cmd::Server(_)
+        | Cmd::SelfUpdate { .. } => {}
     }
     Ok(())
 }
@@ -903,14 +916,13 @@ fn socket_path() -> PathBuf {
         .unwrap_or_else(|| Paths::from_env().socket())
 }
 
-fn spawn_daemon() -> std::io::Result<()> {
+fn spawn_daemon(daemon: &Path) -> std::io::Result<()> {
     let paths = Paths::from_env();
     paths.ensure_dirs()?;
     let log = OpenOptions::new()
         .create(true)
         .append(true)
         .open(paths.log())?;
-    let daemon = std::env::current_exe()?.with_file_name("asterismd");
     let mut cmd = Command::new(daemon);
     // The daemon must not inherit the caller's session, agent, or git context.
     cmd.current_dir("/");
@@ -934,7 +946,7 @@ async fn connect_stream() -> std::io::Result<UnixStream> {
     if let Ok(stream) = UnixStream::connect(&socket).await {
         return Ok(stream);
     }
-    spawn_daemon()?;
+    spawn_daemon(&std::env::current_exe()?.with_file_name("asterismd"))?;
     for _ in 0..SPAWN_ATTEMPTS {
         tokio::time::sleep(SPAWN_POLL).await;
         if let Ok(stream) = UnixStream::connect(&socket).await {
