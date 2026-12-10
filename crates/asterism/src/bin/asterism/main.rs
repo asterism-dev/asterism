@@ -916,7 +916,7 @@ fn socket_path() -> PathBuf {
         .unwrap_or_else(|| Paths::from_env().socket())
 }
 
-fn spawn_daemon(daemon: &Path) -> std::io::Result<()> {
+fn spawn_daemon(daemon: &Path) -> std::io::Result<std::process::Child> {
     let paths = Paths::from_env();
     paths.ensure_dirs()?;
     let log = OpenOptions::new()
@@ -937,8 +937,7 @@ fn spawn_daemon(daemon: &Path) -> std::io::Result<()> {
         .stdout(Stdio::null())
         .stderr(log)
         .process_group(0)
-        .spawn()?;
-    Ok(())
+        .spawn()
 }
 
 async fn connect_stream() -> std::io::Result<UnixStream> {

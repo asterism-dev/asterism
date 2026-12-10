@@ -712,14 +712,26 @@ fn test_install_key() -> String {
     )
 }
 
-/// A release `tag` of the test binaries laid out like GitHub's `download/<tag>/`; `tamper` corrupts the tarball after hashing.
-fn fake_release(tag: &str, tamper: bool) -> tempfile::TempDir {
+#[derive(PartialEq)]
+enum Fake {
+    Good,
+    /// The tarball is corrupted after its checksum was taken.
+    Tampered,
+    /// A correctly checksummed release whose daemon exits right away.
+    BrokenDaemon,
+}
+
+/// A release `tag` of the test binaries laid out like GitHub's `download/<tag>/`.
+fn fake_release(tag: &str, fake: Fake) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let src = root.path().join("src");
     std::fs::create_dir_all(src.join("web")).unwrap();
     std::fs::write(src.join("web/mobile.html"), "<html></html>").unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_asterismd"), src.join("asterismd")).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_asterism"), src.join("asterism")).unwrap();
+    if fake == Fake::BrokenDaemon {
+        std::fs::write(src.join("asterismd"), "#!/bin/sh\nexit 1\n").unwrap();
+    }
     let download = root.path().join("download").join(tag);
     std::fs::create_dir_all(&download).unwrap();
     let name = format!("asterism-server-{}.tar.gz", platform());
@@ -739,7 +751,7 @@ fn fake_release(tag: &str, tamper: bool) -> tempfile::TempDir {
         sha256_hex(&tarball)
     );
     std::fs::write(download.join("SHA256SUMS"), sums).unwrap();
-    if tamper {
+    if fake == Fake::Tampered {
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&tarball)
@@ -822,7 +834,7 @@ impl Installed {
 fn self_update_installs_new_version() {
     let installed = Installed::new();
     installed.setup();
-    let release = fake_release("v99.0.0", false);
+    let release = fake_release("v99.0.0", Fake::Good);
     let base = serve_release(release.path(), "v99.0.0");
 
     let out = installed.self_update(&base, &["--yes"]);
@@ -830,7 +842,9 @@ fn self_update_installs_new_version() {
 
     let key = test_install_key();
     assert_eq!(installed.current(), Path::new(&key));
-    assert_eq!(installed.bin_entries(), [key.clone(), "current".into()]);
+    let mut expected = vec![key.clone(), "current".to_string()];
+    expected.sort();
+    assert_eq!(installed.bin_entries(), expected);
     let key_dir = installed.dir().join("bin").join(&key);
     assert!(key_dir.join("ok").exists());
     assert!(key_dir.join("web/mobile.html").exists());
@@ -848,7 +862,7 @@ fn self_update_rejects_checksum_mismatch() {
     let installed = Installed::new();
     installed.setup();
     let pid = installed.hello()["pid"].clone();
-    let release = fake_release("v99.0.0", true);
+    let release = fake_release("v99.0.0", Fake::Tampered);
     let base = serve_release(release.path(), "v99.0.0");
 
     let out = installed.self_update(&base, &["--yes", "--version", "99.0.0"]);
@@ -873,6 +887,33 @@ fn self_update_rejects_checksum_mismatch() {
 }
 
 #[test]
+fn self_update_rolls_back_when_the_new_server_fails() {
+    let installed = Installed::new();
+    installed.setup();
+    let release = fake_release("v99.0.0", Fake::BrokenDaemon);
+    let base = serve_release(release.path(), "v99.0.0");
+
+    let out = installed.self_update(&base, &["--yes"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("rolled back to k1"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(installed.current(), Path::new("k1"));
+    assert_eq!(
+        Path::new(installed.hello()["exe"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        installed
+            .key_dir()
+            .join("asterismd")
+            .canonicalize()
+            .unwrap()
+    );
+}
+
+#[test]
 fn self_update_refuses_running_sessions_without_yes() {
     let installed = Installed::new();
     installed.setup();
@@ -889,7 +930,7 @@ fn self_update_refuses_running_sessions_without_yes() {
         .unwrap();
     let session = json_stdout(&session)["id"].to_string();
     let pid = installed.hello()["pid"].clone();
-    let release = fake_release("v99.0.0", false);
+    let release = fake_release("v99.0.0", Fake::Good);
     let base = serve_release(release.path(), "v99.0.0");
 
     let out = installed.self_update(&base, &[]);
@@ -935,7 +976,7 @@ fn self_update_refuses_outside_layout() {
 #[test]
 fn self_update_reports_up_to_date() {
     let installed = Installed::new();
-    let release = fake_release("v99.0.0", false);
+    let release = fake_release("v99.0.0", Fake::Good);
     let base = serve_release(release.path(), "v99.0.0");
     let out = installed
         .command(&["self-update"])

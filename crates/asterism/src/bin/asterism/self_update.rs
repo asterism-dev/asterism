@@ -1,6 +1,6 @@
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use asterism_core::layout::{self, MANAGED_MARKER, SERVICE_LABEL};
@@ -11,7 +11,7 @@ use asterism_proto::client::{Client, ClientError};
 use asterism_proto::types::{method, *};
 
 use super::server::{installed_key, point_current};
-use super::{hello_params, invalid, spawn_daemon};
+use super::{hello_params, invalid, socket_path, spawn_daemon};
 
 const DEFAULT_RELEASE_URL: &str = "https://github.com/asterism-dev/asterism/releases";
 const RESTART_WAIT: Duration = Duration::from_secs(30);
@@ -53,23 +53,42 @@ pub async fn run(yes: bool, version: Option<String>) -> Result<(), ClientError> 
         return Ok(());
     }
 
-    let daemon = match Client::connect_unix(&paths.socket()).await {
+    let socket = socket_path();
+    let daemon = match Client::connect_unix(&socket).await {
         Ok(client) => {
             let hello: HelloResult = client.call(method::HELLO, hello_params()).await?;
             Some((client, hello.pid))
         }
+        // Skipping the session check here could delete the key dir a live daemon runs from.
+        Err(e) if socket.exists() => {
+            return Err(invalid(format!(
+                "the server at {} does not answer ({e}); start it or remove the stale socket, then retry",
+                socket.display()
+            )))
+        }
         Err(_) => None,
     };
-    if let Some((client, _)) = &daemon {
-        confirm_sessions(client, yes).await?;
-    }
-
-    point_current(&bin, &key)?;
     if let Some((client, pid)) = daemon {
+        confirm_sessions(&client, yes).await?;
+        let service = service_runs(pid);
+        point_current(&bin, &key)?;
         let _ = client
             .call::<_, serde_json::Value>(method::SHUTDOWN, ())
             .await;
-        restart(&paths, &bin.join(&key), pid).await?;
+        if let Err(e) = wait_exit(pid).await {
+            point_current(&bin, &running_key)?;
+            return Err(invalid(format!("{e}; rolled back to {running_key}")));
+        }
+        let child = if service {
+            None
+        } else {
+            Some(spawn_daemon(&bin.join(&key).join("asterismd"))?)
+        };
+        if let Err(e) = wait_answering(&socket, &bin.join(&key), child).await {
+            return Err(rollback(&socket, &bin, &running_key, service, e).await);
+        }
+    } else {
+        point_current(&bin, &key)?;
     }
     remove_other_installs(&bin, &key)?;
     println!("updated to {version}");
@@ -178,30 +197,38 @@ fn expected_sha256(sums: &str, file: &str) -> Option<String> {
 fn stage(bin: &Path, tarball: &Path) -> Result<String, ClientError> {
     let staging = bin.join(".staging");
     let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging)?;
+    let staged = unpack(&staging, tarball).and_then(|()| install_staged(bin, &staging));
+    let _ = std::fs::remove_dir_all(&staging);
+    staged
+}
+
+fn unpack(staging: &Path, tarball: &Path) -> Result<(), ClientError> {
+    std::fs::create_dir_all(staging)?;
     let status = Command::new("tar")
         .arg("-xzf")
         .arg(tarball)
         .arg("-C")
-        .arg(&staging)
+        .arg(staging)
         .status()?;
     if !status.success() {
-        let _ = std::fs::remove_dir_all(&staging);
         return Err(invalid(format!(
             "unpacking the release failed: tar {status}"
         )));
     }
+    Ok(())
+}
+
+fn install_staged(bin: &Path, staging: &Path) -> Result<String, ClientError> {
     let key = layout::install_key(
         &sha256_file(&staging.join("asterismd"))?,
         &sha256_file(&staging.join("asterism"))?,
     );
     let key_dir = bin.join(&key);
     if key_dir.join("ok").exists() {
-        std::fs::remove_dir_all(&staging)?;
         return Ok(key);
     }
     let _ = std::fs::remove_dir_all(&key_dir);
-    std::fs::rename(&staging, &key_dir)?;
+    std::fs::rename(staging, &key_dir)?;
     std::fs::write(key_dir.join("ok"), "")?;
     Ok(key)
 }
@@ -237,7 +264,7 @@ async fn confirm_sessions(client: &Client, yes: bool) -> Result<(), ClientError>
             (entry, s.resumable)
         })
         .collect();
-    if yes || entries.is_empty() {
+    if entries.is_empty() {
         return Ok(());
     }
     let preview = split_preview(entries);
@@ -254,6 +281,10 @@ async fn confirm_sessions(client: &Client, yes: bool) -> Result<(), ClientError>
                 kind_label(&s.kind)
             ));
         }
+    }
+    if yes {
+        print!("{listing}");
+        return Ok(());
     }
     if !std::io::stdin().is_terminal() {
         eprint!("{listing}");
@@ -280,23 +311,28 @@ fn kind_label(kind: &SessionKind) -> String {
     }
 }
 
-/// Waits for the old daemon to exit and a new one to answer from `key_dir`; starts it unless a service does.
-async fn restart(paths: &Paths, key_dir: &Path, old_pid: u32) -> Result<(), ClientError> {
+async fn wait_exit(pid: u32) -> Result<(), ClientError> {
     let started = Instant::now();
-    let timed_out = || started.elapsed() > RESTART_WAIT;
     // SAFETY: signal 0 only checks that the process exists.
-    while unsafe { libc::kill(old_pid as libc::pid_t, 0) } == 0 {
-        if timed_out() {
+    while unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+        if started.elapsed() > RESTART_WAIT {
             return Err(invalid("the old server did not stop within 30 s".into()));
         }
         tokio::time::sleep(POLL).await;
     }
-    if !service_installed(&paths.home) {
-        spawn_daemon(&key_dir.join("asterismd"))?;
-    }
+    Ok(())
+}
+
+/// Waits for a daemon running from `key_dir` to answer; `child` is the one this process started, if any.
+async fn wait_answering(
+    socket: &Path,
+    key_dir: &Path,
+    mut child: Option<std::process::Child>,
+) -> Result<(), ClientError> {
+    let started = Instant::now();
     let want = key_dir.join("asterismd").canonicalize()?;
     loop {
-        if let Ok(client) = Client::connect_unix(&paths.socket()).await {
+        if let Ok(client) = Client::connect_unix(socket).await {
             if let Ok(hello) = client
                 .call::<_, HelloResult>(method::HELLO, hello_params())
                 .await
@@ -306,9 +342,15 @@ async fn restart(paths: &Paths, key_dir: &Path, old_pid: u32) -> Result<(), Clie
                 }
             }
         }
-        if timed_out() {
+        if let Some(status) = child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
             return Err(invalid(format!(
-                "the new server did not start within 30 s; bin/current already points at {}",
+                "the server from {} exited with {status}",
+                key_dir.display()
+            )));
+        }
+        if started.elapsed() > RESTART_WAIT {
+            return Err(invalid(format!(
+                "the server from {} did not answer within 30 s",
                 key_dir.display()
             )));
         }
@@ -316,18 +358,102 @@ async fn restart(paths: &Paths, key_dir: &Path, old_pid: u32) -> Result<(), Clie
     }
 }
 
-/// Whether `server setup` installed a user service for this home, which then restarts the daemon itself.
-fn service_installed(home: &Path) -> bool {
-    let Some(user_home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return false;
+/// Points `current` back at `running_key` and starts that server again; returns the error to report.
+async fn rollback(
+    socket: &Path,
+    bin: &Path,
+    running_key: &str,
+    service: bool,
+    error: ClientError,
+) -> ClientError {
+    let old_dir = bin.join(running_key);
+    let restored = async {
+        point_current(bin, running_key)?;
+        // A unit that hit its start limit stays down after the symlink flip unless restarted.
+        let child = if service {
+            restart_service()?;
+            None
+        } else {
+            Some(spawn_daemon(&old_dir.join("asterismd"))?)
+        };
+        wait_answering(socket, &old_dir, child).await
     };
-    let Some(rel) = home.strip_prefix(&user_home).ok().and_then(Path::to_str) else {
-        return false;
+    match restored.await {
+        Ok(()) => invalid(format!("{error}; rolled back to {running_key}")),
+        Err(e) => invalid(format!(
+            "{error}; rolling back to {running_key} failed: {e}"
+        )),
+    }
+}
+
+fn launchd_targets() -> [String; 2] {
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    [
+        format!("gui/{uid}/{SERVICE_LABEL}"),
+        format!("user/{uid}/{SERVICE_LABEL}"),
+    ]
+}
+
+fn succeeds(program: &str, args: &[&str]) -> bool {
+    Command::new(program)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn stdout_of(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program)
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Whether the user service's main process is `pid`, so the service restarts it after `shutdown`.
+fn service_runs(pid: u32) -> bool {
+    let pid = pid.to_string();
+    if cfg!(target_os = "macos") {
+        launchd_targets().iter().any(|target| {
+            stdout_of("launchctl", &["print", target]).is_some_and(|out| {
+                out.lines()
+                    .any(|l| l.trim().strip_prefix("pid = ") == Some(pid.as_str()))
+            })
+        })
+    } else {
+        stdout_of(
+            "systemctl",
+            &[
+                "--user",
+                "show",
+                "--property=MainPID",
+                "--value",
+                "asterismd",
+            ],
+        )
+        .is_some_and(|out| out.trim() == pid)
+    }
+}
+
+fn restart_service() -> Result<(), ClientError> {
+    let restarted = if cfg!(target_os = "macos") {
+        launchd_targets()
+            .iter()
+            .any(|target| succeeds("launchctl", &["kickstart", "-k", target]))
+    } else {
+        let _ = succeeds("systemctl", &["--user", "reset-failed", "asterismd"]);
+        succeeds("systemctl", &["--user", "restart", "asterismd"])
     };
-    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
-    read(user_home.join(".config/systemd/user/asterismd.service")) == layout::systemd_unit(rel)
-        || read(user_home.join(format!("Library/LaunchAgents/{SERVICE_LABEL}.plist"))).trim_end()
-            == layout::launchd_plist(rel, &user_home)
+    if restarted {
+        Ok(())
+    } else {
+        Err(invalid("restarting the service failed".into()))
+    }
 }
 
 fn remove_other_installs(bin: &Path, key: &str) -> std::io::Result<()> {
