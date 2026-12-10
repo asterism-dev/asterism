@@ -17,6 +17,7 @@
     "src/**/*.vue",
     "vite.config.ts",
     "vite.mobile.config.ts",
+    "vite.native.config.ts",
     "vite.web.config.ts"
   ]
 }

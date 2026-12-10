@@ -3,3 +3,7 @@ declare module '*.vue' {
   const component: DefineComponent<object, object, unknown>;
   export default component;
 }
+
+interface ImportMetaEnv {
+  readonly ASTERISM_NATIVE?: string;
+}

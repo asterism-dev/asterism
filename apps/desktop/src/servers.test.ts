@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFor, type Transport } from './api';
 import { floatKey, workspaceKey } from './dock/model';
-import type { SocketLike } from './mobile/wsTransport';
+import { WsTransport, type SocketLike } from './mobile/wsTransport';
 import {
   pairServer,
   removeServer,
@@ -13,6 +13,7 @@ import {
   managedFailures,
   syncManaged,
   wakeManaged,
+  wakeServers,
   type SecretStore,
   type ServerEntry,
 } from './servers';
@@ -264,6 +265,47 @@ describe('servers', () => {
     expect(catalog()).toEqual([]);
     expect(secrets.data).toEqual({});
     await expect(apiFor('r1').tasks()).rejects.toMatchObject({ kind: 'disconnected' });
+  });
+});
+
+describe('servers without a home', () => {
+  const startNative = (catalog: ServerEntry[], tokens: Record<string, string>) => {
+    storage.data['asterism.servers'] = JSON.stringify(catalog);
+    Object.assign(secrets.data, tokens);
+    startServers({
+      secrets,
+      storage,
+      createSocket: (url) => {
+        const s = new FakeSocket(fakes[url]);
+        (sockets[url] ??= []).push(s);
+        return s;
+      },
+    });
+  };
+
+  it('connects every catalog entry and wakes each', async () => {
+    fake('ws://a/ws', 'a', true, [{ id: 1, project_id: 1, archived: false }]);
+    fake('ws://b/ws', 'b');
+    startNative([entry('a'), entry('b')], { a: 'ta', b: 'tb' });
+    await flush();
+    expect(servers.a.status.state).toBe('connected');
+    expect(servers.b.status.state).toBe('connected');
+    expect(taskKeys()).toEqual(['a/1']);
+    expect(homeCalls).toEqual([]);
+    const wakes = vi.spyOn(WsTransport.prototype, 'wake');
+    wakeServers();
+    expect(wakes).toHaveBeenCalledTimes(2);
+  });
+
+  it('pairing a catalogued id replaces the entry and token', async () => {
+    fake('ws://a/ws', 'a');
+    fake('ws://a2:7420/ws', 'a');
+    startNative([entry('a')], { a: 'old' });
+    await flush();
+    await pairServer('http://a2:7420/#token=new');
+    expect(catalog().map((e) => e.id)).toEqual(['a']);
+    expect(catalog()[0].url).toBe('ws://a2:7420/ws');
+    expect(secrets.data).toEqual({ a: 'new' });
   });
 });
 
