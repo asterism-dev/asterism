@@ -27,7 +27,7 @@ All targets run from the repository root.
 | `make build` | Builds the release app bundle (`npx tauri build`). |
 | `make open` | Opens the built bundle, `target/release/bundle/macos/asterism.app`. |
 | `make test` | `cargo test`, then the frontend tests (`npm test`, Vitest). |
-| `make lint` | Frontend typecheck, ESLint and Prettier check; `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`. |
+| `make lint` | Frontend typecheck, ESLint and Prettier check (builds the native bundle with `build:native` too); `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`. |
 | `make android-debug` | Builds a debug APK of the native mobile app for arm64 (see [Native mobile app](#native-mobile-app-android)). |
 | `make docs` | Serves this documentation locally with `uvx zensical==0.0.68 serve`. |
 
