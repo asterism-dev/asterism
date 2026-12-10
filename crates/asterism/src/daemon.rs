@@ -23,6 +23,7 @@ use crate::config::{self, Config};
 use crate::error::{Error, Result};
 use crate::files;
 use crate::integration_settings as settings;
+use crate::integrations::claude;
 use crate::integrations::decl::LaunchKind;
 use crate::integrations::{AgentDecl, Integrations};
 use crate::machines::provider::{MachineProvider, ProviderFuture, ProviderList, SettingValues};
@@ -241,7 +242,7 @@ impl Daemon {
             options.machine_bins_dir.clone(),
             &paths.home,
         );
-        Ok(Arc::new_cyclic(move |daemon| {
+        let daemon = Arc::new_cyclic(move |daemon| {
             let machines = crate::machines::Machines::new(
                 daemon.clone(),
                 crate::machines::conn::Settings {
@@ -282,7 +283,30 @@ impl Daemon {
                 remote: crate::remote::Hub::new(),
                 machines,
             }
-        }))
+        });
+        daemon.install_claude_shim();
+        Ok(daemon)
+    }
+
+    fn shims_dir(&self) -> PathBuf {
+        self.paths.home.join("shims")
+    }
+
+    // ponytail: settings are written once per start, so hook config changes apply after a daemon restart.
+    fn install_claude_shim(&self) {
+        let dir = self.shims_dir();
+        if self.agent_decl("claude").is_none() {
+            let _ = std::fs::remove_file(dir.join("claude"));
+            return;
+        }
+        let installed =
+            agent_settings::launch_settings(&self.paths, "claude", false).and_then(|s| {
+                let settings = claude::launch::merged_settings(&default_cli(), s.hooks.as_ref());
+                claude::shim::install(&dir, &settings).map_err(Error::from)
+            });
+        if let Err(e) = installed {
+            eprintln!("asterismd: installing the claude shim: {}", e.message);
+        }
     }
 
     pub fn call_timeout(&self) -> Duration {
@@ -2624,6 +2648,12 @@ impl Daemon {
         let mut policy = Config::load(&self.paths.config())?.env_policy(config::agent_key(kind));
         policy.set.extend(extra_env);
         let (bin_dir, path) = tool_path()?;
+        let path = std::env::join_paths(
+            std::iter::once(self.shims_dir()).chain(std::env::split_paths(&path)),
+        )
+        .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?
+        .to_string_lossy()
+        .into_owned();
         let fixed = [
             ("PATH".to_string(), path),
             (

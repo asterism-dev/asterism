@@ -1,6 +1,7 @@
 pub mod detect;
 pub mod hook;
 pub mod launch;
+pub mod shim;
 
 use std::path::{Path, PathBuf};
 

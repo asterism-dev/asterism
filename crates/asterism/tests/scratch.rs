@@ -157,3 +157,24 @@ async fn sweeping_forgets_archived_scratch_tasks_and_keeps_home() {
     assert!(daemon.task(t.id).is_err());
     assert!(PathBuf::from(home()).is_dir());
 }
+
+#[tokio::test]
+async fn typed_claude_in_a_shell_reports_waiting() {
+    let (home, daemon) = open();
+    assert!(home.path().join("shims/claude").is_file());
+    assert!(home.path().join("shims/claude-settings.json").is_file());
+    let session = daemon.create_scratch().await.unwrap().session.unwrap();
+    daemon
+        .hook(SessionHookParams {
+            session_id: session.id,
+            event: HookEvent::Notification,
+            agent_ref: None,
+            subagent: None,
+        })
+        .unwrap();
+    assert!(
+        eventually(|| daemon.session(session.id).unwrap().status == SessionStatus::WaitingInput)
+            .await
+    );
+    assert!(eventually(|| daemon.notifications().unwrap().len() == 1).await);
+}
