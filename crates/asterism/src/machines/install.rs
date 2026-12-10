@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::layout::{self, MANAGED_MARKER};
 use crate::lock;
+use crate::store::NEW_MACHINE_HOME;
 
 const SSH_OPTIONS: &[&str] = &[
     "-T",
@@ -190,6 +191,8 @@ pub enum InstallError {
     Checksum,
     /// The home holds another Asterism's data and none of our installs.
     Foreign(String),
+    /// The home holds our layout without the managed marker: a server installed with install.sh.
+    Standalone(String),
 }
 
 impl fmt::Display for InstallError {
@@ -202,6 +205,10 @@ impl fmt::Display for InstallError {
             InstallError::Foreign(home) => {
                 write!(f, "another Asterism server already runs in ~/{home}")
             }
+            InstallError::Standalone(home) => write!(
+                f,
+                "a standalone Asterism server runs in ~/{home}; pair with it directly, or uninstall it first"
+            ),
         }
     }
 }
@@ -235,9 +242,11 @@ pub async fn probe(ssh: &Ssh, deadline: Duration) -> Result<Platform, InstallErr
     }
 }
 
+/// Installs into `home` for the server `manager`; a fresh home is marked as managed before anything else.
 pub async fn ensure_installed(
     ssh: &Ssh,
     home: &str,
+    manager: &str,
     platform: &Platform,
     bins_dir: &Path,
     web_dir: Option<&Path>,
@@ -254,16 +263,23 @@ pub async fn ensure_installed(
 
     let check = format!(
         r#"{INSTALL_DIR}; h="$HOME/$1"
-if [ -f "$h/state.db" ] && ! ls -d "$h/bin/current" "$h"/bin/*/ok 2>/dev/null | grep -q .; then echo foreign; exit 0; fi
+if ls -d "$h/bin/current" "$h"/bin/*/ok 2>/dev/null | grep -q .; then
+  if [ ! -f "$h/{MANAGED_MARKER}" ] && [ "$1" = {NEW_MACHINE_HOME} ]; then echo standalone; exit 0; fi
+elif [ -f "$h/state.db" ]; then echo foreign; exit 0
+else mkdir -p "$h" && printf '%s\n' "$3" > "$h/{MANAGED_MARKER}"
+fi
 [ -S "$h/asterismd.sock" ] && echo running
 test -f "$d/ok" && ln -sfn "$2" "$h/bin/current" && echo installed
 [ -f "$d/web/mobile.html" ] && echo web
 true"#
     );
-    let out = run(ssh, &check, &[home, &key], None, Some(deadline)).await?;
+    let out = run(ssh, &check, &[home, &key, manager], None, Some(deadline)).await?;
     let lines: Vec<&str> = out.lines().map(str::trim).collect();
     if lines.contains(&"foreign") {
         return Err(InstallError::Foreign(home.to_string()));
+    }
+    if lines.contains(&"standalone") {
+        return Err(InstallError::Standalone(home.to_string()));
     }
     let running = lines.contains(&"running");
     if lines.contains(&"installed") {
@@ -361,6 +377,18 @@ pub async fn write_managed_marker(
         r#"f="$HOME/$1/{MANAGED_MARKER}"; [ "$(cat "$f" 2>/dev/null)" = "$2" ] || printf '%s\n' "$2" > "$f""#
     );
     run(ssh, &script, &[home, hostname], None, Some(deadline))
+        .await
+        .map(drop)
+}
+
+/// Best effort when a machine is removed, so the server left behind counts as standalone.
+pub async fn remove_managed_marker(
+    ssh: &Ssh,
+    home: &str,
+    deadline: Duration,
+) -> Result<(), InstallError> {
+    let script = format!(r#"rm -f "$HOME/$1/{MANAGED_MARKER}""#);
+    run(ssh, &script, &[home], None, Some(deadline))
         .await
         .map(drop)
 }

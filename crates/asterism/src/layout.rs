@@ -13,7 +13,7 @@ pub fn install_key(asterismd_sha256: &str, asterism_sha256: &str) -> String {
 
 pub fn systemd_unit(home: &str) -> String {
     format!(
-        "[Unit]\nDescription=Asterism server\n\n[Service]\nEnvironment=ASTERISM_HOME=%h/{home}\nExecStart=\"%h/{home}/bin/current/asterismd\"\nRestart=always\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=Asterism server\n\n[Service]\nEnvironment=\"ASTERISM_HOME=%h/{home}\"\nExecStart=\"%h/{home}/bin/current/asterismd\"\nRestart=always\n\n[Install]\nWantedBy=default.target\n"
     )
 }
 
@@ -103,7 +103,7 @@ mod tests {
             "{unit}"
         );
         assert!(
-            unit.contains("Environment=ASTERISM_HOME=%h/.asterism"),
+            unit.contains("Environment=\"ASTERISM_HOME=%h/.asterism\""),
             "{unit}"
         );
         assert!(unit.contains("Restart=always"), "{unit}");

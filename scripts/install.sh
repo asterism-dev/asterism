@@ -49,8 +49,8 @@ main() {
 	key=$("$staging/asterism" server key "$staging/asterismd" "$staging/asterism")
 	# A complete install of this key may be the one running; keep it.
 	if [ ! -f "$bin/$key/ok" ]; then
-		rm -rf "${bin:?}/$key"
-		mv "$staging" "$bin/$key"
+		rm -rf "${bin:?}/${key:?}"
+		mv "$staging" "$bin/${key:?}"
 	fi
 
 	"$bin/$key/asterism" server setup "$@"

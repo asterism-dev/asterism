@@ -239,7 +239,7 @@ impl Machines {
             self.daemon()?.store().machine(id)?.ok_or_else(|| {
                 Error::new(ErrorKind::NotFound, format!("no machine with id {id}"))
             })?;
-        if !stored.provider.is_some_and(|p| p.hibernated) {
+        if !stored.provider.as_ref().is_some_and(|p| p.hibernated) {
             let active = self
                 .managed_tasks(id, false)
                 .await
@@ -255,8 +255,12 @@ impl Machines {
                 ));
             }
         }
+        let reachable = self.client(id).is_some();
         self.revoke_devices(id).await;
         self.remove_row_and_connection(id)?;
+        if reachable {
+            self.unmark(&stored).await;
+        }
         let _ = self
             .settings
             .events
@@ -264,13 +268,31 @@ impl Machines {
         Ok(())
     }
 
+    /// Best effort, after the connection is gone so nothing writes the marker again.
+    async fn unmark(&self, stored: &StoredMachine) {
+        let ssh = install::Ssh::new(self.settings.ssh_bin.clone(), stored.destination.clone());
+        if let Err(e) =
+            install::remove_managed_marker(&ssh, &stored.home, self.settings.health_timeout).await
+        {
+            eprintln!(
+                "asterismd: machine {}: removing the managed marker failed: {e}",
+                stored.id
+            );
+        }
+    }
+
     /// Removes a machine that is gone for good; only revokes its devices if it is still connected.
     pub async fn forget(&self, id: i64) -> Result<MachineForgetResult> {
         {
             let lifecycle = self.lifecycle(id);
             let _held = lifecycle.lock().await;
+            let stored = self.daemon()?.store().machine(id)?;
+            let reachable = self.client(id).is_some();
             self.revoke_devices(id).await;
             self.remove_row_and_connection(id)?;
+            if let Some(stored) = stored.filter(|_| reachable) {
+                self.unmark(&stored).await;
+            }
         }
         let _ = self
             .settings

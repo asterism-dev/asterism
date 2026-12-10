@@ -513,7 +513,12 @@ impl Installed {
     }
 
     fn command(&self, args: &[&str]) -> std::process::Command {
-        let mut cmd = std::process::Command::new(self.key_dir().join("asterism"));
+        self.command_in("k1", args)
+    }
+
+    /// Runs the CLI of install `key`.
+    fn command_in(&self, key: &str, args: &[&str]) -> std::process::Command {
+        let mut cmd = std::process::Command::new(self.dir().join("bin").join(key).join("asterism"));
         cmd.args(args)
             .env("HOME", self.home.path())
             .env("ASTERISM_TEST_REMOTE_PORT", "0")
@@ -553,6 +558,31 @@ impl Installed {
                 .unwrap();
             client.call(method, params).await.unwrap()
         })
+    }
+}
+
+impl Installed {
+    /// A daemon on this home that runs from outside its `bin/`, like the desktop app's.
+    fn start_foreign_daemon(&self) -> std::process::Child {
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_asterismd"))
+            .env_clear()
+            .env("HOME", self.home.path())
+            .env("ASTERISM_HOME", self.dir())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .spawn()
+            .unwrap();
+        let socket = self.dir().join("asterismd.sock");
+        for _ in 0..250 {
+            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child
+    }
+
+    fn has_current(&self) -> bool {
+        std::fs::symlink_metadata(self.dir().join("bin/current")).is_ok()
     }
 }
 
@@ -669,6 +699,64 @@ fn server_setup_refuses_outside_layout() {
         stderr(&out)
     );
     assert!(!node.home().join("asterismd.sock").exists());
+}
+
+#[test]
+fn server_setup_refuses_managed_install() {
+    let installed = Installed::new();
+    std::fs::write(installed.dir().join("managed"), "mac\n").unwrap();
+    let out = installed
+        .command(&["server", "setup", "--no-service"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("managed by mac; update it there"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!installed.has_current());
+    assert!(!installed.dir().join("asterismd.sock").exists());
+}
+
+#[test]
+fn server_setup_refuses_another_server_in_the_home() {
+    let installed = Installed::new();
+    let mut other = installed.start_foreign_daemon();
+    let out = installed
+        .command(&["server", "setup", "--no-service"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("another Asterism server ("), "{err}");
+    assert!(err.contains(") uses ~/.asterism; stop it first"), "{err}");
+    assert!(!installed.has_current());
+    assert!(other.try_wait().unwrap().is_none());
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+#[test]
+fn server_setup_refuses_a_home_with_another_servers_data() {
+    let installed = Installed::new();
+    std::fs::write(installed.dir().join("state.db"), b"theirs").unwrap();
+    let out = installed
+        .command(&["server", "setup", "--no-service"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("another Asterism server uses ~/.asterism; stop it first"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!installed.has_current());
+    assert!(!installed.dir().join("asterismd.sock").exists());
+    assert_eq!(
+        std::fs::read(installed.dir().join("state.db")).unwrap(),
+        b"theirs"
+    );
 }
 
 #[test]
@@ -901,6 +989,7 @@ fn self_update_rolls_back_when_the_new_server_fails() {
         stderr(&out)
     );
     assert_eq!(installed.current(), Path::new("k1"));
+    assert_eq!(installed.bin_entries(), ["current", "k1"]);
     assert_eq!(
         Path::new(installed.hello()["exe"].as_str().unwrap())
             .canonicalize()
@@ -991,4 +1080,102 @@ fn self_update_reports_up_to_date() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+}
+
+#[test]
+fn self_update_refuses_another_server_in_the_home() {
+    let installed = Installed::new();
+    let mut other = installed.start_foreign_daemon();
+    let release = fake_release("v99.0.0", Fake::Good);
+    let base = serve_release(release.path(), "v99.0.0");
+    let out = installed.self_update(&base, &["--yes"]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("another Asterism server ("), "{err}");
+    assert!(err.contains(") uses ~/.asterism; stop it first"), "{err}");
+    assert_eq!(installed.bin_entries(), ["k1"]);
+    assert!(other.try_wait().unwrap().is_none());
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+#[test]
+fn self_update_switches_the_server_left_on_an_older_install() {
+    let installed = Installed::new();
+    installed.setup();
+    let k2 = installed.dir().join("bin/k2");
+    std::fs::create_dir_all(&k2).unwrap();
+    for name in ["asterism", "asterismd"] {
+        std::fs::copy(installed.key_dir().join(name), k2.join(name)).unwrap();
+    }
+    let exe = |installed: &Installed| {
+        Path::new(installed.hello()["exe"].as_str().unwrap())
+            .canonicalize()
+            .unwrap()
+    };
+
+    let out = installed
+        .command_in("k2", &["server", "setup", "--no-service"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out)
+            .contains("restart pending: run `asterism self-update` to switch the running server"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(installed.current(), Path::new("k2"));
+    assert_eq!(
+        exe(&installed),
+        installed
+            .key_dir()
+            .join("asterismd")
+            .canonicalize()
+            .unwrap()
+    );
+
+    let release = fake_release("v99.0.0", Fake::Good);
+    let base = serve_release(release.path(), "v99.0.0");
+    let out = installed
+        .command_in("k2", &["self-update", "--yes"])
+        .env("ASTERISM_RELEASE_URL", &base)
+        .env("ASTERISM_TEST_VERSION", "99.0.0")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("already up to date"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        exe(&installed),
+        k2.join("asterismd").canonicalize().unwrap()
+    );
+    assert_eq!(installed.bin_entries(), ["current", "k2"]);
+}
+
+#[test]
+fn self_update_refuses_an_older_latest_release_unless_asked() {
+    let installed = Installed::new();
+    installed.setup();
+    let release = fake_release("v0.9.0", Fake::Good);
+    let base = serve_release(release.path(), "v0.9.0");
+
+    let out = installed.self_update(&base, &["--yes"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains(
+            "the latest release (0.9.0) is older than this server (1.0.0); pass --version 0.9.0 to downgrade"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(installed.bin_entries(), ["current", "k1"]);
+
+    let out = installed.self_update(&base, &["--yes", "--version", "0.9.0"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(installed.current(), Path::new(&test_install_key()));
 }

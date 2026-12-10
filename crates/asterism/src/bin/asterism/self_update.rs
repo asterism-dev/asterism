@@ -3,14 +3,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use asterism_core::layout::{self, MANAGED_MARKER, SERVICE_LABEL};
+use asterism_core::layout::{self, SERVICE_LABEL};
 use asterism_core::machines::install::sha256_file;
 use asterism_core::machines::{running, split_preview};
 use asterism_core::paths::Paths;
 use asterism_proto::client::{Client, ClientError};
 use asterism_proto::types::{method, *};
 
-use super::server::{installed_key, point_current};
+use super::server::{daemon_key, installed_key, point_current, refuse_managed};
 use super::{hello_params, invalid, socket_path, spawn_daemon};
 
 const DEFAULT_RELEASE_URL: &str = "https://github.com/asterism-dev/asterism/releases";
@@ -19,45 +19,19 @@ const POLL: Duration = Duration::from_millis(100);
 
 pub async fn run(yes: bool, version: Option<String>) -> Result<(), ClientError> {
     let paths = Paths::from_env();
-    let running_key = installed_key(&paths.home).ok_or_else(|| {
+    let cli_key = installed_key(&paths.home).ok_or_else(|| {
         invalid("this server isn't a standalone install; use the desktop app's updater".into())
     })?;
-    if let Ok(manager) = std::fs::read_to_string(paths.home.join(MANAGED_MARKER)) {
-        return Err(invalid(format!(
-            "managed by {}; update it there",
-            manager.trim()
-        )));
-    }
+    refuse_managed(&paths.home)?;
     let platform = platform().ok_or_else(|| invalid("no release for this platform".into()))?;
-
-    let base = std::env::var("ASTERISM_RELEASE_URL")
-        .unwrap_or_else(|_| DEFAULT_RELEASE_URL.into())
-        .trim_end_matches('/')
-        .to_string();
-    let version = match version {
-        Some(v) => v.trim_start_matches('v').to_string(),
-        None => latest_version(&base)?,
-    };
-    if version == running_version() {
-        println!("already up to date ({version})");
-        return Ok(());
-    }
-
     let bin = paths.home.join("bin");
-    let tarball = download_verified(&base, &version, platform, &paths.home.join("tmp"))?;
-    let staged = stage(&bin, &tarball);
-    let _ = std::fs::remove_file(&tarball);
-    let key = staged?;
-    if key == running_key {
-        println!("already up to date ({version})");
-        return Ok(());
-    }
 
     let socket = socket_path();
     let daemon = match Client::connect_unix(&socket).await {
         Ok(client) => {
             let hello: HelloResult = client.call(method::HELLO, hello_params()).await?;
-            Some((client, hello.pid))
+            let key = daemon_key(&paths.home, &hello.exe)?;
+            Some((client, hello.pid, key))
         }
         // Skipping the session check here could delete the key dir a live daemon runs from.
         Err(e) if socket.exists() => {
@@ -68,7 +42,44 @@ pub async fn run(yes: bool, version: Option<String>) -> Result<(), ClientError> 
         }
         Err(_) => None,
     };
-    if let Some((client, pid)) = daemon {
+    let current = std::fs::read_link(bin.join("current"))
+        .ok()
+        .and_then(|key| key.to_str().map(str::to_string))
+        .unwrap_or(cli_key);
+
+    let base = std::env::var("ASTERISM_RELEASE_URL")
+        .unwrap_or_else(|_| DEFAULT_RELEASE_URL.into())
+        .trim_end_matches('/')
+        .to_string();
+    let version = match version {
+        Some(v) => v.trim_start_matches('v').to_string(),
+        None => {
+            let latest = latest_version(&base)?;
+            if older(&latest, &running_version()) {
+                return Err(invalid(format!(
+                    "the latest release ({latest}) is older than this server ({}); pass --version {latest} to downgrade",
+                    running_version()
+                )));
+            }
+            latest
+        }
+    };
+    // `current` may be newer than the daemon after install.sh re-ran; switching to it is then still pending.
+    let key = if version == running_version() {
+        current.clone()
+    } else {
+        let tarball = download_verified(&base, &version, platform, &paths.home.join("tmp"))?;
+        let staged = stage(&bin, &tarball);
+        let _ = std::fs::remove_file(&tarball);
+        staged?
+    };
+    let running_key = daemon.as_ref().map_or(&current, |(_, _, key)| key).clone();
+    if key == running_key {
+        println!("already up to date ({version})");
+        return Ok(());
+    }
+
+    if let Some((client, pid, _)) = daemon {
         confirm_sessions(&client, yes).await?;
         let service = service_runs(pid);
         point_current(&bin, &key)?;
@@ -85,7 +96,7 @@ pub async fn run(yes: bool, version: Option<String>) -> Result<(), ClientError> 
             Some(spawn_daemon(&bin.join(&key).join("asterismd"))?)
         };
         if let Err(e) = wait_answering(&socket, &bin.join(&key), child).await {
-            return Err(rollback(&socket, &bin, &running_key, service, e).await);
+            return Err(rollback(&socket, &bin, &running_key, &key, service, e).await);
         }
     } else {
         point_current(&bin, &key)?;
@@ -93,6 +104,19 @@ pub async fn run(yes: bool, version: Option<String>) -> Result<(), ClientError> 
     remove_other_installs(&bin, &key)?;
     println!("updated to {version}");
     Ok(())
+}
+
+/// Compares dotted release numbers; a pre-release suffix is ignored.
+fn older(version: &str, than: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        v.split('-')
+            .next()
+            .unwrap_or_default()
+            .split('.')
+            .map(|part| part.parse().unwrap_or(0))
+            .collect()
+    };
+    parts(version) < parts(than)
 }
 
 fn platform() -> Option<&'static str> {
@@ -349,6 +373,10 @@ async fn wait_answering(
             )));
         }
         if started.elapsed() > RESTART_WAIT {
+            if let Some(child) = child.as_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             return Err(invalid(format!(
                 "the server from {} did not answer within 30 s",
                 key_dir.display()
@@ -358,11 +386,12 @@ async fn wait_answering(
     }
 }
 
-/// Points `current` back at `running_key` and starts that server again; returns the error to report.
+/// Points `current` back at `running_key`, starts that server again and drops the failed `new_key`; returns the error to report.
 async fn rollback(
     socket: &Path,
     bin: &Path,
     running_key: &str,
+    new_key: &str,
     service: bool,
     error: ClientError,
 ) -> ClientError {
@@ -378,7 +407,10 @@ async fn rollback(
         };
         wait_answering(socket, &old_dir, child).await
     };
-    match restored.await {
+    let restored = restored.await;
+    // Nothing runs from it any more, and a retry must stage it afresh.
+    let _ = std::fs::remove_dir_all(bin.join(new_key));
+    match restored {
         Ok(()) => invalid(format!("{error}; rolled back to {running_key}")),
         Err(e) => invalid(format!(
             "{error}; rolling back to {running_key} failed: {e}"
@@ -474,7 +506,15 @@ fn remove_other_installs(bin: &Path, key: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::expected_sha256;
+    use super::{expected_sha256, older};
+
+    #[test]
+    fn older_compares_release_numbers() {
+        assert!(older("0.9.0", "1.0.0"));
+        assert!(older("1.2.9", "1.10.0"));
+        assert!(!older("1.0.0", "1.0.0"));
+        assert!(!older("1.0.1-rc.1", "1.0.0"));
+    }
 
     #[test]
     fn expected_sha256_reads_sha256sum_lines() {

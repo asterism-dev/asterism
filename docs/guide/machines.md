@@ -20,6 +20,8 @@ You can also run `asterism machine add <name> <destination>`.
 
 Asterism installs itself on the first connection. The binaries for every supported platform ship inside the app, so nothing is downloaded. When the machine's copy is out of date and nothing runs there, Asterism updates it on the next connection; otherwise it shows "update available" and leaves the running server alone until you click **Update now** (see [Update a machine](#update-a-machine)).
 
+Asterism never installs over a server it did not set up. If the machine already runs a [standalone server](install.md#server-on-linux-or-macos) in `~/.asterism`, the machine is blocked with "a standalone Asterism server runs in ~/.asterism"; pair with that server directly instead. The managing server marks its install with `~/.asterism/managed`; removing or forgetting a reachable machine deletes the marker, so the server left behind counts as standalone from then on.
+
 ### What the managing server sets up
 
 - **A service.** On Linux the server runs as a systemd user service (`asterismd.service`) with lingering turned on, so it starts at boot and keeps running after you log out. On macOS it is a launchd agent. If lingering cannot be turned on, the machine shows a note: the server stops when your last login session on the machine ends.

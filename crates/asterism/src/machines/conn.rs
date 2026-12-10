@@ -589,6 +589,7 @@ async fn ensure_installed(
     install::ensure_installed(
         ssh,
         home,
+        &settings.host_name,
         platform,
         bins_dir,
         web_dir,

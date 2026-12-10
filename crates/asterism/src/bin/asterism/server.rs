@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use asterism_core::layout;
+use asterism_core::layout::{self, MANAGED_MARKER};
 use asterism_core::machines::install::sha256_file;
 use asterism_core::paths::Paths;
 use asterism_core::remote::is_routable;
@@ -12,7 +12,7 @@ use asterism_proto::types::{method, *};
 use clap::Subcommand;
 use serde_json::Value;
 
-use super::{connect, invalid, print};
+use super::{connect, hello_params, invalid, print, socket_path};
 
 const SERVICE_WAIT: Duration = Duration::from_secs(30);
 const LISTENER_WAIT: Duration = Duration::from_secs(5);
@@ -56,12 +56,29 @@ async fn setup(name: Option<String>, no_service: bool, json: bool) -> Result<(),
     let paths = Paths::from_env();
     let key = installed_key(&paths.home)
         .ok_or_else(|| invalid("run setup from an installed server (~/.asterism/bin/…)".into()))?;
+    refuse_managed(&paths.home)?;
+    let running_key = match Client::connect_unix(&socket_path()).await {
+        Ok(client) => {
+            let hello: HelloResult = client.call(method::HELLO, hello_params()).await?;
+            Some(daemon_key(&paths.home, &hello.exe)?)
+        }
+        Err(_) if foreign_home(&paths.home, &key) => {
+            return Err(invalid(format!(
+                "another Asterism server uses {}; stop it first",
+                tilde(&paths.home)
+            )))
+        }
+        Err(_) => None,
+    };
     let bin = paths.home.join("bin");
     let ok = bin.join(&key).join("ok");
     if !ok.exists() {
         std::fs::write(&ok, "")?;
     }
     point_current(&bin, &key)?;
+    if running_key.is_some_and(|running| running != key) {
+        eprintln!("restart pending: run `asterism self-update` to switch the running server");
+    }
     if !no_service {
         install_service(&paths)?;
     }
@@ -148,6 +165,52 @@ pub(super) fn installed_key(home: &Path) -> Option<String> {
         return None;
     }
     key_dir.file_name()?.to_str().map(str::to_string)
+}
+
+pub(super) fn refuse_managed(home: &Path) -> Result<(), ClientError> {
+    match std::fs::read_to_string(home.join(MANAGED_MARKER)) {
+        Ok(manager) => Err(invalid(format!(
+            "managed by {}; update it there",
+            manager.trim()
+        ))),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The install key the daemon at `exe` runs from; refuses a daemon outside `<home>/bin`, e.g. the desktop app's.
+pub(super) fn daemon_key(home: &Path, exe: &str) -> Result<String, ClientError> {
+    let exe_path = Path::new(exe).canonicalize().ok();
+    let key_dir = exe_path.as_deref().and_then(Path::parent);
+    let bin = home.join("bin").canonicalize().ok();
+    match key_dir.and_then(|dir| Some((dir.parent()?, dir.file_name()?.to_str()?))) {
+        Some((parent, key)) if Some(parent) == bin.as_deref() => Ok(key.to_string()),
+        _ => Err(invalid(format!(
+            "another Asterism server ({exe}) uses {}; stop it first",
+            tilde(home)
+        ))),
+    }
+}
+
+/// Another Asterism keeps its data here: a database, and no install but the one setup runs from.
+fn foreign_home(home: &Path, key: &str) -> bool {
+    let bin = home.join("bin");
+    home.join("state.db").exists()
+        && std::fs::symlink_metadata(bin.join("current")).is_err()
+        && !std::fs::read_dir(&bin)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.file_name() != key && e.path().join("ok").exists())
+}
+
+fn tilde(home: &Path) -> String {
+    std::env::var_os("HOME")
+        .and_then(|user_home| home.strip_prefix(user_home).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .map_or_else(
+            || home.display().to_string(),
+            |rel| format!("~/{}", rel.display()),
+        )
 }
 
 pub(super) fn point_current(bin: &Path, key: &str) -> std::io::Result<()> {

@@ -200,6 +200,7 @@ fn start_foreign_daemon_with(
     let dir = fake.machine_home().join("bin").join("old");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ok"), "").unwrap();
+    std::fs::write(fake.machine_home().join("managed"), "hub\n").unwrap();
     for name in ["asterismd", "asterism"] {
         let built = Path::new(env!("CARGO_BIN_EXE_asterismd")).with_file_name(name);
         std::fs::copy(built, dir.join(name)).unwrap();
@@ -248,6 +249,7 @@ async fn install_uploads_binaries_once_into_a_home_with_spaces() {
     let first = install::ensure_installed(
         &ssh,
         ".asterism",
+        "hub",
         &platform,
         &fake.bins_dir(),
         None,
@@ -268,6 +270,7 @@ async fn install_uploads_binaries_once_into_a_home_with_spaces() {
     let second = install::ensure_installed(
         &ssh,
         ".asterism",
+        "hub",
         &platform,
         &fake.bins_dir(),
         None,
@@ -293,6 +296,7 @@ async fn changed_cli_is_uploaded_again() {
     let first = install::ensure_installed(
         &ssh,
         ".asterism",
+        "hub",
         &platform,
         &fake.bins_dir(),
         None,
@@ -308,6 +312,7 @@ async fn changed_cli_is_uploaded_again() {
     let second = install::ensure_installed(
         &ssh,
         ".asterism",
+        "hub",
         &platform,
         &fake.bins_dir(),
         None,
@@ -326,9 +331,17 @@ async fn install_fails_without_binaries_for_the_platform() {
     let empty = tempfile::tempdir().unwrap();
     let ssh = fake.ssh("vm");
     let platform = install::probe(&ssh, DEADLINE).await.unwrap();
-    let err = install::ensure_installed(&ssh, ".asterism", &platform, empty.path(), None, DEADLINE)
-        .await
-        .unwrap_err();
+    let err = install::ensure_installed(
+        &ssh,
+        ".asterism",
+        "hub",
+        &platform,
+        empty.path(),
+        None,
+        DEADLINE,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, InstallError::MissingBinaries(_)));
 }
 
@@ -351,6 +364,7 @@ async fn interrupted_install_is_uploaded_again() {
     let first = install::ensure_installed(
         &ssh,
         ".asterism",
+        "hub",
         &platform,
         &fake.bins_dir(),
         None,
@@ -364,6 +378,7 @@ async fn interrupted_install_is_uploaded_again() {
     install::ensure_installed(
         &ssh,
         ".asterism",
+        "hub",
         &platform,
         &fake.bins_dir(),
         None,
@@ -471,6 +486,7 @@ async fn installed_key_without_web_gets_only_the_web_assets() {
     let key = install::ensure_installed(
         &ssh,
         ".asterism",
+        "hub",
         &platform,
         &fake.bins_dir(),
         None,
@@ -841,6 +857,92 @@ async fn idle_asterism_home_of_another_install_is_left_alone() {
     assert!(!fake.machine_home().join("bin").exists());
     assert_eq!(std::fs::read(&db).unwrap(), b"theirs");
     assert_eq!(std::fs::metadata(&db).unwrap().modified().unwrap(), mtime);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_server_in_the_home_is_left_alone() {
+    let fake = FakeSsh::new();
+    let options = DaemonOptions {
+        machine_service: true,
+        ..options(&fake, DEADLINE)
+    };
+    let (d, fake) = start_with(fake, options).await;
+    let k1 = fake.machine_home().join("bin/k1");
+    std::fs::create_dir_all(&k1).unwrap();
+    std::fs::write(k1.join("ok"), "").unwrap();
+    std::os::unix::fs::symlink("k1", fake.machine_home().join("bin/current")).unwrap();
+    std::fs::write(fake.machine_home().join("state.db"), b"theirs").unwrap();
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Blocked).await);
+    let error = machine(&d, m.id).await.status.error.unwrap();
+    assert!(
+        error.contains(
+            "a standalone Asterism server runs in ~/.asterism; pair with it directly, or uninstall it first"
+        ),
+        "{error}"
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls.contains(".part") && !calls.contains("attach"),
+        "{calls}"
+    );
+    assert!(!calls.contains("systemctl"), "{calls}");
+    assert_eq!(installed_keys(&fake), ["k1"]);
+    assert_eq!(
+        std::fs::read_link(fake.machine_home().join("bin/current")).unwrap(),
+        PathBuf::from("k1")
+    );
+    assert!(!fake.machine_home().join("managed").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fresh_host_is_marked_by_its_first_install() {
+    let fake = FakeSsh::new();
+    let ssh = fake.ssh("vm");
+    let platform = install::probe(&ssh, DEADLINE).await.unwrap();
+    install::ensure_installed(
+        &ssh,
+        ".asterism",
+        "hub",
+        &platform,
+        &fake.bins_dir(),
+        None,
+        DEADLINE,
+    )
+    .await
+    .unwrap();
+    // Before any daemon started, so an interrupted first connect never leaves an unmarked layout.
+    assert!(fake.machine_home().join("managed").is_file());
+    let options = options(&fake, DEADLINE);
+    let (d, fake) = start_with(fake, options).await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    kill_machine_daemon(&fake);
+    assert!(eventually_state(&d, m.id, MachineState::Offline).await);
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remove_deletes_the_managed_marker() {
+    let (d, fake) = start_with_fake_ssh().await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    assert!(fake.machine_home().join("managed").is_file());
+    let _: Value = d
+        .call(method::MACHINE_REMOVE, MachineIdParams { machine_id: m.id })
+        .await;
+    assert!(!fake.machine_home().join("managed").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_deletes_the_managed_marker_of_a_reachable_machine() {
+    let (d, fake) = start_with_fake_ssh().await;
+    let m = add_machine(&d, "vm").await;
+    assert!(eventually_state(&d, m.id, MachineState::Ready).await);
+    let _: MachineForgetResult = d
+        .call(method::MACHINE_FORGET, MachineIdParams { machine_id: m.id })
+        .await;
+    assert!(!fake.machine_home().join("managed").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1656,6 +1758,7 @@ async fn old_machine_role_daemon_with_sessions_is_not_restarted() {
     let key = install::ensure_installed(
         &ssh,
         ".asterism",
+        "hub",
         &platform,
         &fake.bins_dir(),
         None,
