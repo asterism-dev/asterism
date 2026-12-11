@@ -94,6 +94,16 @@ fn claude_config(home: &Path) -> PathBuf {
     home.join(".claude.json")
 }
 
+/// Never the home dir itself: scratch areas run there, and trusting it would trust everything below.
+fn trust_cwd(home: &Path, cwd: &str) {
+    if Path::new(cwd) == home {
+        return;
+    }
+    if let Err(e) = launch::trust_workspace(&claude_config(home), cwd) {
+        eprintln!("claude: could not trust {cwd}: {e}");
+    }
+}
+
 fn flag(settings: &Map<String, Value>, key: &str, default: bool) -> bool {
     settings
         .get(key)
@@ -125,12 +135,7 @@ impl Integration for Claude {
                         // A failed trust write only means Claude asks itself, so the launch goes ahead.
                         if trust {
                             match home() {
-                                Some(home) => {
-                                    let config = claude_config(&home);
-                                    if let Err(e) = launch::trust_workspace(&config, &p.cwd) {
-                                        eprintln!("claude: could not trust {}: {e}", p.cwd);
-                                    }
-                                }
+                                Some(home) => trust_cwd(&home, &p.cwd),
                                 None => {
                                     eprintln!("claude: HOME is not set, cannot trust {}", p.cwd)
                                 }
@@ -162,5 +167,16 @@ mod tests {
         let home = Path::new("/home/u");
         assert_eq!(claude_sessions(home), Path::new("/home/u/.claude/sessions"));
         assert_eq!(claude_config(home), Path::new("/home/u/.claude.json"));
+    }
+
+    #[test]
+    fn trust_skips_the_home_dir() {
+        let home = tempfile::tempdir().unwrap();
+        let home_str = home.path().to_str().unwrap();
+        trust_cwd(home.path(), &format!("{home_str}/"));
+        trust_cwd(home.path(), home_str);
+        assert!(!claude_config(home.path()).exists());
+        trust_cwd(home.path(), "/w/a");
+        assert!(claude_config(home.path()).exists());
     }
 }
