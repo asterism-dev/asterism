@@ -50,6 +50,9 @@ describe('shortcuts', () => {
     expect(findAction(ev({ key: 'j', code: 'KeyJ', metaKey: true }), mac, true, false)).toBe(
       'nextWaiting',
     );
+    expect(findAction(ev({ key: 't', code: 'KeyT', metaKey: true }), mac, true, true)).toBe(
+      'newTerminal',
+    );
     expect(findAction(ev({ key: 'b', code: 'KeyB', metaKey: true }), mac, true, false)).toBe(
       'toggleSidebar',
     );
@@ -66,6 +69,9 @@ describe('shortcuts', () => {
     expect(findAction(ev({ key: 'N', code: 'KeyN', ...cs }), other, false, false)).toBe('newTask');
     expect(findAction(ev({ key: 'P', code: 'KeyP', ...cs }), other, false, false)).toBe(
       'newProject',
+    );
+    expect(findAction(ev({ key: 'T', code: 'KeyT', ...cs }), other, false, true)).toBe(
+      'newTerminal',
     );
     expect(findAction(ev({ key: ',', code: 'Comma', ctrlKey: true }), other, false, false)).toBe(
       'settings',

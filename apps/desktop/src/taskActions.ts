@@ -1,5 +1,6 @@
 import { ask } from '@tauri-apps/plugin-dialog';
 import { apiFor, errorMessage } from './api';
+import { isScratch } from './scratch';
 import { managedState, wakeManaged, whenOnline } from './servers';
 import { toast } from './store';
 import type { Task } from './types';
@@ -40,7 +41,7 @@ export async function deleteTask(task: Task) {
     if (!(await ask(`Delete "${task.title}"?${note}`, { title: 'Delete task', kind: 'warning' })))
       return;
     let deleteBranch = false;
-    if (check.branch_exists && !shared) {
+    if (check.branch_exists && !shared && !isScratch(task)) {
       const unmerged = check.unmerged_commits
         ? ` It has ${check.unmerged_commits} commit(s) not on ${task.base_branch}.`
         : '';

@@ -186,6 +186,9 @@ export function createApi(transport: Transport) {
     readNotification: (id: number) => call<null>('notification.read', { id }),
     readAllNotifications: () => call<null>('notification.read_all'),
     createTask: (p: TaskCreateRequest) => call<TaskCreateResult>('task.create', p),
+    createScratch: () => call<TaskCreateResult>('task.create_scratch'),
+    renameTask: (taskId: number, title: string) =>
+      call<Wire<Task>>('task.rename', { task_id: taskId, title }),
     searchPullRequests: (projectId: number, query: string, state: PrListState) =>
       call<PrSearchResult>('pr.search', { project_id: projectId, query, state }),
     taskSources: (projectId: number) =>

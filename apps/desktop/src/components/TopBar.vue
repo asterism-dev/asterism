@@ -17,6 +17,7 @@ import { computed, ref, watch } from 'vue';
 import { anyRunning, formatDiffCount } from '../activity';
 import { apiFor, errorMessage } from '../api';
 import { inTauri } from '../platform';
+import { isScratch } from '../scratch';
 import { keyOf, parseKey } from '../serverKey';
 import {
   floatUnlocked,
@@ -48,6 +49,7 @@ const task = computed(() =>
 const pageProject = computed(() =>
   state.projectPage === null ? null : (findProject(state, state.projectPage) ?? null),
 );
+const scratch = computed(() => !!task.value && isScratch(task.value));
 const repo = computed(() =>
   task.value ? (findProject(state, taskProjectKey(task.value))?.name ?? '') : '',
 );
@@ -63,7 +65,7 @@ watch(
   ],
   ([key], [prevKey]) => {
     if (key !== prevKey) added.value = 0;
-    if (key === null || !task.value) return;
+    if (key === null || !task.value || scratch.value) return;
     const { server, id } = parseKey(key);
     apiFor(server)
       .diffStat(id)
@@ -119,6 +121,7 @@ function moreMenu(e: MouseEvent) {
     />
     <div class="location">
       <span v-if="pageProject" class="repo">{{ pageProject.name }}</span>
+      <span v-else-if="task && scratch" class="repo">{{ task.title }}</span>
       <template v-else-if="task">
         <span class="repo">{{ repo }}</span>
         <span class="muted">/</span>
@@ -144,9 +147,9 @@ function moreMenu(e: MouseEvent) {
       <template #content><ActivityMenu /></template>
     </Popover>
     <template v-if="state.projectPage === null">
-      <OpenInButton v-if="inTauri && task" :path="task.worktree_path" />
+      <OpenInButton v-if="inTauri && task && !scratch" :path="task.worktree_path" />
       <Button
-        v-if="task"
+        v-if="task && !scratch"
         variant="ghost"
         :icon="FolderTree"
         :aria-pressed="isTreeOpen(keyOf(task))"
@@ -157,6 +160,7 @@ function moreMenu(e: MouseEvent) {
         Files
       </Button>
       <Button
+        v-if="!scratch"
         variant="ghost"
         :icon="GitCompare"
         :disabled="!mainApi"
