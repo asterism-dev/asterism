@@ -1,3 +1,9 @@
+## v0.39.0 (2026-12-11)
+
+### Feat
+
+- scratch terminals without a project or task (#47)
+
 ## v0.38.0 (2026-12-10)
 
 ### Feat
