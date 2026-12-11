@@ -66,6 +66,8 @@ ZDOTDIR=$_asterism_zdotdir
     (
         ".zshrc",
         r#"ZDOTDIR=$ASTERISM_USER_ZDOTDIR
+# macOS /etc/zshrc set HISTFILE from our ZDOTDIR; keep the history where the user's shells keep it.
+[[ $HISTFILE == $_asterism_zdotdir/* ]] && HISTFILE=$ZDOTDIR/.zsh_history
 [[ -f $ZDOTDIR/.zshrc ]] && source $ZDOTDIR/.zshrc
 path=(${_asterism_zdotdir:h} ${path:#${_asterism_zdotdir:h}})
 "#,
@@ -213,12 +215,14 @@ mod tests {
             .args([
                 "-i",
                 "-c",
-                "command -v claude; echo $ENV_MARKER$RC_MARKER; echo $ZDOTDIR; echo $PATH",
+                "command -v claude; echo $ENV_MARKER$RC_MARKER; echo $ZDOTDIR; echo $PATH; echo $HISTFILE",
             ])
             .env_clear()
             .env("HOME", root.path())
             .env("ZDOTDIR", shim.join("zsh"))
             .env("ASTERISM_USER_ZDOTDIR", &user)
+            // Stands in for macOS /etc/zshrc, which sets it while ZDOTDIR is still ours.
+            .env("HISTFILE", shim.join("zsh/.zsh_history"))
             .env("PATH", format!("{}:/usr/bin:/bin", shim.display()))
             .output()
             .unwrap();
@@ -231,6 +235,7 @@ mod tests {
                 "11".into(),
                 user.display().to_string(),
                 format!("{}:/somewhere/else:/usr/bin:/bin", shim.display()),
+                user.join(".zsh_history").display().to_string(),
             ],
             "stderr: {}",
             String::from_utf8_lossy(&out.stderr)
