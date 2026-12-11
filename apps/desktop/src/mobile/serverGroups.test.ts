@@ -17,7 +17,7 @@ const project = (server: string, id: number, origin: string | null = null, works
     workspace_id: workspace,
     created_at: id,
   }) as unknown as Project;
-const task = (server: string, id: number, projectId: number) =>
+const task = (server: string, id: number, projectId: number | null) =>
   ({
     id,
     server,
@@ -99,5 +99,23 @@ describe('serverSections', () => {
       ['home', true],
       ['r2', false],
     ]);
+  });
+
+  it('lists scratch tasks as terminals of their server, not under a project', () => {
+    const s = sections(
+      [conn('home'), conn('r1')],
+      [project('home', 1)],
+      [task('home', 10, 1), task('home', 11, null), task('r1', 21, null)],
+    );
+    expect(shape(s)).toEqual([
+      ['home', [[1, [10]]]],
+      ['r1', []],
+    ]);
+    expect(s.map((sec) => sec.terminals.map((t) => t.id))).toEqual([[11], [21]]);
+  });
+
+  it('filters terminals by the search query', () => {
+    const s = sections([conn('home')], [], [task('home', 11, null), task('home', 12, null)], 't12');
+    expect(s.map((sec) => sec.terminals.map((t) => t.id))).toEqual([[12]]);
   });
 });
