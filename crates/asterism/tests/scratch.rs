@@ -1,25 +1,29 @@
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use asterism_core::daemon::{scratch_title, Daemon};
 use asterism_core::paths::Paths;
 use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::*;
-use common::eventually;
+use common::{eventually, eventually_async, init_repo};
 use tempfile::TempDir;
 
 fn open() -> (TempDir, Arc<Daemon>) {
     let home = tempfile::tempdir().unwrap();
-    let daemon = Daemon::with_options(
+    let daemon = open_at(home.path());
+    (home, daemon)
+}
+
+fn open_at(home: &Path) -> Arc<Daemon> {
+    Daemon::with_options(
         Paths {
-            home: home.path().to_path_buf(),
+            home: home.to_path_buf(),
         },
         Default::default(),
     )
-    .unwrap();
-    (home, daemon)
+    .unwrap()
 }
 
 fn home() -> String {
@@ -177,4 +181,106 @@ async fn typed_claude_in_a_shell_reports_waiting() {
             .await
     );
     assert!(eventually(|| daemon.notifications().unwrap().len() == 1).await);
+}
+
+async fn screen(daemon: &Daemon, session: i64) -> String {
+    daemon
+        .read(SessionReadParams {
+            session_id: session,
+            lines: 50,
+        })
+        .await
+        .unwrap()
+        .text
+}
+
+async fn type_line(daemon: &Arc<Daemon>, session: i64, text: &str) {
+    daemon
+        .send(SessionSendParams {
+            session_id: session,
+            text: text.into(),
+            submit: true,
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn scratch_shell_comes_back_after_restart_in_its_directory() {
+    let (home, daemon) = open();
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
+    let session = daemon.create_scratch().await.unwrap().session.unwrap().id;
+    type_line(
+        &daemon,
+        session,
+        &format!("cd '{}' && echo cd-ok", dir.path().display()),
+    )
+    .await;
+    assert!(eventually_async(async || screen(&daemon, session).await.contains("cd-ok")).await);
+    daemon.record_shell_cwds().unwrap();
+
+    let restarted = open_at(home.path());
+    restarted.recover().await.unwrap();
+    assert_eq!(
+        restarted.session(session).unwrap().status,
+        SessionStatus::Working
+    );
+    type_line(&restarted, session, "pwd").await;
+    assert!(eventually_async(async || screen(&restarted, session).await.contains(&marker)).await);
+}
+
+#[tokio::test]
+async fn exited_scratch_shell_is_respawned_on_restart() {
+    let (home, daemon) = open();
+    let session = daemon.create_scratch().await.unwrap().session.unwrap().id;
+    type_line(&daemon, session, "exit").await;
+    assert!(eventually(|| daemon.session(session).unwrap().status == SessionStatus::Exited).await);
+
+    let restarted = open_at(home.path());
+    restarted.recover().await.unwrap();
+    assert_eq!(
+        restarted.session(session).unwrap().status,
+        SessionStatus::Working
+    );
+    type_line(&restarted, session, "echo alive-again").await;
+    assert!(
+        eventually_async(async || screen(&restarted, session).await.contains("alive-again")).await
+    );
+}
+
+#[tokio::test]
+async fn project_shell_stays_exited_after_restart() {
+    let (home, daemon) = open();
+    let repo = tempfile::tempdir().unwrap();
+    init_repo(repo.path());
+    let project = daemon
+        .add_project(&repo.path().display().to_string())
+        .unwrap();
+    let task = daemon
+        .create_task(TaskCreateParams {
+            project_id: project.id,
+            title: "t".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .task;
+    let session = daemon
+        .start_session(SessionStartParams {
+            task_id: task.id,
+            kind: SessionKind::Shell,
+            prompt: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    daemon.record_shell_cwds().unwrap();
+
+    let restarted = open_at(home.path());
+    restarted.recover().await.unwrap();
+    assert_eq!(
+        restarted.session(session).unwrap().status,
+        SessionStatus::Exited
+    );
 }

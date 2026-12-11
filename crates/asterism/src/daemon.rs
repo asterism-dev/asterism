@@ -3252,9 +3252,33 @@ impl Daemon {
         Ok(())
     }
 
+    /// Remembers each live shell's directory so a restart can reopen it there.
+    pub fn record_shell_cwds(&self) -> Result<()> {
+        let pids: HashMap<i64, u32> = lock(&self.live)
+            .iter()
+            .filter_map(|(id, live)| Some((*id, live.pty.pid()?)))
+            .collect();
+        let store = self.store();
+        for stored in store.sessions(None)? {
+            if stored.session.kind != SessionKind::Shell {
+                continue;
+            }
+            let Some(&pid) = pids.get(&stored.session.id) else {
+                continue;
+            };
+            if let Some(cwd) = proc_stats::cwd(pid).as_deref().and_then(Path::to_str) {
+                store.set_session_cwd(stored.session.id, cwd)?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn hibernate_loop(self: Arc<Self>) {
         loop {
             tokio::time::sleep(self.options.hibernate_minute).await;
+            if let Err(e) = self.record_shell_cwds() {
+                eprintln!("asterismd: recording shell directories failed: {e}");
+            }
             if let Err(e) = self.hibernate_idle() {
                 eprintln!("asterismd: hibernation sweep failed: {e}");
             }
@@ -3478,6 +3502,9 @@ impl Daemon {
         let stored = self.store().sessions(None)?;
         for stored in stored {
             let session = &stored.session;
+            if self.respawn_scratch_shell(&stored)? {
+                continue;
+            }
             if matches!(
                 session.status,
                 SessionStatus::Exited | SessionStatus::Hibernated
@@ -3529,6 +3556,41 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// Restarts a scratch area's shell; Exited ones too, since a pane the user closed has no row left.
+    fn respawn_scratch_shell(self: &Arc<Self>, stored: &StoredSession) -> Result<bool> {
+        let session = &stored.session;
+        if session.kind != SessionKind::Shell || session.status == SessionStatus::Hibernated {
+            return Ok(false);
+        }
+        let Ok(task) = self.task(session.task_id) else {
+            return Ok(false);
+        };
+        if task.project_id.is_some() || task.archived {
+            return Ok(false);
+        }
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        let cwd = session_cwd(stored, &task);
+        let argv = vec![shell];
+        if let Err(e) = self.spawn_live(
+            session.id,
+            &task,
+            &cwd,
+            argv,
+            Vec::new(),
+            &SessionKind::Shell,
+        ) {
+            eprintln!("asterismd: could not respawn shell {}: {e}", session.id);
+            return Ok(false);
+        }
+        self.store()
+            .set_session_status(session.id, SessionStatus::Working)?;
+        self.emit(Event::SessionStatusChanged {
+            session_id: session.id,
+            status: SessionStatus::Working,
+        });
+        Ok(true)
     }
 }
 
