@@ -2763,12 +2763,10 @@ impl Daemon {
                     // An agent signalled from outside (OS shutdown, logout) was not quit on purpose; keep it resumable.
                     let killed_outside = !live.stopping.load(Ordering::Relaxed)
                         && pty.killed_by_signal()
-                        && daemon
-                            .store()
-                            .session(id)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|s| s.agent_ref.is_some());
+                        && daemon.store().session(id).ok().flatten().is_some_and(|s| {
+                            matches!(s.session.kind, SessionKind::Agent { .. })
+                                && s.agent_ref.is_some()
+                        });
                     if live.hibernating.load(Ordering::Relaxed) || killed_outside {
                         status = SessionStatus::Hibernated;
                     }

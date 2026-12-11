@@ -340,26 +340,26 @@ fn stored_cwd(f: &Fixture) -> Option<String> {
     store.session(f.session).unwrap().unwrap().cwd
 }
 
-/// Ends the `sleep` processes running in `dir`; true if there was one.
-fn end_sleeps_in(dir: &Path) -> bool {
+/// Sends `signal` to the processes named `name` running in `dir`; true if there was one.
+fn signal_in(dir: &Path, name: &str, signal: &str) -> bool {
     let out = std::process::Command::new("pgrep")
-        .args(["-x", "sleep"])
+        .args(["-x", name])
         .output()
         .unwrap();
-    let mut ended = false;
+    let mut sent = false;
     for pid in String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| l.trim().parse::<u32>().ok())
     {
         if proc_stats::cwd(pid).as_deref() == Some(dir) {
-            ended |= std::process::Command::new("kill")
-                .arg(pid.to_string())
+            sent |= std::process::Command::new("kill")
+                .args([format!("-{signal}"), pid.to_string()])
                 .status()
                 .unwrap()
                 .success();
         }
     }
-    ended
+    sent
 }
 
 #[tokio::test]
@@ -385,7 +385,7 @@ async fn idle_agent_in_a_shell_hibernates_as_an_agent_session() {
         SessionKind::Shell
     );
 
-    assert!(eventually(|| end_sleeps_in(&dir)).await);
+    assert!(eventually(|| signal_in(&dir, "sleep", "TERM")).await);
     f.daemon
         .send(SessionSendParams {
             session_id: f.session,
@@ -431,4 +431,24 @@ async fn idle_agent_running_a_shell_keeps_running() {
         f.daemon.session(f.session).unwrap().kind,
         SessionKind::Shell
     );
+}
+
+#[tokio::test]
+async fn shell_with_an_agent_ref_killed_from_outside_stays_exited() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().canonicalize().unwrap();
+    let f = quiet_shell("plain", "true", Some(&dir)).await;
+    // What a `claude` typed into the shell reports through its hooks.
+    f.daemon
+        .hook(SessionHookParams {
+            session_id: f.session,
+            event: HookEvent::Stop,
+            agent_ref: Some("r5".into()),
+            subagent: None,
+        })
+        .unwrap();
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let name = Path::new(&shell).file_name().unwrap().to_str().unwrap();
+    assert!(eventually(|| signal_in(&dir, name, "KILL")).await);
+    wait_status(&f.daemon, f.session, SessionStatus::Exited).await;
 }
