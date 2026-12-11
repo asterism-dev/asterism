@@ -1,8 +1,18 @@
 import { ask } from '@tauri-apps/plugin-dialog';
 import { apiFor, errorMessage } from './api';
 import { placeNext, type Placement } from './dock/main';
-import { parseKey, withServer, keyOf } from './serverKey';
-import { addSession, agentsOf, sessionLabel, showMenu, state, toast, type MenuItem } from './store';
+import { homeServer, parseKey, withServer, keyOf } from './serverKey';
+import { leaveSettings } from './settingsGuard';
+import {
+  addSession,
+  addTask,
+  agentsOf,
+  sessionLabel,
+  showMenu,
+  state,
+  toast,
+  type MenuItem,
+} from './store';
 import type { Session, SessionKind } from './types';
 
 const report = (e: unknown) => toast(errorMessage(e));
@@ -16,6 +26,23 @@ export function startSession(taskKey: string, kind: SessionKind, placement?: Pla
     .then((s) => {
       if (placement) placeNext(s.id, placement);
       addSession(state, withServer(server, s));
+    })
+    .catch(report);
+}
+
+/** Creates a scratch area on the selected task's server and opens it. */
+export function newTerminal() {
+  const server = state.selectedTask === null ? homeServer() : parseKey(state.selectedTask).server;
+  leaveSettings()
+    .then(async (left) => {
+      if (!left) return;
+      const created = await apiFor(server).createScratch();
+      const task = withServer(server, created.task);
+      addTask(state, task);
+      state.projectPage = null;
+      state.selectedTask = keyOf(task);
+      if (created.session) addSession(state, withServer(server, created.session));
+      if (created.warning) toast(created.warning);
     })
     .catch(report);
 }

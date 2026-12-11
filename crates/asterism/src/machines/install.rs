@@ -280,7 +280,7 @@ impl Ssh {
 }
 
 /// Single-quotes `word` for sh, bash, zsh and fish alike; fish treats `\` inside quotes as an escape, so it stays outside.
-fn quote(word: &str) -> String {
+pub(crate) fn quote(word: &str) -> String {
     let mut out = String::from("'");
     for c in word.chars() {
         match c {

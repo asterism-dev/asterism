@@ -23,6 +23,7 @@ import {
   notificationBadgeCount,
   showMenu,
   state,
+  taskSessions,
   taskStatus,
   toast,
 } from '../store';
@@ -39,7 +40,8 @@ import {
 } from '../projects';
 import { loadMoreOpen, saveMoreOpen } from '../workspaces';
 import { leaveSettings } from '../settingsGuard';
-import { startSession } from '../sessionActions';
+import { isScratch, scratchGroups } from '../scratch';
+import { newTerminal, startSession } from '../sessionActions';
 import { withHint } from '../shortcuts';
 import { archiveTask, deleteTask } from '../taskActions';
 import Kbd from './Kbd.vue';
@@ -96,6 +98,27 @@ const rows = computed(() => [
 function toggleMore() {
   if (state.activeWorkspace !== null) moreOpen[state.activeWorkspace] = !showIdle.value;
 }
+const terminals = computed(() => scratchGroups(state.tasks).flatMap((g) => g.tasks));
+const renaming = ref<string | null>(null);
+const renameText = ref('');
+const vFocus = {
+  mounted: (el: HTMLElement) => {
+    el.focus();
+    if (el instanceof HTMLInputElement) el.select();
+  },
+};
+
+function startRename(t: Task) {
+  renameText.value = t.title;
+  renaming.value = keyOf(t);
+}
+
+function saveRename(t: Task) {
+  const title = renameText.value.trim();
+  renaming.value = null;
+  if (title && title !== t.title) apiFor(t.server).renameTask(t.id, title).catch(report);
+}
+
 const now = ref(Date.now() / 1000);
 let clock: ReturnType<typeof setInterval> | undefined;
 const formatDate = (seconds: number) =>
@@ -212,6 +235,7 @@ function projectMenu(e: MouseEvent, p: Project) {
 
 function taskMenu(e: MouseEvent, t: Task) {
   const disabled = !online(t.server);
+  const scratch = isScratch(t);
   showMenu(e, [
     ...agentsOf(state, t.server)
       .filter((a) => a.available)
@@ -221,14 +245,25 @@ function taskMenu(e: MouseEvent, t: Task) {
         action: () => startSession(keyOf(t), { type: 'agent', name: a.name }),
       })),
     { label: 'New shell', disabled, action: () => startSession(keyOf(t), { type: 'shell' }) },
-    ...(inTauri && t.server === homeServer()
-      ? [{ label: 'Reveal worktree', action: () => revealItemInDir(t.worktree_path).catch(report) }]
-      : []),
-    {
-      label: 'Copy branch name',
-      action: () =>
-        navigator.clipboard.writeText(t.branch).then(() => toast(`Copied ${t.branch}`), report),
-    },
+    ...(scratch
+      ? [{ label: 'Rename', disabled, action: () => startRename(t) }]
+      : [
+          ...(inTauri && t.server === homeServer()
+            ? [
+                {
+                  label: 'Reveal worktree',
+                  action: () => revealItemInDir(t.worktree_path).catch(report),
+                },
+              ]
+            : []),
+          {
+            label: 'Copy branch name',
+            action: () =>
+              navigator.clipboard
+                .writeText(t.branch)
+                .then(() => toast(`Copied ${t.branch}`), report),
+          },
+        ]),
     { label: 'Archive task', disabled, action: () => archiveTask(t) },
     { label: 'Delete task', danger: true, disabled, action: () => deleteTask(t) },
   ]);
@@ -288,6 +323,53 @@ function taskMenu(e: MouseEvent, t: Task) {
               @keydown.esc="query = ''"
             />
             <Kbd v-if="!query" action="search" class="search-kbd" />
+          </div>
+          <div class="row section-row">
+            <span class="name section-name">Terminals</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              :icon="Plus"
+              :title="withHint('New terminal', 'newTerminal')"
+              aria-label="New terminal"
+              @click="newTerminal"
+            />
+          </div>
+          <div
+            v-for="t in terminals"
+            :key="keyOf(t)"
+            class="row task-row terminal-row"
+            :class="{
+              selected: state.selectedTask === keyOf(t),
+              hibernated: taskStatus(state, keyOf(t)) === 'hibernated',
+              offline: !online(t.server),
+            }"
+            @click="openTask(t)"
+            @contextmenu="taskMenu($event, t)"
+          >
+            <div class="line">
+              <TextInput
+                v-if="renaming === keyOf(t)"
+                v-model="renameText"
+                v-focus
+                class="rename"
+                aria-label="Terminal name"
+                @keydown.enter="saveRename(t)"
+                @keydown.esc="renaming = null"
+                @blur="renaming = null"
+              />
+              <span v-else class="name" @dblclick="startRename(t)">{{ t.title }}</span>
+              <StatusIndicator :status="taskStatus(state, keyOf(t))" />
+              <span
+                class="age muted"
+                :title="`${taskSessions(state, keyOf(t)).length} session(s) · Last activity ${formatDate(t.last_activity_at)}`"
+              >
+                {{ taskSessions(state, keyOf(t)).length }}
+              </span>
+            </div>
+            <div v-if="t.server !== homeServer()" class="line meta">
+              <ServerBadge :server="t.server" />
+            </div>
           </div>
           <template v-for="item in rows" :key="item === 'more' ? 'more' : item.key">
             <button
@@ -511,6 +593,20 @@ function taskMenu(e: MouseEvent, t: Task) {
 }
 .meta {
   font-size: 11.5px;
+}
+.terminal-row {
+  padding-left: 12px;
+}
+.section-row {
+  margin-top: 8px;
+  font-weight: 500;
+}
+.section-name {
+  color: var(--muted);
+}
+.rename {
+  flex: 1;
+  min-width: 0;
 }
 .task-row.hibernated .name {
   color: var(--muted);

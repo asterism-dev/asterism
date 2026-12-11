@@ -48,7 +48,7 @@ const sections = computed(() =>
 );
 const idle = computed(() => sections.value.flatMap((s) => s.idle));
 const nothingFound = computed(() =>
-  sections.value.every((s) => !s.active.length && !s.idle.length),
+  sections.value.every((s) => !s.active.length && !s.idle.length && !s.terminals.length),
 );
 const selected = computed(() => (route.value.name === 'task' ? route.value.taskKey : null));
 const offlineLabel = (online: boolean, c: ServerConn) =>
@@ -84,6 +84,26 @@ const offlineLabel = (online: boolean, c: ServerConn) =>
       <h3 v-if="sections.length > 1 || nativeMobile" class="server">
         {{ sec.server.entry.name }}{{ offlineLabel(sec.online, sec.server) }}
       </h3>
+      <section v-if="sec.terminals.length">
+        <header>
+          <h2>Terminals</h2>
+        </header>
+        <button
+          v-for="t in sec.terminals"
+          :key="keyOf(t)"
+          class="task"
+          :class="{
+            selected: keyOf(t) === selected,
+            waiting: sec.online && waitingTasks.has(keyOf(t)),
+          }"
+          @click="go({ name: 'task', taskKey: keyOf(t), tab: 'sessions', sessionId: null })"
+        >
+          <span class="status"
+            ><StatusIndicator :status="sec.online ? taskStatus(state, keyOf(t)) : null"
+          /></span>
+          <span class="title">{{ t.title }}</span>
+        </button>
+      </section>
       <section v-for="g in sec.active" :key="keyOf(g.project)">
         <header>
           <h2>{{ g.project.name }}</h2>

@@ -421,6 +421,16 @@ describe('workspaces', () => {
     expect(s.workspaceTasks).toEqual({ 1: '10', 2: '20' });
   });
 
+  it('restores a remembered scratch area in any workspace', () => {
+    const s = wsState();
+    s.tasks.push({ ...task(30, 1), project_id: null });
+    s.selectedTask = '30';
+    switchWorkspace(s, 2);
+    s.selectedTask = '20';
+    switchWorkspace(s, 1);
+    expect(s.selectedTask).toBe('30');
+  });
+
   it('selects nothing when the remembered task is gone', () => {
     const s = wsState();
     s.tasks = [task(10, 1)];

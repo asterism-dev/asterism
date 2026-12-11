@@ -99,7 +99,10 @@ async fn with_pr(env: &Env, task: &Task, head: &str) {
         .to_string(),
     )
     .unwrap();
-    env.daemon.refresh_prs(task.project_id).await.unwrap();
+    env.daemon
+        .refresh_prs(task.project_id.unwrap())
+        .await
+        .unwrap();
 }
 
 fn get(source: ReviewSource, task: &Task) -> ReviewGetParams {

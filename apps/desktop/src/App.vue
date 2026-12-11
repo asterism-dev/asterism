@@ -44,6 +44,8 @@ import { entityKey, homeServer, keyOf, withServer } from './serverKey';
 import { eventEffects, setHomeStatus, startServers, syncManaged } from './servers';
 import { rowProject, sidebarGroups } from './projects';
 import { colorVar } from './workspaces';
+import { isScratch } from './scratch';
+import { newTerminal } from './sessionActions';
 import { matchAction, type GlobalActionId } from './shortcuts';
 import { leaveSettings } from './settingsGuard';
 import { homeHandlers } from './mobile/connection';
@@ -107,11 +109,15 @@ const actions: Record<GlobalActionId, () => void> = {
   newTask: () => {
     const task = selectedTask.value;
     const first = sidebarGroups(state.projects, state.workspaces, state.activeWorkspace)[0];
-    const project = task ? findProject(state, taskProjectKey(task)) : first && rowProject(first);
+    const project =
+      task && !isScratch(task)
+        ? findProject(state, taskProjectKey(task))
+        : first && rowProject(first);
     if (project) state.newTaskFor = keyOf(project);
   },
   // A dialog that is already open may be mid-clone; switching its tab would orphan that work.
   newProject: () => (state.projectDialog ??= 'folder'),
+  newTerminal,
   settings: () => (state.settingsOpen = true),
   search: () => {
     sidebar.open = true;
@@ -125,7 +131,9 @@ const actions: Record<GlobalActionId, () => void> = {
         .catch(() => {});
   },
   toggleSidebar: () => (sidebar.open = !sidebar.open),
-  toggleDiff: () => togglePane('diff'),
+  toggleDiff: () => {
+    if (selectedTask.value && !isScratch(selectedTask.value)) togglePane('diff');
+  },
 };
 
 function onKey(e: KeyboardEvent) {
@@ -230,7 +238,10 @@ onUnmounted(() => {
         <ProjectPage v-if="state.projectPage !== null" :project-key="state.projectPage" />
         <div v-else-if="selectedTask" class="main-row">
           <MainDock :key="`${keyOf(selectedTask)}-${layoutEpoch}`" :task="selectedTask" />
-          <FileTreeBar v-if="isTreeOpen(keyOf(selectedTask))" :task-key="keyOf(selectedTask)" />
+          <FileTreeBar
+            v-if="!isScratch(selectedTask) && isTreeOpen(keyOf(selectedTask))"
+            :task-key="keyOf(selectedTask)"
+          />
         </div>
         <p v-else class="empty">Select a task, or create one with + Task.</p>
       </main>

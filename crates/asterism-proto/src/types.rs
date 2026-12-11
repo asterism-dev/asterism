@@ -22,7 +22,9 @@ pub mod method {
     pub const NOTIFICATION_READ: &str = "notification.read";
     pub const NOTIFICATION_READ_ALL: &str = "notification.read_all";
     pub const TASK_CREATE: &str = "task.create";
+    pub const TASK_CREATE_SCRATCH: &str = "task.create_scratch";
     pub const TASK_ARCHIVE: &str = "task.archive";
+    pub const TASK_RENAME: &str = "task.rename";
     pub const TASK_DIFF: &str = "task.diff";
     pub const ACTIVITY_LIST: &str = "activity.list";
     pub const REVIEW_GET: &str = "review.get";
@@ -683,7 +685,8 @@ pub struct ProjectInitializeResult {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Task {
     pub id: i64,
-    pub project_id: i64,
+    /// `None` for scratch tasks: plain shells in `$HOME` without git features.
+    pub project_id: Option<i64>,
     pub title: String,
     pub slug: String,
     pub branch: String,
@@ -986,6 +989,12 @@ pub struct NotificationIdParams {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskIdParams {
     pub task_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskRenameParams {
+    pub task_id: i64,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1488,6 +1497,8 @@ pub enum HookEvent {
     Notification,
     SubagentStart,
     SubagentStop,
+    /// The agent quit while its process may live on, as a `claude` typed in a shell.
+    SessionEnd,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

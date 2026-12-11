@@ -47,6 +47,19 @@ describe('waitingByWorkspace', () => {
     ] as Session[];
     expect(waitingByWorkspace(projects, [], tasks, waiting)).toEqual({ 2: 2 });
   });
+
+  it('ignores sessions of scratch tasks', () => {
+    const projects = [{ id: 1, workspace_id: 1, server: 'home' }] as Project[];
+    const tasks = [
+      { id: 1, project_id: 1, server: 'home' },
+      { id: 2, project_id: null, server: 'home' },
+    ] as Task[];
+    const waiting = [
+      { id: 10, task_id: 1, server: 'home' },
+      { id: 11, task_id: 2, server: 'home' },
+    ] as Session[];
+    expect(waitingByWorkspace(projects, [], tasks, waiting)).toEqual({ 1: 1 });
+  });
 });
 
 describe('slugText', () => {

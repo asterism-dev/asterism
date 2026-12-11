@@ -84,6 +84,10 @@ fn hook_events_map_to_statuses() {
         hook_status(HookEvent::Notification),
         Some(SessionStatus::WaitingInput)
     );
+    assert_eq!(
+        hook_status(HookEvent::SessionEnd),
+        Some(SessionStatus::Idle)
+    );
 }
 
 #[tokio::test]

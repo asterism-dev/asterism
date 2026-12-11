@@ -137,11 +137,11 @@ export function detachMain(api: DockviewApi) {
   layoutVersion.value++;
 }
 
-export function saveLayout(api: DockviewApi, taskKey: string) {
+export function saveLayout(api: DockviewApi, taskKey: string, template = true) {
   const json = JSON.stringify(api.toJSON());
   write(workspaceKey(taskKey), json);
   // The last arrangement anyone touched is the starting point for tasks without their own.
-  write(TEMPLATE_KEY, json);
+  if (template) write(TEMPLATE_KEY, json);
   layoutVersion.value++;
 }
 

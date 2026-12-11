@@ -19,7 +19,11 @@ export function waitingByWorkspace(
   waiting: Session[],
 ): Record<number, number> {
   const projectWs = projectWorkspaces(projects, workspaces);
-  const taskProject = new Map(tasks.map((t) => [keyOf(t), entityKey(t.server, t.project_id)]));
+  const taskProject = new Map(
+    tasks.flatMap((t) =>
+      t.project_id === null ? [] : [[keyOf(t), entityKey(t.server, t.project_id)] as const],
+    ),
+  );
   const counts: Record<number, number> = {};
   for (const s of waiting) {
     const ws = projectWs.get(taskProject.get(entityKey(s.server, s.task_id)) ?? '');

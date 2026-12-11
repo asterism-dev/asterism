@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 export type ActionId =
   | 'newTask'
   | 'newProject'
+  | 'newTerminal'
   | 'settings'
   | 'search'
   | 'nextWaiting'
@@ -41,6 +42,11 @@ export const ACTIONS: Record<ActionId, { title: string; mac: Binding; other: Bin
     title: 'New project',
     mac: key('KeyN', 'N', { meta: true, shift: true }),
     other: key('KeyP', 'P', CTRL_SHIFT),
+  },
+  newTerminal: {
+    title: 'New terminal',
+    mac: key('KeyT', 'T', CMD),
+    other: key('KeyT', 'T', CTRL_SHIFT),
   },
   settings: {
     title: 'Settings',

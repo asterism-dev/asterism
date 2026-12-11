@@ -2,6 +2,7 @@ import { reactive } from 'vue';
 import { upsertActivity } from './activity';
 import { apiFor } from './api';
 import { projectWorkspaces } from './projects';
+import { isScratch } from './scratch';
 import { entityKey, homeServer, keyOf, parseKey, setHomeServer, withServer } from './serverKey';
 import type {
   Activity,
@@ -151,7 +152,9 @@ export function selectedSession(s: State, sessionId: number | undefined): Sessio
 }
 
 export const sessionTaskKey = (x: Session) => entityKey(x.server, x.task_id);
-export const taskProjectKey = (t: Task) => entityKey(t.server, t.project_id);
+// A scratch task gets '', which matches no project.
+export const taskProjectKey = (t: Task) =>
+  t.project_id === null ? '' : entityKey(t.server, t.project_id);
 
 export function taskStatus(s: State, taskKey: string): SessionStatus | null {
   return aggregate(s.sessions.filter((x) => sessionTaskKey(x) === taskKey).map((x) => x.status));
@@ -252,8 +255,10 @@ export function switchWorkspace(s: State, id: number) {
   s.activeWorkspace = id;
   s.projectPage = null;
   const remembered = s.workspaceTasks[id];
+  const task = remembered === undefined ? undefined : findTask(s, remembered);
+  // Scratch areas belong to no workspace, so every workspace may keep one selected.
   s.selectedTask =
-    remembered !== undefined && taskWorkspace(s, remembered) === id ? remembered : null;
+    task && (isScratch(task) || taskWorkspace(s, keyOf(task)) === id) ? keyOf(task) : null;
   saveActiveWorkspace(id);
   saveWorkspaceTasks(s.workspaceTasks);
 }
@@ -489,7 +494,10 @@ export async function refreshServer(server: string) {
       state.selectedTask = null;
     return;
   }
-  const inActive = (key: string) => taskWorkspace(state, key) === state.activeWorkspace;
+  const inActive = (key: string) => {
+    const task = findTask(state, key);
+    return !!task && (isScratch(task) || taskWorkspace(state, key) === state.activeWorkspace);
+  };
   if (state.selectedTask !== null && !inActive(state.selectedTask)) state.selectedTask = null;
   if (state.selectedTask === null && state.activeWorkspace !== null) {
     const last = state.workspaceTasks[state.activeWorkspace];

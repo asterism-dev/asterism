@@ -69,7 +69,7 @@ export interface BranchWorktree {
 export interface Task {
   id: number;
   server: string;
-  project_id: number;
+  project_id: number | null;
   title: string;
   slug: string;
   branch: string;

@@ -4,8 +4,9 @@ import type { DockviewApi, IDockviewGroupPanel } from 'dockview-vue';
 import { Plus } from '@lucide/vue';
 import { addTool, paneState } from '../dock/main';
 import type { ToolPane } from '../dock/model';
+import { isScratch } from '../scratch';
 import { newSessionMenu } from '../sessionActions';
-import { state } from '../store';
+import { findTask, state } from '../store';
 
 const props = defineProps<{ params: { group: IDockviewGroupPanel; containerApi: DockviewApi } }>();
 const TOOLS: { pane: ToolPane; label: string }[] = [
@@ -18,7 +19,12 @@ function open(e: MouseEvent) {
   const taskKey = state.selectedTask;
   if (taskKey === null) return;
   const { group, containerApi } = props.params;
-  const closedTools = TOOLS.filter((t) => paneState(t.pane) === 'closed').map((t) => ({
+  const task = findTask(state, taskKey);
+  // A scratch area has no repo, so the review pane would only fail.
+  const scratch = !!task && isScratch(task);
+  const closedTools = TOOLS.filter(
+    (t) => paneState(t.pane) === 'closed' && !(scratch && t.pane === 'diff'),
+  ).map((t) => ({
     label: t.label,
     action: () => addTool(containerApi, t.pane, { group: group.id }),
   }));

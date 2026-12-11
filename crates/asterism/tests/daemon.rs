@@ -534,11 +534,14 @@ async fn project_with_active_tasks_cannot_be_removed() {
     let env = setup();
     let task = new_task(&env, "keep").await;
     assert_eq!(
-        env.daemon.remove_project(task.project_id).unwrap_err().kind,
+        env.daemon
+            .remove_project(task.project_id.unwrap())
+            .unwrap_err()
+            .kind,
         ErrorKind::InvalidParams
     );
     env.daemon.archive_task(task.id).await.unwrap();
-    env.daemon.remove_project(task.project_id).unwrap();
+    env.daemon.remove_project(task.project_id.unwrap()).unwrap();
 }
 
 #[tokio::test]
@@ -546,7 +549,9 @@ async fn task_ids_are_not_reused_after_project_removal() {
     let env = setup();
     let first = new_task(&env, "again").await;
     env.daemon.archive_task(first.id).await.unwrap();
-    env.daemon.remove_project(first.project_id).unwrap();
+    env.daemon
+        .remove_project(first.project_id.unwrap())
+        .unwrap();
     let second = new_task(&env, "again").await;
     assert_ne!(first.branch, second.branch);
 }

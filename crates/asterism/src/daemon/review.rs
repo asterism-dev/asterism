@@ -63,7 +63,7 @@ impl Daemon {
         else {
             return Ok(None);
         };
-        let repo = self.project_path(task.project_id)?;
+        let repo = self.task_repo(task)?;
         let lookup = repo.clone();
         let Some(forge) = self.off_runtime(move |d| Ok(d.pr_forge(&lookup))).await? else {
             return Ok(None);
@@ -205,7 +205,7 @@ impl Daemon {
         }
         self.off_runtime(move |d| {
             let wt = PathBuf::from(&task.worktree_path);
-            let base = d.effective_base(&d.project_path(task.project_id)?, &task);
+            let base = d.effective_base(&d.task_repo(&task)?, &task);
             Ok(ReviewCommitsResult {
                 commits: git::log_range(&wt, &base, "HEAD")?,
                 uncommitted: git::is_dirty(&wt)?,
@@ -586,7 +586,7 @@ fn pr_range(
     head_ref: &str,
     base_sha: &str,
 ) -> Result<(PathBuf, String)> {
-    let repo = d.project_path(task.project_id)?;
+    let repo = d.task_repo(task)?;
     if !git::resolves(&repo, head_sha) {
         git::fetch_branch(&repo, "origin", head_ref, &d.options.git_env)?;
     }

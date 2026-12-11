@@ -29,6 +29,7 @@ import {
 } from '../dock/model';
 import { read } from '../dock/storage';
 import { newSessionMenu } from '../sessionActions';
+import { isScratch } from '../scratch';
 import { keyOf } from '../serverKey';
 import { activeTab, state, taskSessions } from '../store';
 import type { Task } from '../types';
@@ -117,10 +118,10 @@ function onReady(e: DockviewReadyEvent) {
   dock = api;
   lastGroup = api.activeGroup?.id ?? null;
   sync();
-  if (!loaded) {
-    addTool(api, 'diff');
-    addTool(api, 'activity', { background: true });
-  }
+  // A scratch area has no repo to review; the shared layout template may still carry the pane.
+  if (isScratch(props.task)) api.getPanel('diff')?.api.close();
+  else if (!loaded) addTool(api, 'diff');
+  if (!loaded) addTool(api, 'activity', { background: true });
   showSelected();
   attachMain(api, taskKey.value);
   panelCount.value = api.panels.length;
@@ -135,10 +136,10 @@ function onReady(e: DockviewReadyEvent) {
     }),
     api.onDidLayoutChange(() => {
       panelCount.value = api.panels.length;
-      saveLayout(api, taskKey.value);
+      saveLayout(api, taskKey.value, !isScratch(props.task));
     }),
   ];
-  saveLayout(api, taskKey.value);
+  saveLayout(api, taskKey.value, !isScratch(props.task));
 }
 
 watch(sessionIds, sync);

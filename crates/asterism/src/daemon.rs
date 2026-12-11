@@ -23,15 +23,17 @@ use crate::config::{self, Config};
 use crate::error::{Error, Result};
 use crate::files;
 use crate::integration_settings as settings;
+use crate::integrations::claude;
 use crate::integrations::decl::LaunchKind;
 use crate::integrations::{AgentDecl, Integrations};
+use crate::machines::install::quote;
 use crate::machines::provider::{MachineProvider, ProviderFuture, ProviderList, SettingValues};
 use crate::node_settings::LOCAL_OWNER;
 use crate::paths::Paths;
 use crate::pr_status::{self, ForgeCandidate, InFlight, PrStatus};
 use crate::proc_stats::{self, CpuTracker};
 use crate::session::{Pty, Snapshot, SpawnSpec, SCROLLBACK_LINES};
-use crate::store::Store;
+use crate::store::{Store, StoredSession};
 use crate::{git, hibernate, lock, node_settings, repo_source, status};
 
 mod activity;
@@ -151,6 +153,25 @@ fn mobile_dir_for(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("Resources").join("mobile"))
 }
 
+/// Points zsh at asterism's startup files, remembering the user's ZDOTDIR (unset means $HOME) for them.
+fn use_zsh_integration(env: &mut Vec<(String, String)>, zdotdir: &Path) {
+    let own = zdotdir.display().to_string();
+    // A daemon started from an asterism shell inherits our ZDOTDIR; taking it as the user's would make zsh source itself.
+    let Some(user) = ["ASTERISM_USER_ZDOTDIR", "ZDOTDIR", "HOME"]
+        .iter()
+        .find_map(|key| {
+            env.iter()
+                .find(|(k, v)| k == key && *v != own)
+                .map(|(_, v)| v.clone())
+        })
+    else {
+        return;
+    };
+    env.retain(|(k, _)| k != "ZDOTDIR" && k != "ASTERISM_USER_ZDOTDIR");
+    env.push(("ZDOTDIR".into(), zdotdir.display().to_string()));
+    env.push(("ASTERISM_USER_ZDOTDIR".into(), user));
+}
+
 /// The daemon's directory (bundled sidecars) followed by the inherited PATH.
 fn tool_path() -> Result<(PathBuf, String)> {
     let bin_dir = std::env::current_exe()?
@@ -241,7 +262,7 @@ impl Daemon {
             options.machine_bins_dir.clone(),
             &paths.home,
         );
-        Ok(Arc::new_cyclic(move |daemon| {
+        let daemon = Arc::new_cyclic(move |daemon| {
             let machines = crate::machines::Machines::new(
                 daemon.clone(),
                 crate::machines::conn::Settings {
@@ -282,7 +303,37 @@ impl Daemon {
                 remote: crate::remote::Hub::new(),
                 machines,
             }
-        }))
+        });
+        daemon.install_claude_shim();
+        Ok(daemon)
+    }
+
+    fn shims_dir(&self) -> PathBuf {
+        self.paths.home.join("shims")
+    }
+
+    fn zsh_dir(&self) -> PathBuf {
+        self.shims_dir().join("zsh")
+    }
+
+    // ponytail: settings are written once per start, so hook config changes apply after a daemon restart.
+    fn install_claude_shim(&self) {
+        let dir = self.shims_dir();
+        if let Err(e) = claude::shim::install_zsh(&self.zsh_dir()) {
+            eprintln!("asterismd: installing the zsh integration: {e}");
+        }
+        if self.agent_decl("claude").is_none() {
+            let _ = std::fs::remove_file(dir.join("claude"));
+            return;
+        }
+        let installed =
+            agent_settings::launch_settings(&self.paths, "claude", false).and_then(|s| {
+                let settings = claude::launch::merged_settings(&default_cli(), s.hooks.as_ref());
+                claude::shim::install(&dir, &settings).map_err(Error::from)
+            });
+        if let Err(e) = installed {
+            eprintln!("asterismd: installing the claude shim: {}", e.message);
+        }
     }
 
     pub fn call_timeout(&self) -> Duration {
@@ -1644,6 +1695,35 @@ impl Daemon {
         outcome
     }
 
+    /// A project-less task holding one shell in `$HOME`.
+    pub async fn create_scratch(self: &Arc<Self>) -> Result<TaskCreateResult> {
+        let home = std::env::var("HOME")
+            .map_err(|_| Error::new(ErrorKind::Internal, "HOME is not set"))?;
+        let task = {
+            let store = self.store();
+            let taken: Vec<String> = store
+                .tasks(None, false)?
+                .into_iter()
+                .filter(|t| t.project_id.is_none())
+                .map(|t| t.title)
+                .collect();
+            store.insert_scratch_task(&scratch_title(&taken), &home)?
+        };
+        self.emit(Event::TaskChanged(task.clone()));
+        let session = self
+            .start_session(SessionStartParams {
+                task_id: task.id,
+                kind: SessionKind::Shell,
+                prompt: None,
+            })
+            .await?;
+        Ok(TaskCreateResult {
+            task,
+            session: Some(session),
+            warning: None,
+        })
+    }
+
     pub fn task(&self, id: i64) -> Result<Task> {
         self.store().task(id)?.ok_or_else(|| not_found("task", id))
     }
@@ -1943,6 +2023,21 @@ impl Daemon {
         }
     }
 
+    pub fn rename_task(&self, p: TaskRenameParams) -> Result<Task> {
+        let title = p.title.trim();
+        if title.is_empty() {
+            return Err(Error::new(
+                ErrorKind::InvalidParams,
+                "title must not be empty",
+            ));
+        }
+        self.task(p.task_id)?;
+        self.store().set_task_title(p.task_id, title)?;
+        let task = self.task(p.task_id)?;
+        self.emit(Event::TaskChanged(task.clone()));
+        Ok(task)
+    }
+
     /// Stops the task's sessions; worktree, uncommitted changes and branch stay.
     pub async fn archive_task(&self, task_id: i64) -> Result<Task> {
         let task = self.task(task_id)?;
@@ -1987,6 +2082,13 @@ impl Daemon {
         };
         let due = self.store().archived_due(now - i64::from(hours) * 3600)?;
         for task in due {
+            if task.project_id.is_none() {
+                // Scratch tasks own nothing on disk; deletion only drops the rows.
+                if let Err(e) = self.delete_task(task.id, false).await {
+                    eprintln!("asterismd: archive cleanup of task {} failed: {e}", task.id);
+                }
+                continue;
+            }
             let check = match self.delete_check(task.id).await {
                 Ok(check) => check,
                 Err(e) => {
@@ -2027,17 +2129,21 @@ impl Daemon {
         self.store().set_task_active(task_id)?;
         let task = self.task(task_id)?;
         self.emit(Event::TaskChanged(task.clone()));
-        let daemon = self.clone();
-        let project_id = task.project_id;
-        tokio::spawn(async move {
-            let _ = daemon.refresh_prs(project_id).await;
-        });
+        if let Some(project_id) = task.project_id {
+            let daemon = self.clone();
+            tokio::spawn(async move {
+                let _ = daemon.refresh_prs(project_id).await;
+            });
+        }
         Ok(task)
     }
 
     fn restore_worktree(&self, task: &Task) -> Result<()> {
+        if task.project_id.is_none() {
+            return Ok(());
+        }
         let worktree = PathBuf::from(&task.worktree_path);
-        let repo = self.project_path(task.project_id)?;
+        let repo = self.task_repo(task)?;
         if worktree.exists() {
             let listed = git::worktrees(&repo)?
                 .iter()
@@ -2070,7 +2176,16 @@ impl Daemon {
 
     fn local_delete_check(&self, task_id: i64) -> Result<TaskDeleteCheck> {
         let task = self.task(task_id)?;
-        let repo = self.project_path(task.project_id)?;
+        if task.project_id.is_none() {
+            return Ok(TaskDeleteCheck {
+                dirty: false,
+                branch: task.branch,
+                branch_exists: false,
+                unmerged_commits: 0,
+                shared_with: Vec::new(),
+            });
+        }
+        let repo = self.task_repo(&task)?;
         let worktree = Path::new(&task.worktree_path);
         let branch_exists = git::branch_exists(&repo, &task.branch);
         let shared_with = self.worktree_sharers(&task)?;
@@ -2098,7 +2213,10 @@ impl Daemon {
 
     fn delete_local_task(&self, task_id: i64, delete_branch: bool) -> Result<TaskDeleteResult> {
         let task = self.task(task_id)?;
-        let repo = self.project_path(task.project_id)?;
+        let repo = match task.project_id {
+            Some(id) => Some((id, self.project_path(id)?)),
+            None => None,
+        };
         let sessions = self.store().sessions(Some(task_id))?;
         for stored in &sessions {
             // Taken out first so the status forwarder sees it gone and reports nothing after `session.removed`.
@@ -2107,6 +2225,11 @@ impl Daemon {
                 let _ = live.pty.force_kill();
             }
         }
+        // A scratch task's worktree_path is $HOME; there is nothing on disk to clean up.
+        let Some((project_id, repo)) = repo else {
+            self.forget_task(task_id)?;
+            return Ok(TaskDeleteResult { warning: None });
+        };
         let mut warnings = Vec::new();
         let worktree = Path::new(&task.worktree_path);
         if self.worktree_sharers(&task)?.is_empty() {
@@ -2115,7 +2238,7 @@ impl Daemon {
                     warnings.push(e.message);
                 }
             }
-            self.tidy_worktree_parents(task.project_id, &repo, worktree);
+            self.tidy_worktree_parents(project_id, &repo, worktree);
             if delete_branch && git::branch_exists(&repo, &task.branch) {
                 if let Err(e) = git::delete_branch(&repo, &task.branch) {
                     warnings.push(e.message);
@@ -2167,8 +2290,8 @@ impl Daemon {
             None,
             &titles,
         );
-        let project_id = tasks.first().map(|t| t.project_id);
-        if tasks.iter().all(|t| Some(t.project_id) == project_id) {
+        let project_id = tasks.first().and_then(|t| t.project_id);
+        if tasks.iter().all(|t| t.project_id == project_id) {
             self.set_activity_refs(activity, project_id, None);
         }
         let daemon = self.clone();
@@ -2194,9 +2317,12 @@ impl Daemon {
     }
 
     fn worktree_sharers(&self, task: &Task) -> Result<Vec<i64>> {
+        let Some(project_id) = task.project_id else {
+            return Ok(Vec::new());
+        };
         Ok(self
             .store()
-            .tasks(Some(task.project_id), true)?
+            .tasks(Some(project_id), true)?
             .into_iter()
             .filter(|t| {
                 t.id != task.id
@@ -2284,10 +2410,20 @@ impl Daemon {
         Ok(PathBuf::from(project.path))
     }
 
+    pub fn task_repo(&self, task: &Task) -> Result<PathBuf> {
+        let project_id = task.project_id.ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidParams,
+                format!("task {} has no project", task.id),
+            )
+        })?;
+        self.project_path(project_id)
+    }
+
     pub async fn diff(self: &Arc<Self>, task_id: i64) -> Result<TaskDiffResult> {
         self.off_runtime(move |d| {
             let task = d.task(task_id)?;
-            let base = d.effective_base(&d.project_path(task.project_id)?, &task);
+            let base = d.effective_base(&d.task_repo(&task)?, &task);
             Ok(TaskDiffResult {
                 patch: git::diff(Path::new(&task.worktree_path), &base)?,
             })
@@ -2299,7 +2435,7 @@ impl Daemon {
         self.off_runtime(move |d| {
             let task = d.task(params.task_id)?;
             let worktree = Path::new(&task.worktree_path);
-            let base = d.effective_base(&d.project_path(task.project_id)?, &task);
+            let base = d.effective_base(&d.task_repo(&task)?, &task);
             let changed = git::changed_paths(worktree, &base).unwrap_or_default();
             files::list_dir(worktree, &params.path, &changed)
         })
@@ -2309,7 +2445,7 @@ impl Daemon {
     pub async fn diff_stat(self: &Arc<Self>, task_id: i64) -> Result<DiffStat> {
         self.off_runtime(move |d| {
             let task = d.task(task_id)?;
-            let base = d.effective_base(&d.project_path(task.project_id)?, &task);
+            let base = d.effective_base(&d.task_repo(&task)?, &task);
             git::diff_stat(Path::new(&task.worktree_path), &base)
         })
         .await
@@ -2320,7 +2456,9 @@ impl Daemon {
         if git::resolves(repo, &task.base_branch) {
             return task.base_branch.clone();
         }
-        let project = self.store().project(task.project_id).ok().flatten();
+        let project = task
+            .project_id
+            .and_then(|id| self.store().project(id).ok().flatten());
         project
             .and_then(|p| default_base(repo, &p))
             .unwrap_or_else(|| task.base_branch.clone())
@@ -2510,18 +2648,20 @@ impl Daemon {
         let id = self
             .store()
             .insert_session(task.id, &params.kind, SessionStatus::Working)?;
-        if let Err(e) = self.spawn_live(id, &task, argv, extra_env, &params.kind) {
+        let cwd = Path::new(&task.worktree_path);
+        if let Err(e) = self.spawn_live(id, &task, cwd, argv, extra_env, &params.kind) {
             self.store().set_session_status(id, SessionStatus::Exited)?;
             return Err(e);
         }
         let session = self.session(id)?;
         self.emit(Event::SessionChanged(session.clone()));
         self.touch_task(task.id);
-        let daemon = self.clone();
-        let project_id = task.project_id;
-        tokio::spawn(async move {
-            let _ = daemon.refresh_prs(project_id).await;
-        });
+        if let Some(project_id) = task.project_id {
+            let daemon = self.clone();
+            tokio::spawn(async move {
+                let _ = daemon.refresh_prs(project_id).await;
+            });
+        }
         Ok(session)
     }
 
@@ -2529,6 +2669,7 @@ impl Daemon {
         self: &Arc<Self>,
         id: i64,
         task: &Task,
+        cwd: &Path,
         argv: Vec<String>,
         extra_env: Vec<(String, String)>,
         kind: &SessionKind,
@@ -2536,6 +2677,12 @@ impl Daemon {
         let mut policy = Config::load(&self.paths.config())?.env_policy(config::agent_key(kind));
         policy.set.extend(extra_env);
         let (bin_dir, path) = tool_path()?;
+        // Only a typed `claude` needs the shim; inside agents and commands it would claim their session.
+        let shims = matches!(kind, SessionKind::Shell).then(|| self.shims_dir());
+        let path = std::env::join_paths(shims.into_iter().chain(std::env::split_paths(&path)))
+            .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?
+            .to_string_lossy()
+            .into_owned();
         let fixed = [
             ("PATH".to_string(), path),
             (
@@ -2555,10 +2702,17 @@ impl Daemon {
         ];
         let inherited = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
-        let env = config::session_env(inherited, &policy, &fixed);
+        let mut env = config::session_env(inherited, &policy, &fixed);
+        let zdotdir = self.zsh_dir();
+        let is_zsh = argv
+            .first()
+            .is_some_and(|a| Path::new(a).file_name() == Some("zsh".as_ref()));
+        if matches!(kind, SessionKind::Shell) && is_zsh && zdotdir.join(".zshrc").is_file() {
+            use_zsh_integration(&mut env, &zdotdir);
+        }
         let pty = Pty::spawn(SpawnSpec {
             argv,
-            cwd: PathBuf::from(&task.worktree_path),
+            cwd: cwd.to_path_buf(),
             env,
             rows: DEFAULT_ROWS,
             cols: DEFAULT_COLS,
@@ -2617,12 +2771,10 @@ impl Daemon {
                     // An agent signalled from outside (OS shutdown, logout) was not quit on purpose; keep it resumable.
                     let killed_outside = !live.stopping.load(Ordering::Relaxed)
                         && pty.killed_by_signal()
-                        && daemon
-                            .store()
-                            .session(id)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|s| s.agent_ref.is_some());
+                        && daemon.store().session(id).ok().flatten().is_some_and(|s| {
+                            matches!(s.session.kind, SessionKind::Agent { .. })
+                                && s.agent_ref.is_some()
+                        });
                     if live.hibernating.load(Ordering::Relaxed) || killed_outside {
                         status = SessionStatus::Hibernated;
                     }
@@ -2691,7 +2843,10 @@ impl Daemon {
             return Ok(None);
         }
         let task = self.task(task_id)?;
-        let project = self.store().project(task.project_id)?;
+        let project = match task.project_id {
+            Some(id) => self.store().project(id)?,
+            None => None,
+        };
         let entry = self.store().insert_notification(
             NOTIFICATION_KIND_WAITING,
             Some(task_id),
@@ -2765,9 +2920,10 @@ impl Daemon {
     pub fn sessions(&self, task_id: Option<i64>) -> Result<Vec<Session>> {
         let store = self.store();
         let mut sessions = Vec::new();
-        for crate::store::StoredSession {
+        for StoredSession {
             mut session,
             agent_ref,
+            ..
         } in store.sessions(task_id)?
         {
             // What `recover()` resumes.
@@ -2944,7 +3100,8 @@ impl Daemon {
 
     pub fn hook(&self, params: SessionHookParams) -> Result<()> {
         let live = self.live(params.session_id)?;
-        live.hooks_active.store(true, Ordering::Relaxed);
+        live.hooks_active
+            .store(params.event != HookEvent::SessionEnd, Ordering::Relaxed);
         if let Some(next) = status::hook_status(params.event) {
             set_unless_exited(&live.status, next);
         }
@@ -2985,7 +3142,7 @@ impl Daemon {
             return Ok(());
         }
         let config = Config::load(&self.paths.config())?;
-        let stored: HashMap<i64, crate::store::StoredSession> = self
+        let stored: HashMap<i64, StoredSession> = self
             .store()
             .sessions(None)?
             .into_iter()
@@ -3087,6 +3244,10 @@ impl Daemon {
                 {
                     {
                         let store = self.store();
+                        if let Some(cwd) = proc_stats::cwd(pid).as_deref().and_then(Path::to_str) {
+                            store.set_session_cwd(id, cwd)?;
+                        }
+                        store.set_session_shell_origin(id, true)?;
                         store.set_session_kind(id, &kind)?;
                         store.set_session_agent_ref(id, &detected.agent_ref)?;
                     }
@@ -3100,9 +3261,33 @@ impl Daemon {
         Ok(())
     }
 
+    /// Remembers each live shell's directory so a restart can reopen it there.
+    pub fn record_shell_cwds(&self) -> Result<()> {
+        let pids: HashMap<i64, u32> = lock(&self.live)
+            .iter()
+            .filter_map(|(id, live)| Some((*id, live.pty.pid()?)))
+            .collect();
+        let store = self.store();
+        for stored in store.sessions(None)? {
+            if stored.session.kind != SessionKind::Shell {
+                continue;
+            }
+            let Some(&pid) = pids.get(&stored.session.id) else {
+                continue;
+            };
+            if let Some(cwd) = proc_stats::cwd(pid).as_deref().and_then(Path::to_str) {
+                store.set_session_cwd(stored.session.id, cwd)?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn hibernate_loop(self: Arc<Self>) {
         loop {
             tokio::time::sleep(self.options.hibernate_minute).await;
+            if let Err(e) = self.record_shell_cwds() {
+                eprintln!("asterismd: recording shell directories failed: {e}");
+            }
             if let Err(e) = self.hibernate_idle() {
                 eprintln!("asterismd: hibernation sweep failed: {e}");
             }
@@ -3117,6 +3302,7 @@ impl Daemon {
         kind: &SessionKind,
         agent_ref: Option<&str>,
         task: &Task,
+        cwd: &Path,
     ) -> Result<Option<(Vec<String>, Vec<(String, String)>)>> {
         match kind {
             SessionKind::Agent { name } => {
@@ -3125,7 +3311,7 @@ impl Daemon {
                     LaunchMode::Resume,
                     None,
                     agent_ref,
-                    Path::new(&task.worktree_path),
+                    cwd,
                     Some(session_name(task)),
                 )
                 .await
@@ -3145,11 +3331,12 @@ impl Daemon {
             .store()
             .session(id)?
             .ok_or_else(|| not_found("session", id))?;
-        let session = stored.session;
+        let session = &stored.session;
         if session.status != SessionStatus::Hibernated {
             return self.live(id);
         }
         let task = self.task(session.task_id)?;
+        let cwd = session_cwd(&stored, &task);
         let resumed = if task.archived {
             Err(Error::new(
                 ErrorKind::InvalidParams,
@@ -3157,7 +3344,7 @@ impl Daemon {
             ))
         } else {
             match self
-                .resume_argv(&session.kind, stored.agent_ref.as_deref(), &task)
+                .resume_argv(&session.kind, stored.agent_ref.as_deref(), &task, &cwd)
                 .await
             {
                 Ok(Some((argv, env))) => {
@@ -3169,7 +3356,11 @@ impl Daemon {
                     if !still_asleep || self.task(task.id)?.archived {
                         return self.live(id);
                     }
-                    self.spawn_live(id, &task, argv, env, &session.kind)
+                    if stored.shell_origin {
+                        self.wake_as_shell(id, &task, &cwd, argv, env)
+                    } else {
+                        self.spawn_live(id, &task, &cwd, argv, env, &session.kind)
+                    }
                 }
                 Ok(None) => Err(Error::new(
                     ErrorKind::PluginError,
@@ -3193,6 +3384,28 @@ impl Daemon {
         }
         resumed?;
         self.live(id)
+    }
+
+    /// Resumes the agent inside the user's shell, which takes over the pane once the agent quits.
+    fn wake_as_shell(
+        self: &Arc<Self>,
+        id: i64,
+        task: &Task,
+        cwd: &Path,
+        argv: Vec<String>,
+        env: Vec<(String, String)>,
+    ) -> Result<()> {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        let agent: Vec<String> = argv.iter().map(|a| quote(a)).collect();
+        let command = format!("{}; exec {}", agent.join(" "), quote(&shell));
+        {
+            let store = self.store();
+            store.set_session_kind(id, &SessionKind::Shell)?;
+            store.set_session_shell_origin(id, false)?;
+        }
+        self.emit(Event::SessionChanged(self.session(id)?));
+        let argv = vec![shell, "-c".into(), command];
+        self.spawn_live(id, task, cwd, argv, env, &SessionKind::Shell)
     }
 
     async fn live_or_wake(self: &Arc<Self>, id: i64) -> Result<Arc<LiveSession>> {
@@ -3296,7 +3509,11 @@ impl Daemon {
 
     pub async fn recover(self: &Arc<Self>) -> Result<()> {
         let stored = self.store().sessions(None)?;
-        for crate::store::StoredSession { session, agent_ref } in stored {
+        for stored in stored {
+            let session = &stored.session;
+            if self.respawn_scratch_shell(&stored)? {
+                continue;
+            }
             if matches!(
                 session.status,
                 SessionStatus::Exited | SessionStatus::Hibernated
@@ -3305,13 +3522,14 @@ impl Daemon {
             }
             let resumed = match self.task(session.task_id) {
                 Ok(task) if !task.archived => {
+                    let cwd = session_cwd(&stored, &task);
                     let resume = self
-                        .resume_argv(&session.kind, agent_ref.as_deref(), &task)
+                        .resume_argv(&session.kind, stored.agent_ref.as_deref(), &task, &cwd)
                         .await;
                     match resume {
                         Ok(Some((argv, env))) => {
                             let spawned =
-                                self.spawn_live(session.id, &task, argv, env, &session.kind);
+                                self.spawn_live(session.id, &task, &cwd, argv, env, &session.kind);
                             if let Err(e) = &spawned {
                                 eprintln!(
                                     "asterismd: could not resume session {}: {e}",
@@ -3348,6 +3566,51 @@ impl Daemon {
         }
         Ok(())
     }
+
+    /// Restarts a scratch area's shell; Exited ones too, since a pane the user closed has no row left.
+    fn respawn_scratch_shell(self: &Arc<Self>, stored: &StoredSession) -> Result<bool> {
+        let session = &stored.session;
+        if session.kind != SessionKind::Shell || session.status == SessionStatus::Hibernated {
+            return Ok(false);
+        }
+        let Ok(task) = self.task(session.task_id) else {
+            return Ok(false);
+        };
+        if task.project_id.is_some() || task.archived {
+            return Ok(false);
+        }
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        let cwd = session_cwd(stored, &task);
+        let argv = vec![shell];
+        if let Err(e) = self.spawn_live(
+            session.id,
+            &task,
+            &cwd,
+            argv,
+            Vec::new(),
+            &SessionKind::Shell,
+        ) {
+            eprintln!("asterismd: could not respawn shell {}: {e}", session.id);
+            return Ok(false);
+        }
+        self.store()
+            .set_session_status(session.id, SessionStatus::Working)?;
+        self.emit(Event::SessionStatusChanged {
+            session_id: session.id,
+            status: SessionStatus::Working,
+        });
+        Ok(true)
+    }
+}
+
+/// Where a session resumes: the directory it was hibernated in while that still exists, else its task's worktree.
+fn session_cwd(stored: &StoredSession, task: &Task) -> PathBuf {
+    stored
+        .cwd
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| PathBuf::from(&task.worktree_path))
 }
 
 fn set_unless_exited(status: &watch::Sender<SessionStatus>, next: SessionStatus) {
@@ -3468,6 +3731,13 @@ pub fn slugify(id: i64, title: &str) -> String {
     }
 }
 
+pub fn scratch_title(taken: &[String]) -> String {
+    (1..)
+        .map(|n| format!("Terminal {n}"))
+        .find(|title| !taken.contains(title))
+        .unwrap_or_default()
+}
+
 /// Issue tasks usually carry the key in their title already, so it is only prefixed when missing.
 pub fn session_name(task: &Task) -> String {
     match &task.issue {
@@ -3558,6 +3828,40 @@ fn proto_version() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zsh_integration_remembers_the_user_zdotdir() {
+        let vars = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let get = |env: &[(String, String)], key: &str| {
+            let found: Vec<_> = env.iter().filter(|(k, _)| k == key).collect();
+            assert_eq!(found.len(), 1, "{key}");
+            found[0].1.clone()
+        };
+        let mut env = vars(&[("HOME", "/h"), ("ZDOTDIR", "/u")]);
+        use_zsh_integration(&mut env, Path::new("/z"));
+        assert_eq!(get(&env, "ZDOTDIR"), "/z");
+        assert_eq!(get(&env, "ASTERISM_USER_ZDOTDIR"), "/u");
+        let mut env = vars(&[("HOME", "/h")]);
+        use_zsh_integration(&mut env, Path::new("/z"));
+        assert_eq!(get(&env, "ZDOTDIR"), "/z");
+        assert_eq!(get(&env, "ASTERISM_USER_ZDOTDIR"), "/h");
+        let mut env = vars(&[("HOME", "/h"), ("ZDOTDIR", "/z")]);
+        use_zsh_integration(&mut env, Path::new("/z"));
+        assert_eq!(get(&env, "ASTERISM_USER_ZDOTDIR"), "/h");
+        let mut env = vars(&[
+            ("HOME", "/h"),
+            ("ZDOTDIR", "/other/shims/zsh"),
+            ("ASTERISM_USER_ZDOTDIR", "/u"),
+        ]);
+        use_zsh_integration(&mut env, Path::new("/z"));
+        assert_eq!(get(&env, "ZDOTDIR"), "/z");
+        assert_eq!(get(&env, "ASTERISM_USER_ZDOTDIR"), "/u");
+    }
 
     #[test]
     fn mobile_dir_prefers_web_next_to_exe() {

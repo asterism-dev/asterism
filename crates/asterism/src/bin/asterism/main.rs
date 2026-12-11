@@ -324,6 +324,7 @@ enum HookArg {
     Notification,
     SubagentStart,
     SubagentStop,
+    SessionEnd,
 }
 
 impl From<HookArg> for HookEvent {
@@ -335,6 +336,7 @@ impl From<HookArg> for HookEvent {
             HookArg::Notification => Self::Notification,
             HookArg::SubagentStart => Self::SubagentStart,
             HookArg::SubagentStop => Self::SubagentStop,
+            HookArg::SessionEnd => Self::SessionEnd,
         }
     }
 }
@@ -1021,8 +1023,13 @@ async fn resolve_project(client: &Client, project: Option<String>) -> Result<i64
                 },
             )
             .await?;
-        if let Some(task) = tasks.iter().find(|t| t.id == task_id) {
-            return Ok(task.project_id);
+        // A scratch task has no project, so its shells fall back to the cwd like any other shell.
+        if let Some(project_id) = tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .and_then(|t| t.project_id)
+        {
+            return Ok(project_id);
         }
     }
     let cwd = std::env::current_dir()?;
