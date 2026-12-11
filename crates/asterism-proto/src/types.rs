@@ -1497,6 +1497,8 @@ pub enum HookEvent {
     Notification,
     SubagentStart,
     SubagentStop,
+    /// The agent quit while its process may live on, as a `claude` typed in a shell.
+    SessionEnd,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

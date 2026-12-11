@@ -26,6 +26,7 @@ pub fn hook_status(event: HookEvent) -> Option<SessionStatus> {
         HookEvent::Stop | HookEvent::SubagentStop => None,
         HookEvent::SubagentStart => Some(SessionStatus::Working),
         HookEvent::Notification => Some(SessionStatus::WaitingInput),
+        HookEvent::SessionEnd => Some(SessionStatus::Idle),
     }
 }
 

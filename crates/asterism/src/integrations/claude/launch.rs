@@ -20,6 +20,7 @@ const STATUS_HOOKS: &[(&str, &str, Option<&str>)] = &[
     ("SubagentStop", "subagent-end", None),
     ("Stop", "stop", None),
     ("Notification", "notification", None),
+    ("SessionEnd", "session-end", None),
 ];
 const TRUST_FLAGS: [&str; 2] = ["hasTrustDialogAccepted", "hasCompletedProjectOnboarding"];
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -210,6 +211,7 @@ mod tests {
             ("SubagentStop", 0, "subagent-end", None),
             ("Stop", 0, "stop", None),
             ("Notification", 0, "notification", None),
+            ("SessionEnd", 0, "session-end", None),
         ] {
             let entry = &settings["hooks"][event][index];
             assert_eq!(

@@ -183,6 +183,31 @@ async fn typed_claude_in_a_shell_reports_waiting() {
     assert!(eventually(|| daemon.notifications().unwrap().len() == 1).await);
 }
 
+#[tokio::test]
+async fn quitting_a_typed_claude_ends_its_waiting() {
+    let (_home, daemon) = open();
+    let session = daemon.create_scratch().await.unwrap().session.unwrap().id;
+    let hook = |event| {
+        daemon
+            .hook(SessionHookParams {
+                session_id: session,
+                event,
+                agent_ref: None,
+                subagent: None,
+            })
+            .unwrap()
+    };
+    hook(HookEvent::Notification);
+    assert!(
+        eventually(|| daemon.session(session).unwrap().status == SessionStatus::WaitingInput).await
+    );
+    hook(HookEvent::SessionEnd);
+    assert!(eventually(|| daemon.session(session).unwrap().status == SessionStatus::Idle).await);
+    assert!(eventually(|| daemon.notifications().unwrap()[0].resolved_at.is_some()).await);
+    type_line(&daemon, session, "echo back; sleep 5").await;
+    assert!(eventually(|| daemon.session(session).unwrap().status == SessionStatus::Working).await);
+}
+
 async fn screen(daemon: &Daemon, session: i64) -> String {
     daemon
         .read(SessionReadParams {

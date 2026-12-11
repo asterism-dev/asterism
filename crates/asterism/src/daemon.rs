@@ -3092,7 +3092,8 @@ impl Daemon {
 
     pub fn hook(&self, params: SessionHookParams) -> Result<()> {
         let live = self.live(params.session_id)?;
-        live.hooks_active.store(true, Ordering::Relaxed);
+        live.hooks_active
+            .store(params.event != HookEvent::SessionEnd, Ordering::Relaxed);
         if let Some(next) = status::hook_status(params.event) {
             set_unless_exited(&live.status, next);
         }

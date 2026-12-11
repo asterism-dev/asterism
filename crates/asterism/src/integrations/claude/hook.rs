@@ -15,6 +15,11 @@ pub fn normalize(event: &str, payload: &Value) -> Option<(&'static str, Option<S
         "notification" => "notification",
         "subagent-start" => "subagent-start",
         "subagent-stop" | "subagent-end" | "subagent-failed" => "subagent-stop",
+        // `/clear` and `/resume` end one Claude session and go on with another in the same process.
+        "session-end" if matches!(payload["reason"].as_str(), Some("clear" | "resume")) => {
+            return None
+        }
+        "session-end" => "session-end",
         _ => return None,
     };
     let message = payload["message"]
@@ -164,6 +169,19 @@ mod tests {
             normalize("notification", &asking),
             Some(("notification", Some("x".to_string())))
         );
+    }
+
+    #[test]
+    fn session_end_is_sent_unless_claude_goes_on() {
+        let quit = json!({"session_id": "x", "reason": "prompt_input_exit"});
+        assert_eq!(
+            normalize("session-end", &quit),
+            Some(("session-end", Some("x".to_string())))
+        );
+        for reason in ["clear", "resume"] {
+            let switched = json!({"session_id": "x", "reason": reason});
+            assert_eq!(normalize("session-end", &switched), None);
+        }
     }
 
     #[test]

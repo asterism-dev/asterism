@@ -324,6 +324,7 @@ enum HookArg {
     Notification,
     SubagentStart,
     SubagentStop,
+    SessionEnd,
 }
 
 impl From<HookArg> for HookEvent {
@@ -335,6 +336,7 @@ impl From<HookArg> for HookEvent {
             HookArg::Notification => Self::Notification,
             HookArg::SubagentStart => Self::SubagentStart,
             HookArg::SubagentStop => Self::SubagentStop,
+            HookArg::SessionEnd => Self::SessionEnd,
         }
     }
 }
