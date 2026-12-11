@@ -2,6 +2,7 @@ import { ask } from '@tauri-apps/plugin-dialog';
 import { apiFor, errorMessage } from './api';
 import { placeNext, type Placement } from './dock/main';
 import { homeServer, parseKey, withServer, keyOf } from './serverKey';
+import { leaveSettings } from './settingsGuard';
 import {
   addSession,
   addTask,
@@ -32,9 +33,10 @@ export function startSession(taskKey: string, kind: SessionKind, placement?: Pla
 /** Creates a scratch area on the selected task's server and opens it. */
 export function newTerminal() {
   const server = state.selectedTask === null ? homeServer() : parseKey(state.selectedTask).server;
-  apiFor(server)
-    .createScratch()
-    .then((created) => {
+  leaveSettings()
+    .then(async (left) => {
+      if (!left) return;
+      const created = await apiFor(server).createScratch();
       const task = withServer(server, created.task);
       addTask(state, task);
       state.projectPage = null;
