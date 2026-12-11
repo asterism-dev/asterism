@@ -18,6 +18,8 @@ unset IFS
 set +f
 PATH=$rest
 export PATH
+# A claude started by another claude would report its hooks to the outer session.
+[ -n "$CLAUDECODE" ] && exec claude "$@"
 for a in "$@"; do
     case $a in
         --settings | --settings=*) exec claude "$@" ;;
@@ -93,31 +95,55 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn run(shim: &Path, path: &str, args: &[&str]) -> std::process::Output {
+        run_with(shim, path, &[], args)
+    }
+
+    fn run_with(
+        shim: &Path,
+        path: &str,
+        env: &[(&str, &str)],
+        args: &[&str],
+    ) -> std::process::Output {
         Command::new("sh")
             .arg(shim.join("claude"))
             .args(args)
             .env_clear()
             .env("PATH", path)
+            .envs(env.iter().copied())
             .output()
             .unwrap()
     }
 
-    #[test]
-    fn shim_adds_settings_once() {
-        let root = tempfile::tempdir().unwrap();
-        let shim = root.path().join("shim dir's");
-        let fake = root.path().join("fake");
+    /// Installs the shim and an echoing fake `claude`; returns the shim dir and a PATH with both.
+    fn shim_with_fake(root: &Path) -> (std::path::PathBuf, String) {
+        let shim = root.join("shim dir's");
+        let fake = root.join("fake");
         std::fs::create_dir_all(&fake).unwrap();
         let fake_claude = fake.join("claude");
         std::fs::write(&fake_claude, "#!/bin/sh\necho \"$@\"\n").unwrap();
         std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         install(&shim, &serde_json::json!({"hooks": {}})).unwrap();
+        let path = format!("{}:{}:/usr/bin:/bin", shim.display(), fake.display());
+        (shim, path)
+    }
+
+    #[test]
+    fn shim_passes_through_inside_claude_code() {
+        let root = tempfile::tempdir().unwrap();
+        let (shim, path) = shim_with_fake(root.path());
+        let out = run_with(&shim, &path, &[("CLAUDECODE", "1")], &["-p", "hi"]);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "-p hi");
+    }
+
+    #[test]
+    fn shim_adds_settings_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (shim, path) = shim_with_fake(root.path());
         let mode = std::fs::metadata(shim.join("claude"))
             .unwrap()
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o755);
-        let path = format!("{}:{}:/usr/bin:/bin", shim.display(), fake.display());
 
         let out = run(&shim, &path, &["foo"]);
         assert_eq!(
