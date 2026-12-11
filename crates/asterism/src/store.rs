@@ -178,18 +178,23 @@ const MIGRATIONS: &[&str] = &[
      INSERT INTO sqlite_sequence (name, seq) SELECT 'tasks_new', seq FROM sqlite_sequence WHERE name = 'tasks';
      DROP TABLE tasks;
      ALTER TABLE tasks_new RENAME TO tasks;",
+    "ALTER TABLE sessions ADD COLUMN cwd TEXT;
+     ALTER TABLE sessions ADD COLUMN shell_origin INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const PROJECT_COLUMNS: &str = "id, name, path, created_at, default_base, workspace_id, origin_url";
 const WORKSPACE_COLUMNS: &str = "id, name, label, position, repos, worktrees, color";
 const TASK_COLUMNS: &str =
     "id, project_id, title, slug, branch, base_branch, worktree_path, prompt, archived, created_at, last_activity_at, issue_source, issue_key, issue_url";
-const SESSION_COLUMNS: &str = "id, task_id, kind, status, agent_ref";
+const SESSION_COLUMNS: &str = "id, task_id, kind, status, agent_ref, cwd, shell_origin";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSession {
     pub session: Session,
     pub agent_ref: Option<String>,
+    pub cwd: Option<String>,
+    /// A shell hibernated as the agent it ran; it wakes as a shell again.
+    pub shell_origin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -712,6 +717,22 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_session_cwd(&self, id: i64, cwd: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET cwd = ?2 WHERE id = ?1",
+            params![id, cwd],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_shell_origin(&self, id: i64, shell_origin: bool) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET shell_origin = ?2 WHERE id = ?1",
+            params![id, shell_origin],
+        )?;
+        Ok(())
+    }
+
     pub fn set_session_last_text(&self, id: i64, text: &str) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE sessions SET last_text = ?2 WHERE id = ?1",
@@ -1140,6 +1161,8 @@ fn session_row(row: &Row) -> rusqlite::Result<StoredSession> {
             resumable: None,
         },
         agent_ref: row.get(4)?,
+        cwd: row.get(5)?,
+        shell_origin: row.get(6)?,
     })
 }
 
@@ -1439,7 +1462,10 @@ mod tests {
         let row = "SELECT id, project_id, title, slug, branch, base_branch, worktree_path, prompt,
                    archived, created_at, last_activity_at, issue_source, issue_key, issue_url,
                    archived_at, machine_id, remote_id FROM tasks";
-        let before = MIGRATIONS.len() - 1;
+        let before = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("CREATE TABLE tasks_new"))
+            .unwrap();
         let read = |conn: &Connection| -> Vec<String> {
             conn.prepare(row)
                 .unwrap()

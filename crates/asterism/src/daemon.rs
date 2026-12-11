@@ -26,13 +26,14 @@ use crate::integration_settings as settings;
 use crate::integrations::claude;
 use crate::integrations::decl::LaunchKind;
 use crate::integrations::{AgentDecl, Integrations};
+use crate::machines::install::quote;
 use crate::machines::provider::{MachineProvider, ProviderFuture, ProviderList, SettingValues};
 use crate::node_settings::LOCAL_OWNER;
 use crate::paths::Paths;
 use crate::pr_status::{self, ForgeCandidate, InFlight, PrStatus};
 use crate::proc_stats::{self, CpuTracker};
 use crate::session::{Pty, Snapshot, SpawnSpec, SCROLLBACK_LINES};
-use crate::store::Store;
+use crate::store::{Store, StoredSession};
 use crate::{git, hibernate, lock, node_settings, repo_source, status};
 
 mod activity;
@@ -2639,7 +2640,8 @@ impl Daemon {
         let id = self
             .store()
             .insert_session(task.id, &params.kind, SessionStatus::Working)?;
-        if let Err(e) = self.spawn_live(id, &task, argv, extra_env, &params.kind) {
+        let cwd = Path::new(&task.worktree_path);
+        if let Err(e) = self.spawn_live(id, &task, cwd, argv, extra_env, &params.kind) {
             self.store().set_session_status(id, SessionStatus::Exited)?;
             return Err(e);
         }
@@ -2659,6 +2661,7 @@ impl Daemon {
         self: &Arc<Self>,
         id: i64,
         task: &Task,
+        cwd: &Path,
         argv: Vec<String>,
         extra_env: Vec<(String, String)>,
         kind: &SessionKind,
@@ -2701,7 +2704,7 @@ impl Daemon {
         }
         let pty = Pty::spawn(SpawnSpec {
             argv,
-            cwd: PathBuf::from(&task.worktree_path),
+            cwd: cwd.to_path_buf(),
             env,
             rows: DEFAULT_ROWS,
             cols: DEFAULT_COLS,
@@ -2911,9 +2914,10 @@ impl Daemon {
     pub fn sessions(&self, task_id: Option<i64>) -> Result<Vec<Session>> {
         let store = self.store();
         let mut sessions = Vec::new();
-        for crate::store::StoredSession {
+        for StoredSession {
             mut session,
             agent_ref,
+            ..
         } in store.sessions(task_id)?
         {
             // What `recover()` resumes.
@@ -3131,7 +3135,7 @@ impl Daemon {
             return Ok(());
         }
         let config = Config::load(&self.paths.config())?;
-        let stored: HashMap<i64, crate::store::StoredSession> = self
+        let stored: HashMap<i64, StoredSession> = self
             .store()
             .sessions(None)?
             .into_iter()
@@ -3233,6 +3237,10 @@ impl Daemon {
                 {
                     {
                         let store = self.store();
+                        if let Some(cwd) = proc_stats::cwd(pid).as_deref().and_then(Path::to_str) {
+                            store.set_session_cwd(id, cwd)?;
+                        }
+                        store.set_session_shell_origin(id, true)?;
                         store.set_session_kind(id, &kind)?;
                         store.set_session_agent_ref(id, &detected.agent_ref)?;
                     }
@@ -3263,6 +3271,7 @@ impl Daemon {
         kind: &SessionKind,
         agent_ref: Option<&str>,
         task: &Task,
+        cwd: &Path,
     ) -> Result<Option<(Vec<String>, Vec<(String, String)>)>> {
         match kind {
             SessionKind::Agent { name } => {
@@ -3271,7 +3280,7 @@ impl Daemon {
                     LaunchMode::Resume,
                     None,
                     agent_ref,
-                    Path::new(&task.worktree_path),
+                    cwd,
                     Some(session_name(task)),
                 )
                 .await
@@ -3291,11 +3300,12 @@ impl Daemon {
             .store()
             .session(id)?
             .ok_or_else(|| not_found("session", id))?;
-        let session = stored.session;
+        let session = &stored.session;
         if session.status != SessionStatus::Hibernated {
             return self.live(id);
         }
         let task = self.task(session.task_id)?;
+        let cwd = session_cwd(&stored, &task);
         let resumed = if task.archived {
             Err(Error::new(
                 ErrorKind::InvalidParams,
@@ -3303,7 +3313,7 @@ impl Daemon {
             ))
         } else {
             match self
-                .resume_argv(&session.kind, stored.agent_ref.as_deref(), &task)
+                .resume_argv(&session.kind, stored.agent_ref.as_deref(), &task, &cwd)
                 .await
             {
                 Ok(Some((argv, env))) => {
@@ -3315,7 +3325,11 @@ impl Daemon {
                     if !still_asleep || self.task(task.id)?.archived {
                         return self.live(id);
                     }
-                    self.spawn_live(id, &task, argv, env, &session.kind)
+                    if stored.shell_origin {
+                        self.wake_as_shell(id, &task, &cwd, argv, env)
+                    } else {
+                        self.spawn_live(id, &task, &cwd, argv, env, &session.kind)
+                    }
                 }
                 Ok(None) => Err(Error::new(
                     ErrorKind::PluginError,
@@ -3339,6 +3353,28 @@ impl Daemon {
         }
         resumed?;
         self.live(id)
+    }
+
+    /// Resumes the agent inside the user's shell, which takes over the pane once the agent quits.
+    fn wake_as_shell(
+        self: &Arc<Self>,
+        id: i64,
+        task: &Task,
+        cwd: &Path,
+        argv: Vec<String>,
+        env: Vec<(String, String)>,
+    ) -> Result<()> {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        let agent: Vec<String> = argv.iter().map(|a| quote(a)).collect();
+        let command = format!("{}; exec {}", agent.join(" "), quote(&shell));
+        {
+            let store = self.store();
+            store.set_session_kind(id, &SessionKind::Shell)?;
+            store.set_session_shell_origin(id, false)?;
+        }
+        self.emit(Event::SessionChanged(self.session(id)?));
+        let argv = vec![shell, "-c".into(), command];
+        self.spawn_live(id, task, cwd, argv, env, &SessionKind::Shell)
     }
 
     async fn live_or_wake(self: &Arc<Self>, id: i64) -> Result<Arc<LiveSession>> {
@@ -3442,7 +3478,8 @@ impl Daemon {
 
     pub async fn recover(self: &Arc<Self>) -> Result<()> {
         let stored = self.store().sessions(None)?;
-        for crate::store::StoredSession { session, agent_ref } in stored {
+        for stored in stored {
+            let session = &stored.session;
             if matches!(
                 session.status,
                 SessionStatus::Exited | SessionStatus::Hibernated
@@ -3451,13 +3488,14 @@ impl Daemon {
             }
             let resumed = match self.task(session.task_id) {
                 Ok(task) if !task.archived => {
+                    let cwd = session_cwd(&stored, &task);
                     let resume = self
-                        .resume_argv(&session.kind, agent_ref.as_deref(), &task)
+                        .resume_argv(&session.kind, stored.agent_ref.as_deref(), &task, &cwd)
                         .await;
                     match resume {
                         Ok(Some((argv, env))) => {
                             let spawned =
-                                self.spawn_live(session.id, &task, argv, env, &session.kind);
+                                self.spawn_live(session.id, &task, &cwd, argv, env, &session.kind);
                             if let Err(e) = &spawned {
                                 eprintln!(
                                     "asterismd: could not resume session {}: {e}",
@@ -3494,6 +3532,16 @@ impl Daemon {
         }
         Ok(())
     }
+}
+
+/// Where a session resumes: the directory it was hibernated in while that still exists, else its task's worktree.
+fn session_cwd(stored: &StoredSession, task: &Task) -> PathBuf {
+    stored
+        .cwd
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| PathBuf::from(&task.worktree_path))
 }
 
 fn set_unless_exited(status: &watch::Sender<SessionStatus>, next: SessionStatus) {

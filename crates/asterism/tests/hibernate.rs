@@ -2,11 +2,14 @@
 
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use asterism_core::daemon::{Daemon, DaemonOptions};
 use asterism_core::paths::Paths;
+use asterism_core::proc_stats;
+use asterism_core::store::Store;
 use asterism_proto::types::*;
 use common::{eventually, eventually_async, init_repo};
 
@@ -278,8 +281,8 @@ async fn killed_session_stays_exited() {
     wait_status(&f.daemon, f.session, SessionStatus::Exited).await;
 }
 
-/// A shell session running a process named `name` that does `work`, quiet long enough to hibernate.
-async fn quiet_shell(name: &str, work: &str) -> Fixture {
+/// A shell session running a process named `name` that does `work` (from `cwd`, if given), quiet long enough to hibernate.
+async fn quiet_shell(name: &str, work: &str, cwd: Option<&Path>) -> Fixture {
     let (home, repo, daemon, project) = setup();
     let task = daemon
         .create_task(TaskCreateParams {
@@ -302,7 +305,10 @@ async fn quiet_shell(name: &str, work: &str) -> Fixture {
     daemon
         .send(SessionSendParams {
             session_id: session,
-            text: format!("sh -c 'echo $0-ok; {work}' {name}"),
+            text: format!(
+                "{}sh -c 'echo $0-ok; {work}' {name}",
+                cwd.map_or(String::new(), |d| format!("cd '{}' && ", d.display()))
+            ),
             submit: true,
         })
         .await
@@ -318,11 +324,49 @@ async fn quiet_shell(name: &str, work: &str) -> Fixture {
     }
 }
 
-#[tokio::test]
-async fn idle_agent_in_a_shell_hibernates_as_an_agent_session() {
-    let f = quiet_shell("fake-agent", "sleep 30").await;
+/// A shell that ran fake-agent from `dir`, hibernated as that agent's session.
+async fn hibernated_shell(dir: &Path) -> Fixture {
+    let f = quiet_shell("fake-agent", "sleep 30", Some(dir)).await;
     f.daemon.hibernate_shells().await.unwrap();
     wait_status(&f.daemon, f.session, SessionStatus::Hibernated).await;
+    f
+}
+
+fn stored_cwd(f: &Fixture) -> Option<String> {
+    let paths = Paths {
+        home: f.home.path().join("h"),
+    };
+    let store = Store::open(&paths.db()).unwrap();
+    store.session(f.session).unwrap().unwrap().cwd
+}
+
+/// Ends the `sleep` processes running in `dir`; true if there was one.
+fn end_sleeps_in(dir: &Path) -> bool {
+    let out = std::process::Command::new("pgrep")
+        .args(["-x", "sleep"])
+        .output()
+        .unwrap();
+    let mut ended = false;
+    for pid in String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+    {
+        if proc_stats::cwd(pid).as_deref() == Some(dir) {
+            ended |= std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .status()
+                .unwrap()
+                .success();
+        }
+    }
+    ended
+}
+
+#[tokio::test]
+async fn idle_agent_in_a_shell_hibernates_as_an_agent_session() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().canonicalize().unwrap();
+    let f = hibernated_shell(&dir).await;
     assert_eq!(
         f.daemon.session(f.session).unwrap().kind,
         SessionKind::Agent {
@@ -330,7 +374,35 @@ async fn idle_agent_in_a_shell_hibernates_as_an_agent_session() {
         }
     );
     assert_eq!(running(&f.daemon), 0);
+    assert_eq!(stored_cwd(&f), Some(dir.display().to_string()));
 
+    f.daemon.attach(f.session).await.unwrap();
+    assert!(
+        eventually_async(async || screen(&f.daemon, f.session).await.contains("resumed r9")).await
+    );
+    assert_eq!(
+        f.daemon.session(f.session).unwrap().kind,
+        SessionKind::Shell
+    );
+
+    assert!(eventually(|| end_sleeps_in(&dir)).await);
+    f.daemon
+        .send(SessionSendParams {
+            session_id: f.session,
+            text: "echo back-$((1+1))".into(),
+            submit: true,
+        })
+        .await
+        .unwrap();
+    assert!(eventually_async(async || screen(&f.daemon, f.session).await.contains("back-2")).await);
+}
+
+#[tokio::test]
+async fn resume_falls_back_when_cwd_is_gone() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().canonicalize().unwrap();
+    let f = hibernated_shell(&dir).await;
+    drop(d);
     f.daemon.attach(f.session).await.unwrap();
     assert!(
         eventually_async(async || screen(&f.daemon, f.session).await.contains("resumed r9")).await
@@ -339,7 +411,7 @@ async fn idle_agent_in_a_shell_hibernates_as_an_agent_session() {
 
 #[tokio::test]
 async fn shell_without_an_agent_keeps_running() {
-    let f = quiet_shell("plain", "sleep 30").await;
+    let f = quiet_shell("plain", "sleep 30", None).await;
     f.daemon.hibernate_shells().await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(running(&f.daemon), 1);
@@ -351,7 +423,7 @@ async fn shell_without_an_agent_keeps_running() {
 
 #[tokio::test]
 async fn idle_agent_running_a_shell_keeps_running() {
-    let f = quiet_shell("fake-agent", "sh -c \"sleep 30; : bg-marker\"").await;
+    let f = quiet_shell("fake-agent", "sh -c \"sleep 30; : bg-marker\"", None).await;
     f.daemon.hibernate_shells().await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(running(&f.daemon), 1);
