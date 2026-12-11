@@ -49,6 +49,26 @@ describe('refresh', () => {
     expect(state.selectedTask).toBe('10');
   });
 
+  it('keeps a selected scratch area', async () => {
+    mocks.tasks = [...mocks.tasks, { id: 30, project_id: null }];
+    state.selectedTask = '30';
+    await refresh();
+    expect(state.selectedTask).toBe('30');
+  });
+
+  it('reselects a remembered scratch area', async () => {
+    mocks.tasks = [...mocks.tasks, { id: 30, project_id: null }];
+    const stored = new Map([['asterism.workspaceTasks', JSON.stringify({ 1: '30' })]]);
+    vi.stubGlobal('localStorage', { getItem: (k: string) => stored.get(k) ?? null });
+    state.selectedTask = null;
+    try {
+      await refresh();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(state.selectedTask).toBe('30');
+  });
+
   it('refreshServer replaces only that server', async () => {
     state.tasks = [{ id: 10, project_id: 1, server: 'b' } as never];
     await refreshServer('home');

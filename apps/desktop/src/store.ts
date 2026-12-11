@@ -494,7 +494,10 @@ export async function refreshServer(server: string) {
       state.selectedTask = null;
     return;
   }
-  const inActive = (key: string) => taskWorkspace(state, key) === state.activeWorkspace;
+  const inActive = (key: string) => {
+    const task = findTask(state, key);
+    return !!task && (isScratch(task) || taskWorkspace(state, key) === state.activeWorkspace);
+  };
   if (state.selectedTask !== null && !inActive(state.selectedTask)) state.selectedTask = null;
   if (state.selectedTask === null && state.activeWorkspace !== null) {
     const last = state.workspaceTasks[state.activeWorkspace];
