@@ -184,6 +184,33 @@ async fn typed_claude_in_a_shell_reports_waiting() {
 }
 
 #[tokio::test]
+async fn only_shells_get_the_claude_shim() {
+    let (home, daemon) = open();
+    let shims = home.path().join("shims").display().to_string();
+    let r = daemon.create_scratch().await.unwrap();
+    let shell = r.session.unwrap().id;
+    type_line(&daemon, shell, "echo \"P=$PATH\"").await;
+    assert!(eventually_async(async || screen(&daemon, shell).await.contains(&shims)).await);
+    let command = daemon
+        .start_session(SessionStartParams {
+            task_id: r.task.id,
+            kind: SessionKind::Command {
+                argv: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "echo \"P=$PATH\"; sleep 30".into(),
+                ],
+            },
+            prompt: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    assert!(eventually_async(async || screen(&daemon, command).await.contains("P=")).await);
+    assert!(!screen(&daemon, command).await.contains(&shims));
+}
+
+#[tokio::test]
 async fn quitting_a_typed_claude_ends_its_waiting() {
     let (_home, daemon) = open();
     let session = daemon.create_scratch().await.unwrap().session.unwrap().id;

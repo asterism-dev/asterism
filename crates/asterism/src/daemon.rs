@@ -2677,12 +2677,12 @@ impl Daemon {
         let mut policy = Config::load(&self.paths.config())?.env_policy(config::agent_key(kind));
         policy.set.extend(extra_env);
         let (bin_dir, path) = tool_path()?;
-        let path = std::env::join_paths(
-            std::iter::once(self.shims_dir()).chain(std::env::split_paths(&path)),
-        )
-        .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?
-        .to_string_lossy()
-        .into_owned();
+        // Only a typed `claude` needs the shim; inside agents and commands it would claim their session.
+        let shims = matches!(kind, SessionKind::Shell).then(|| self.shims_dir());
+        let path = std::env::join_paths(shims.into_iter().chain(std::env::split_paths(&path)))
+            .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?
+            .to_string_lossy()
+            .into_owned();
         let fixed = [
             ("PATH".to_string(), path),
             (
