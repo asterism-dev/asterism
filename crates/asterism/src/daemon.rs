@@ -155,8 +155,16 @@ fn mobile_dir_for(exe: &Path) -> Option<PathBuf> {
 
 /// Points zsh at asterism's startup files, remembering the user's ZDOTDIR (unset means $HOME) for them.
 fn use_zsh_integration(env: &mut Vec<(String, String)>, zdotdir: &Path) {
-    let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-    let Some(user) = get("ZDOTDIR").or_else(|| get("HOME")) else {
+    let own = zdotdir.display().to_string();
+    // A daemon started from an asterism shell inherits our ZDOTDIR; taking it as the user's would make zsh source itself.
+    let Some(user) = ["ASTERISM_USER_ZDOTDIR", "ZDOTDIR", "HOME"]
+        .iter()
+        .find_map(|key| {
+            env.iter()
+                .find(|(k, v)| k == key && *v != own)
+                .map(|(_, v)| v.clone())
+        })
+    else {
         return;
     };
     env.retain(|(k, _)| k != "ZDOTDIR" && k != "ASTERISM_USER_ZDOTDIR");
@@ -3842,6 +3850,17 @@ mod tests {
         use_zsh_integration(&mut env, Path::new("/z"));
         assert_eq!(get(&env, "ZDOTDIR"), "/z");
         assert_eq!(get(&env, "ASTERISM_USER_ZDOTDIR"), "/h");
+        let mut env = vars(&[("HOME", "/h"), ("ZDOTDIR", "/z")]);
+        use_zsh_integration(&mut env, Path::new("/z"));
+        assert_eq!(get(&env, "ASTERISM_USER_ZDOTDIR"), "/h");
+        let mut env = vars(&[
+            ("HOME", "/h"),
+            ("ZDOTDIR", "/other/shims/zsh"),
+            ("ASTERISM_USER_ZDOTDIR", "/u"),
+        ]);
+        use_zsh_integration(&mut env, Path::new("/z"));
+        assert_eq!(get(&env, "ZDOTDIR"), "/z");
+        assert_eq!(get(&env, "ASTERISM_USER_ZDOTDIR"), "/u");
     }
 
     #[test]
