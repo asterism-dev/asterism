@@ -152,6 +152,17 @@ fn mobile_dir_for(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("Resources").join("mobile"))
 }
 
+/// Points zsh at asterism's startup files, remembering the user's ZDOTDIR (unset means $HOME) for them.
+fn use_zsh_integration(env: &mut Vec<(String, String)>, zdotdir: &Path) {
+    let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    let Some(user) = get("ZDOTDIR").or_else(|| get("HOME")) else {
+        return;
+    };
+    env.retain(|(k, _)| k != "ZDOTDIR" && k != "ASTERISM_USER_ZDOTDIR");
+    env.push(("ZDOTDIR".into(), zdotdir.display().to_string()));
+    env.push(("ASTERISM_USER_ZDOTDIR".into(), user));
+}
+
 /// The daemon's directory (bundled sidecars) followed by the inherited PATH.
 fn tool_path() -> Result<(PathBuf, String)> {
     let bin_dir = std::env::current_exe()?
@@ -292,9 +303,16 @@ impl Daemon {
         self.paths.home.join("shims")
     }
 
+    fn zsh_dir(&self) -> PathBuf {
+        self.shims_dir().join("zsh")
+    }
+
     // ponytail: settings are written once per start, so hook config changes apply after a daemon restart.
     fn install_claude_shim(&self) {
         let dir = self.shims_dir();
+        if let Err(e) = claude::shim::install_zsh(&self.zsh_dir()) {
+            eprintln!("asterismd: installing the zsh integration: {e}");
+        }
         if self.agent_decl("claude").is_none() {
             let _ = std::fs::remove_file(dir.join("claude"));
             return;
@@ -2673,7 +2691,14 @@ impl Daemon {
         ];
         let inherited = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
-        let env = config::session_env(inherited, &policy, &fixed);
+        let mut env = config::session_env(inherited, &policy, &fixed);
+        let zdotdir = self.zsh_dir();
+        let is_zsh = argv
+            .first()
+            .is_some_and(|a| Path::new(a).file_name() == Some("zsh".as_ref()));
+        if matches!(kind, SessionKind::Shell) && is_zsh && zdotdir.join(".zshrc").is_file() {
+            use_zsh_integration(&mut env, &zdotdir);
+        }
         let pty = Pty::spawn(SpawnSpec {
             argv,
             cwd: PathBuf::from(&task.worktree_path),
@@ -3686,6 +3711,29 @@ fn proto_version() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zsh_integration_remembers_the_user_zdotdir() {
+        let vars = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let get = |env: &[(String, String)], key: &str| {
+            let found: Vec<_> = env.iter().filter(|(k, _)| k == key).collect();
+            assert_eq!(found.len(), 1, "{key}");
+            found[0].1.clone()
+        };
+        let mut env = vars(&[("HOME", "/h"), ("ZDOTDIR", "/u")]);
+        use_zsh_integration(&mut env, Path::new("/z"));
+        assert_eq!(get(&env, "ZDOTDIR"), "/z");
+        assert_eq!(get(&env, "ASTERISM_USER_ZDOTDIR"), "/u");
+        let mut env = vars(&[("HOME", "/h")]);
+        use_zsh_integration(&mut env, Path::new("/z"));
+        assert_eq!(get(&env, "ZDOTDIR"), "/z");
+        assert_eq!(get(&env, "ASTERISM_USER_ZDOTDIR"), "/h");
+    }
 
     #[test]
     fn mobile_dir_prefers_web_next_to_exe() {

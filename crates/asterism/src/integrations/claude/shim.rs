@@ -43,6 +43,49 @@ pub fn install(dir: &Path, settings: &Value) -> io::Result<()> {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
 }
 
+/// zsh startup files for `ZDOTDIR`: each sources the user's own from `ASTERISM_USER_ZDOTDIR`, and `.zshrc` then puts the shims first on PATH again.
+const ZSH_FILES: [(&str, &str); 4] = [
+    (
+        ".zshenv",
+        r#"_asterism_zdotdir=$ZDOTDIR
+ZDOTDIR=$ASTERISM_USER_ZDOTDIR
+[[ -f $ZDOTDIR/.zshenv ]] && source $ZDOTDIR/.zshenv
+ASTERISM_USER_ZDOTDIR=$ZDOTDIR
+ZDOTDIR=$_asterism_zdotdir
+"#,
+    ),
+    (
+        ".zprofile",
+        r#"ZDOTDIR=$ASTERISM_USER_ZDOTDIR
+[[ -f $ZDOTDIR/.zprofile ]] && source $ZDOTDIR/.zprofile
+ZDOTDIR=$_asterism_zdotdir
+"#,
+    ),
+    (
+        ".zshrc",
+        r#"ZDOTDIR=$ASTERISM_USER_ZDOTDIR
+[[ -f $ZDOTDIR/.zshrc ]] && source $ZDOTDIR/.zshrc
+path=(${_asterism_zdotdir:h} ${path:#${_asterism_zdotdir:h}})
+"#,
+    ),
+    // Only reached by non-interactive login shells: otherwise `.zshrc` already handed ZDOTDIR back.
+    (
+        ".zlogin",
+        r#"ZDOTDIR=$ASTERISM_USER_ZDOTDIR
+[[ -f $ZDOTDIR/.zlogin ]] && source $ZDOTDIR/.zlogin
+"#,
+    ),
+];
+
+/// `dir` must sit inside the shim dir: `.zshrc` puts its parent first on PATH.
+pub fn install_zsh(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (name, contents) in ZSH_FILES {
+        std::fs::write(dir.join(name), contents)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +163,51 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(!status.success());
+    }
+
+    #[test]
+    fn zsh_integration_sources_user_files_and_keeps_the_shim_first() {
+        if Command::new("zsh").arg("-c").arg("true").status().is_err() {
+            eprintln!("zsh not installed, skipping");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("shim dir");
+        let user = root.path().join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join(".zshenv"), "ENV_MARKER=1\n").unwrap();
+        std::fs::write(
+            user.join(".zshrc"),
+            "PATH=/somewhere/else:$PATH\nRC_MARKER=1\n",
+        )
+        .unwrap();
+        install(&shim, &serde_json::json!({})).unwrap();
+        install_zsh(&shim.join("zsh")).unwrap();
+        let out = Command::new("zsh")
+            .args([
+                "-i",
+                "-c",
+                "command -v claude; echo $ENV_MARKER$RC_MARKER; echo $ZDOTDIR; echo $PATH",
+            ])
+            .env_clear()
+            .env("HOME", root.path())
+            .env("ZDOTDIR", shim.join("zsh"))
+            .env("ASTERISM_USER_ZDOTDIR", &user)
+            .env("PATH", format!("{}:/usr/bin:/bin", shim.display()))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                shim.join("claude").display().to_string(),
+                "11".into(),
+                user.display().to_string(),
+                format!("{}:/somewhere/else:/usr/bin:/bin", shim.display()),
+            ],
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
