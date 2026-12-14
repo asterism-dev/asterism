@@ -138,9 +138,27 @@ jobs:
           cargo build -p asterism --release --target "$TARGET" --bin asterismd --bin asterism
           mkdir -p "server-bins/darwin-${TARGET%%-*}"
           for bin in asterismd asterism; do cp "target/$TARGET/release/$bin" "server-bins/darwin-${TARGET%%-*}/"; done
+      # A stable certificate keeps macOS privacy grants across updates; ad-hoc signatures change with every build.
+      - name: Import the codesigning certificate
+        env:
+          CERT_B64: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kp=$(openssl rand -hex 16)
+          echo "$CERT_B64" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kp" "$kc"
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "$kp" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc"
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # Self-signed and untrusted, so codesign only finds it by SHA-1, not by name.
+          APPLE_SIGNING_IDENTITY: 335E55ED11EA3FC96A07FA89C0AAA655717A6662
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
