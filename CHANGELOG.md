@@ -1,3 +1,9 @@
+## v0.39.1 (2026-12-14)
+
+### Fix
+
+- **release**: sign macOS app with a stable self-signed certificate (#48)
+
 ## v0.39.0 (2026-12-11)
 
 ### Feat
