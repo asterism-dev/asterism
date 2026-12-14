@@ -250,6 +250,8 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - name: Install the NDK
         run: |
           sdkmanager "ndk;27.2.12479018"
@@ -313,7 +315,7 @@ jobs:
           name: mobile-android
           path: dist-android/
           if-no-files-found: error
-      - name: Upload to the draft release
+      - name: Upload to the release
         if: needs.bump.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -375,8 +377,9 @@ jobs:
           ipa=$(find src-tauri/gen/apple/build -name '*.ipa' | head -n 1)
           xcrun altool --upload-app --type ios --file "$ipa" --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
 
+  # Each platform ships on its own: a broken mobile build must not hold back the desktop updater.
   publish:
-    needs: [bump, build, server-publish, mobile-android, mobile-ios]
+    needs: [bump, build, server-publish]
     if: needs.bump.outputs.released == 'true' && needs.bump.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     env:
