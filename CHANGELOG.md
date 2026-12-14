@@ -1,3 +1,9 @@
+## v0.39.2 (2026-12-14)
+
+### Fix
+
+- **release**: unblock desktop releases from broken mobile builds (#49)
+
 ## v0.39.1 (2026-12-14)
 
 ### Fix
