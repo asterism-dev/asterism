@@ -1,3 +1,9 @@
+## v0.40.0 (2026-12-16)
+
+### Feat
+
+- **desktop**: add Projects section header to sidebar (#50)
+
 ## v0.39.2 (2026-12-14)
 
 ### Fix
