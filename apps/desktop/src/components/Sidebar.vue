@@ -10,7 +10,6 @@ import {
   ChevronRight,
   Plus,
   Settings,
-  SquarePlus,
 } from '@lucide/vue';
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { app, apiFor, errorMessage } from '../api';
@@ -301,14 +300,6 @@ function taskMenu(e: MouseEvent, t: Task) {
             aria-label="Sort projects and tasks"
             @click.stop="sortMenu"
           />
-          <Button
-            variant="ghost"
-            size="sm"
-            :icon="SquarePlus"
-            :title="withHint('Add project', 'newProject')"
-            aria-label="Add project"
-            @click="state.projectDialog = 'folder'"
-          />
         </div>
         <NotificationsView v-if="state.notificationsOpen" :now="now" />
         <template v-else>
@@ -370,6 +361,17 @@ function taskMenu(e: MouseEvent, t: Task) {
             <div v-if="t.server !== homeServer()" class="line meta">
               <ServerBadge :server="t.server" />
             </div>
+          </div>
+          <div class="row section-row">
+            <span class="name section-name">Projects</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              :icon="Plus"
+              :title="withHint('Add project', 'newProject')"
+              aria-label="Add project"
+              @click="state.projectDialog = 'folder'"
+            />
           </div>
           <template v-for="item in rows" :key="item === 'more' ? 'more' : item.key">
             <button

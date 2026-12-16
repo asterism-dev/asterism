@@ -6,7 +6,7 @@ files.
 
 ## Add a project
 
-Click **+** (**Add project**) next to the computer name at the top of the sidebar. The dialog has three tabs.
+Click **+** (**Add project**) next to the **Projects** heading in the sidebar. The dialog has three tabs.
 
 === "Add folder"
 
