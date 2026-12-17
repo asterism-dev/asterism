@@ -2071,11 +2071,16 @@ impl Daemon {
         if task.archived {
             return Ok(task);
         }
-        for stored in self.store().sessions(Some(task_id))? {
+        let sessions = self.store().sessions(Some(task_id))?;
+        let agents = self.hibernatable_agents();
+        for stored in sessions {
             let Ok(live) = self.live(stored.session.id) else {
                 continue;
             };
-            if self.supports_hibernate(&stored.session.kind)
+            if stored.session.kind == SessionKind::Shell {
+                self.hibernate_shell(stored.session.id, &live, &agents, None)
+                    .await?;
+            } else if self.supports_hibernate(&stored.session.kind)
                 && hibernate::can_hibernate_now(*live.status.borrow(), stored.agent_ref.is_some())
             {
                 live.hibernating.store(true, Ordering::Relaxed);
@@ -3213,8 +3218,20 @@ impl Daemon {
             .filter(|s| s.session.kind == SessionKind::Shell)
             .map(|s| s.session.id)
             .collect();
-        let agents: Vec<(String, String, Option<String>)> = self
-            .integrations
+        let agents = self.hibernatable_agents();
+        for (id, session) in live {
+            if !shells.contains(&id) || session.pty.receivers() > 1 {
+                continue;
+            }
+            self.hibernate_shell(id, &session, &agents, Some(&config))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// (integration, agent id, background marker) of every agent that supports hibernation.
+    fn hibernatable_agents(&self) -> Vec<(String, String, Option<String>)> {
+        self.integrations
             .agents()
             .filter(|(_, decl)| decl.settings.contains(&AgentSettingKind::Hibernate))
             .map(|(integration, decl)| {
@@ -3224,66 +3241,73 @@ impl Daemon {
                     decl.background_marker.clone(),
                 )
             })
-            .collect();
-        for (id, session) in live {
-            if !shells.contains(&id) || session.pty.receivers() > 1 {
-                continue;
-            }
-            let Some(pid) = session.pty.pid() else {
-                continue;
+            .collect()
+    }
+
+    /// Hibernates the shell if it runs an idle agent; with a `config` only once the agent's timeout has passed.
+    async fn hibernate_shell(
+        &self,
+        id: i64,
+        session: &LiveSession,
+        agents: &[(String, String, Option<String>)],
+        config: Option<&Config>,
+    ) -> Result<()> {
+        let Some(pid) = session.pty.pid() else {
+            return Ok(());
+        };
+        let quiet_for = lock(&session.last_output).elapsed();
+        let pids = proc_stats::tree(pid);
+        for (integration, agent, marker) in agents {
+            let kind = SessionKind::Agent {
+                name: agent.clone(),
             };
-            let quiet_for = lock(&session.last_output).elapsed();
-            let pids = proc_stats::tree(pid);
-            for (integration, agent, marker) in &agents {
-                let kind = SessionKind::Agent {
-                    name: agent.clone(),
-                };
+            if let Some(config) = config {
                 let quiet = self
-                    .hibernate_after(&config, &kind)
+                    .hibernate_after(config, &kind)
                     .is_some_and(|after| quiet_for >= after);
                 if !quiet {
                     continue;
                 }
-                let params = serde_json::to_value(DetectParams {
-                    agent: agent.clone(),
-                    pids: pids.clone(),
-                })
-                .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
-                // Integrations without `agent.detect` answer with an error and simply never match.
-                let Ok(reply) = self
-                    .integration_call(
-                        integration,
-                        protocol::method::AGENT_DETECT,
-                        params,
-                        Some(self.call_timeout()),
-                    )
-                    .await
-                else {
-                    continue;
-                };
-                let Ok(Some(detected)) = serde_json::from_value::<Option<Detected>>(reply) else {
-                    continue;
-                };
-                if detected.idle
-                    && !marker
-                        .as_deref()
-                        .is_some_and(|m| proc_stats::runs_marked(pid, m))
-                {
-                    {
-                        let store = self.store();
-                        if let Some(cwd) = proc_stats::cwd(pid).as_deref().and_then(Path::to_str) {
-                            store.set_session_cwd(id, cwd)?;
-                        }
-                        store.set_session_shell_origin(id, true)?;
-                        store.set_session_kind(id, &kind)?;
-                        store.set_session_agent_ref(id, &detected.agent_ref)?;
-                    }
-                    session.hibernating.store(true, Ordering::Relaxed);
-                    let _ = session.pty.kill();
-                    self.emit(Event::SessionChanged(self.session(id)?));
-                }
-                break;
             }
+            let params = serde_json::to_value(DetectParams {
+                agent: agent.clone(),
+                pids: pids.clone(),
+            })
+            .map_err(|e| Error::new(ErrorKind::Internal, e.to_string()))?;
+            // Integrations without `agent.detect` answer with an error and simply never match.
+            let Ok(reply) = self
+                .integration_call(
+                    integration,
+                    protocol::method::AGENT_DETECT,
+                    params,
+                    Some(self.call_timeout()),
+                )
+                .await
+            else {
+                continue;
+            };
+            let Ok(Some(detected)) = serde_json::from_value::<Option<Detected>>(reply) else {
+                continue;
+            };
+            if detected.idle
+                && !marker
+                    .as_deref()
+                    .is_some_and(|m| proc_stats::runs_marked(pid, m))
+            {
+                {
+                    let store = self.store();
+                    if let Some(cwd) = proc_stats::cwd(pid).as_deref().and_then(Path::to_str) {
+                        store.set_session_cwd(id, cwd)?;
+                    }
+                    store.set_session_shell_origin(id, true)?;
+                    store.set_session_kind(id, &kind)?;
+                    store.set_session_agent_ref(id, &detected.agent_ref)?;
+                }
+                session.hibernating.store(true, Ordering::Relaxed);
+                let _ = session.pty.kill();
+                self.emit(Event::SessionChanged(self.session(id)?));
+            }
+            break;
         }
         Ok(())
     }
