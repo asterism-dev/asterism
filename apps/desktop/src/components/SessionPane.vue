@@ -23,6 +23,7 @@ onUnmounted(() => subscription.dispose());
       :session-id="session.id"
       :task-id="session.task_id"
       :live="session.status !== 'exited'"
+      :asleep="session.status === 'hibernated'"
     />
   </div>
 </template>

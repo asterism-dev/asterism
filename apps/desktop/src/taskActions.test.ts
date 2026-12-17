@@ -63,9 +63,9 @@ it('hibernates a task on an awake server', async () => {
   expect(mocks.calls).toEqual(['hibernateTask home']);
 });
 
-it('does not wake a hibernated server just to hibernate a task', async () => {
+it('reports an offline server instead of waking it to hibernate a task', async () => {
   await hibernateTask(task('vm'));
-  expect(mocks.calls).toEqual([]);
+  expect(mocks.calls).toEqual(['toast Error: vm is offline']);
 });
 
 it('leaves a server that is awake alone', async () => {
