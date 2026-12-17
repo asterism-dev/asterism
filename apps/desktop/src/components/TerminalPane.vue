@@ -15,7 +15,13 @@ import { matchAction } from '../shortcuts';
 import { managedState, serverOnline, servers, serverStatusLabel, wakeManaged } from '../servers';
 import { refreshServer, toast } from '../store';
 
-const props = defineProps<{ server: string; sessionId: number; taskId: number; live: boolean }>();
+const props = defineProps<{
+  server: string;
+  sessionId: number;
+  taskId: number;
+  live: boolean;
+  asleep: boolean;
+}>();
 const taskKey = entityKey(props.server, props.taskId);
 const api = () => apiFor(props.server);
 
@@ -28,6 +34,8 @@ const offlineDetail = computed(() => {
 });
 const connecting = computed(() => servers[props.server]?.status.state === 'connecting');
 const waking = ref(false);
+// Set when the session hibernates under this pane; attaching would wake it, so that waits for Resume.
+const sleeping = ref(false);
 
 async function wake() {
   waking.value = true;
@@ -161,7 +169,7 @@ onMounted(() => {
   fit.fit();
   if (props.live) {
     term.onData((data) => {
-      if (!replaying && online.value) void api().send(props.sessionId, data);
+      if (!replaying && online.value && !sleeping.value) void api().send(props.sessionId, data);
     });
     if (online.value) attach();
   } else {
@@ -171,10 +179,29 @@ onMounted(() => {
 });
 
 watch(online, (connected) => {
-  if (term) term.options.disableStdin = !props.live || !connected;
-  if (connected && props.live) attach();
+  if (term) term.options.disableStdin = !props.live || !connected || sleeping.value;
+  if (connected && props.live && !sleeping.value) attach();
   else attached = false;
 });
+
+function resume() {
+  sleeping.value = false;
+  if (term) term.options.disableStdin = !props.live || !online.value;
+  if (online.value) attach();
+}
+
+watch(
+  () => props.asleep,
+  (asleep) => {
+    if (asleep) {
+      sleeping.value = true;
+      attached = false;
+      if (term) term.options.disableStdin = true;
+    } else if (sleeping.value) {
+      resume();
+    }
+  },
+);
 
 onBeforeUnmount(() => {
   disposed = true;
@@ -202,6 +229,10 @@ onBeforeUnmount(() => {
       <p>{{ connecting ? 'Connecting…' : 'Server offline' }}</p>
       <p v-if="!connecting && offlineDetail" class="muted">{{ offlineDetail }}</p>
     </template>
+  </div>
+  <div v-else-if="sleeping" class="blocked">
+    <p>Hibernated</p>
+    <Button @click="resume">Resume</Button>
   </div>
 </template>
 

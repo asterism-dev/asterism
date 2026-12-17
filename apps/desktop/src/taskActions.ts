@@ -22,6 +22,10 @@ export function archiveTask(task: Task) {
     .catch(report);
 }
 
+export async function hibernateTask(task: Task) {
+  await apiFor(task.server).hibernateTask(task.id).catch(report);
+}
+
 export function restoreTask(task: Task) {
   awakeApi(task.server)
     .then((api) => api.restoreTask(task.id))

@@ -10,6 +10,7 @@ use asterism_core::daemon::{Daemon, DaemonOptions};
 use asterism_core::paths::Paths;
 use asterism_core::proc_stats;
 use asterism_core::store::Store;
+use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::*;
 use common::{eventually, eventually_async, init_repo};
 
@@ -451,4 +452,177 @@ async fn shell_with_an_agent_ref_killed_from_outside_stays_exited() {
     let name = Path::new(&shell).file_name().unwrap().to_str().unwrap();
     assert!(eventually(|| signal_in(&dir, name, "KILL")).await);
     wait_status(&f.daemon, f.session, SessionStatus::Exited).await;
+}
+
+fn task_of(f: &Fixture) -> i64 {
+    f.daemon.session(f.session).unwrap().task_id
+}
+
+fn hook(f: &Fixture, event: HookEvent) {
+    f.daemon
+        .hook(SessionHookParams {
+            session_id: f.session,
+            event,
+            agent_ref: Some("r1".into()),
+            subagent: None,
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn task_hibernate_puts_a_waiting_session_to_sleep_and_attach_wakes_it() {
+    let f = idle_session().await;
+    hook(&f, HookEvent::Notification);
+    wait_status(&f.daemon, f.session, SessionStatus::WaitingInput).await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    wait_status(&f.daemon, f.session, SessionStatus::Hibernated).await;
+    assert_eq!(running(&f.daemon), 0);
+
+    f.daemon.attach(f.session).await.unwrap();
+    assert!(
+        eventually_async(async || screen(&f.daemon, f.session).await.contains("resumed r1")).await
+    );
+}
+
+#[tokio::test]
+async fn task_hibernate_ignores_attach_and_disabled_auto_hibernation() {
+    let f = idle_session().await;
+    let config = AgentConfig {
+        args: vec![f.home.path().display().to_string()],
+        hibernate_after_min: Some(0),
+        ..Default::default()
+    };
+    f.daemon.set_agent_config("echo-agent", &config).unwrap();
+    let _attached = f.daemon.attach(f.session).await.unwrap();
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    wait_status(&f.daemon, f.session, SessionStatus::Hibernated).await;
+}
+
+#[tokio::test]
+async fn task_hibernate_skips_a_working_session() {
+    let f = idle_session().await;
+    hook(&f, HookEvent::PromptSubmit);
+    wait_status(&f.daemon, f.session, SessionStatus::Working).await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(running(&f.daemon), 1);
+    assert_ne!(
+        f.daemon.session(f.session).unwrap().status,
+        SessionStatus::Hibernated
+    );
+}
+
+#[tokio::test]
+async fn task_hibernate_skips_a_session_without_agent_ref() {
+    let (_home, _repo, daemon, project) = setup();
+    let created = daemon
+        .create_task(TaskCreateParams {
+            project_id: project.id,
+            title: "t".into(),
+            agent: Some("echo-agent".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let session = created.session.unwrap().id;
+    wait_status(&daemon, session, SessionStatus::Idle).await;
+    daemon.hibernate_task(created.task.id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(running(&daemon), 1);
+    assert_eq!(daemon.session(session).unwrap().status, SessionStatus::Idle);
+}
+
+#[tokio::test]
+async fn task_hibernate_is_a_noop_when_repeated() {
+    let f = idle_session().await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    wait_status(&f.daemon, f.session, SessionStatus::Hibernated).await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    assert_eq!(
+        f.daemon.session(f.session).unwrap().status,
+        SessionStatus::Hibernated
+    );
+}
+
+#[tokio::test]
+async fn task_hibernate_leaves_an_archived_task_alone() {
+    let f = idle_session().await;
+    f.daemon.archive_task(task_of(&f)).await.unwrap();
+    wait_status(&f.daemon, f.session, SessionStatus::Exited).await;
+    let task = f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    assert!(task.archived);
+    assert_eq!(
+        f.daemon.session(f.session).unwrap().status,
+        SessionStatus::Exited
+    );
+}
+
+fn disable_auto_hibernation(f: &Fixture) {
+    let config = AgentConfig {
+        args: vec![f.home.path().display().to_string()],
+        hibernate_after_min: Some(0),
+        ..Default::default()
+    };
+    f.daemon.set_agent_config("echo-agent", &config).unwrap();
+}
+
+#[tokio::test]
+async fn task_hibernate_hibernates_an_attached_agent_in_a_shell() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().canonicalize().unwrap();
+    let f = quiet_shell("fake-agent", "sleep 30", Some(&dir)).await;
+    disable_auto_hibernation(&f);
+    let _attached = f.daemon.attach(f.session).await.unwrap();
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    wait_status(&f.daemon, f.session, SessionStatus::Hibernated).await;
+    assert_eq!(
+        f.daemon.session(f.session).unwrap().kind,
+        SessionKind::Agent {
+            name: "echo-agent".into()
+        }
+    );
+    assert_eq!(stored_cwd(&f), Some(dir.display().to_string()));
+}
+
+#[tokio::test]
+async fn task_hibernate_leaves_a_plain_shell_running() {
+    let f = quiet_shell("plain", "sleep 30", None).await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(running(&f.daemon), 1);
+    assert_eq!(
+        f.daemon.session(f.session).unwrap().kind,
+        SessionKind::Shell
+    );
+}
+
+#[tokio::test]
+async fn task_hibernate_leaves_a_busy_agent_in_a_shell_running() {
+    let f = quiet_shell("fake-agent", "sh -c \"sleep 30; : bg-marker\"", None).await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(running(&f.daemon), 1);
+    assert_eq!(
+        f.daemon.session(f.session).unwrap().kind,
+        SessionKind::Shell
+    );
+}
+
+#[tokio::test]
+async fn task_hibernate_leaves_a_working_agent_in_a_shell_running() {
+    let f = quiet_shell("busy-agent", "sleep 30", None).await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(running(&f.daemon), 1);
+    assert_eq!(
+        f.daemon.session(f.session).unwrap().kind,
+        SessionKind::Shell
+    );
+}
+
+#[tokio::test]
+async fn task_hibernate_of_an_unknown_task_is_not_found() {
+    let (_home, _repo, daemon, _project) = setup();
+    let err = daemon.hibernate_task(999).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
 }

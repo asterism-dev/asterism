@@ -207,6 +207,7 @@ export function createApi(transport: Transport) {
     updateProject: (projectId: number, defaultBase: string | null) =>
       call<Wire<Project>>('project.update', { project_id: projectId, default_base: defaultBase }),
     archiveTask: (taskId: number) => call<Wire<Task>>('task.archive', { task_id: taskId }),
+    hibernateTask: (taskId: number) => call<Wire<Task>>('task.hibernate', { task_id: taskId }),
     restoreTask: (taskId: number) => call<Wire<Task>>('task.restore', { task_id: taskId }),
     deleteCheck: (taskId: number) =>
       call<TaskDeleteCheck>('task.delete_check', { task_id: taskId }),

@@ -42,7 +42,7 @@ import { leaveSettings } from '../settingsGuard';
 import { isScratch, scratchGroups } from '../scratch';
 import { newTerminal, startSession } from '../sessionActions';
 import { withHint } from '../shortcuts';
-import { archiveTask, deleteTask } from '../taskActions';
+import { archiveTask, deleteTask, hibernateTask } from '../taskActions';
 import Kbd from './Kbd.vue';
 import NotificationsView from './NotificationsView.vue';
 import ServerBadge from './ServerBadge.vue';
@@ -263,6 +263,7 @@ function taskMenu(e: MouseEvent, t: Task) {
                 .then(() => toast(`Copied ${t.branch}`), report),
           },
         ]),
+    { label: 'Hibernate task', disabled, action: () => hibernateTask(t) },
     { label: 'Archive task', disabled, action: () => archiveTask(t) },
     { label: 'Delete task', danger: true, disabled, action: () => deleteTask(t) },
   ]);

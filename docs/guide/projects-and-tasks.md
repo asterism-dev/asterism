@@ -108,6 +108,8 @@ Right-click a **task** for:
 - **New shell**
 - **Reveal worktree**
 - **Copy branch name**
+- **Hibernate task**: puts the task's agent sessions to sleep now, also ones waiting for an answer; opening
+  the task wakes them
 - **Archive task**
 - **Delete task**
 
@@ -225,6 +227,7 @@ CLI:
 
 ```sh
 asterism task list [--all]          # --all includes archived tasks
+asterism task hibernate <ID>
 asterism task archive <ID>
 asterism task restore <ID>
 asterism task delete <ID> [--delete-branch]
