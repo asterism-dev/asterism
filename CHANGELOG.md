@@ -1,3 +1,9 @@
+## v0.41.0 (2026-12-17)
+
+### Feat
+
+- add manual task hibernation (#51)
+
 ## v0.40.0 (2026-12-16)
 
 ### Feat
