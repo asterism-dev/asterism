@@ -10,6 +10,7 @@ use asterism_core::daemon::{Daemon, DaemonOptions};
 use asterism_core::paths::Paths;
 use asterism_core::proc_stats;
 use asterism_core::store::Store;
+use asterism_proto::rpc::ErrorKind;
 use asterism_proto::types::*;
 use common::{eventually, eventually_async, init_repo};
 
@@ -605,4 +606,23 @@ async fn task_hibernate_leaves_a_busy_agent_in_a_shell_running() {
         f.daemon.session(f.session).unwrap().kind,
         SessionKind::Shell
     );
+}
+
+#[tokio::test]
+async fn task_hibernate_leaves_a_working_agent_in_a_shell_running() {
+    let f = quiet_shell("busy-agent", "sleep 30", None).await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(running(&f.daemon), 1);
+    assert_eq!(
+        f.daemon.session(f.session).unwrap().kind,
+        SessionKind::Shell
+    );
+}
+
+#[tokio::test]
+async fn task_hibernate_of_an_unknown_task_is_not_found() {
+    let (_home, _repo, daemon, _project) = setup();
+    let err = daemon.hibernate_task(999).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
 }

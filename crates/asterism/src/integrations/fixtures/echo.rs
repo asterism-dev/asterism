@@ -259,13 +259,17 @@ impl Echo {
             m if m.starts_with("forge.checks.") => self.checks(&m["forge.checks.".len()..], params),
             method::AGENT_DETECT => {
                 let pids = params.get("pids").and_then(Value::as_array);
-                let idle_agent = pids
+                let commands: Vec<String> = pids
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_u64)
-                    .any(|pid| command_of(pid).contains("fake-agent"));
-                Ok(if idle_agent {
+                    .map(command_of)
+                    .collect();
+                let runs = |name: &str| commands.iter().any(|c| c.contains(name));
+                Ok(if runs("fake-agent") {
                     json!({"agent_ref": "r9", "idle": true})
+                } else if runs("busy-agent") {
+                    json!({"agent_ref": "r9", "idle": false})
                 } else {
                     Value::Null
                 })

@@ -2078,9 +2078,17 @@ impl Daemon {
                 continue;
             };
             if stored.session.kind == SessionKind::Shell {
-                self.hibernate_shell(stored.session.id, &live, &agents, None)
-                    .await?;
-            } else if self.supports_hibernate(&stored.session.kind)
+                // One shell failing must not keep the task's other sessions awake.
+                if let Err(e) = self
+                    .hibernate_shell(stored.session.id, &live, &agents, None)
+                    .await
+                {
+                    eprintln!(
+                        "asterismd: hibernating session {} failed: {e}",
+                        stored.session.id
+                    );
+                }
+            } else if self.hibernatable_agent(&stored.session.kind).is_some()
                 && hibernate::can_hibernate_now(*live.status.borrow(), stored.agent_ref.is_some())
             {
                 live.hibernating.store(true, Ordering::Relaxed);
@@ -3145,21 +3153,19 @@ impl Daemon {
         Ok(())
     }
 
-    fn supports_hibernate(&self, kind: &SessionKind) -> bool {
+    /// The agent's name when the session is an agent that supports hibernation.
+    fn hibernatable_agent<'a>(&self, kind: &'a SessionKind) -> Option<&'a str> {
         let SessionKind::Agent { name } = kind else {
-            return false;
+            return None;
         };
-        self.agent_decl(name)
-            .is_some_and(|(_, decl)| decl.settings.contains(&AgentSettingKind::Hibernate))
+        let (_, decl) = self.agent_decl(name)?;
+        decl.settings
+            .contains(&AgentSettingKind::Hibernate)
+            .then_some(name.as_str())
     }
 
     fn hibernate_after(&self, config: &Config, kind: &SessionKind) -> Option<Duration> {
-        if !self.supports_hibernate(kind) {
-            return None;
-        }
-        let SessionKind::Agent { name } = kind else {
-            return None;
-        };
+        let name = self.hibernatable_agent(kind)?;
         let minutes = config.agents.get(name).and_then(|a| a.hibernate_after_min);
         hibernate::timeout(minutes, self.options.hibernate_minute)
     }
