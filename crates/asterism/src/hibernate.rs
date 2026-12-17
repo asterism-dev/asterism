@@ -26,6 +26,11 @@ pub fn should_hibernate(
         && after.is_some_and(|after| quiet_for >= after)
 }
 
+/// A manual hibernate skips `Working` so a running turn is not cut off.
+pub fn can_hibernate_now(status: SessionStatus, has_agent_ref: bool) -> bool {
+    matches!(status, SessionStatus::Idle | SessionStatus::WaitingInput) && has_agent_ref
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +89,20 @@ mod tests {
             SessionStatus::Hibernated,
         ] {
             assert!(!should_hibernate(status, MIN, false, true, after));
+        }
+    }
+
+    #[test]
+    fn only_idle_or_waiting_sessions_with_a_ref_hibernate_on_request() {
+        assert!(can_hibernate_now(SessionStatus::Idle, true));
+        assert!(can_hibernate_now(SessionStatus::WaitingInput, true));
+        assert!(!can_hibernate_now(SessionStatus::WaitingInput, false));
+        for status in [
+            SessionStatus::Working,
+            SessionStatus::Exited,
+            SessionStatus::Hibernated,
+        ] {
+            assert!(!can_hibernate_now(status, true));
         }
     }
 }

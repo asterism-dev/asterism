@@ -452,3 +452,106 @@ async fn shell_with_an_agent_ref_killed_from_outside_stays_exited() {
     assert!(eventually(|| signal_in(&dir, name, "KILL")).await);
     wait_status(&f.daemon, f.session, SessionStatus::Exited).await;
 }
+
+fn task_of(f: &Fixture) -> i64 {
+    f.daemon.session(f.session).unwrap().task_id
+}
+
+fn hook(f: &Fixture, event: HookEvent) {
+    f.daemon
+        .hook(SessionHookParams {
+            session_id: f.session,
+            event,
+            agent_ref: Some("r1".into()),
+            subagent: None,
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn task_hibernate_puts_a_waiting_session_to_sleep_and_attach_wakes_it() {
+    let f = idle_session().await;
+    hook(&f, HookEvent::Notification);
+    wait_status(&f.daemon, f.session, SessionStatus::WaitingInput).await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    wait_status(&f.daemon, f.session, SessionStatus::Hibernated).await;
+    assert_eq!(running(&f.daemon), 0);
+
+    f.daemon.attach(f.session).await.unwrap();
+    assert!(
+        eventually_async(async || screen(&f.daemon, f.session).await.contains("resumed r1")).await
+    );
+}
+
+#[tokio::test]
+async fn task_hibernate_ignores_attach_and_disabled_auto_hibernation() {
+    let f = idle_session().await;
+    let config = AgentConfig {
+        args: vec![f.home.path().display().to_string()],
+        hibernate_after_min: Some(0),
+        ..Default::default()
+    };
+    f.daemon.set_agent_config("echo-agent", &config).unwrap();
+    let _attached = f.daemon.attach(f.session).await.unwrap();
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    wait_status(&f.daemon, f.session, SessionStatus::Hibernated).await;
+}
+
+#[tokio::test]
+async fn task_hibernate_skips_a_working_session() {
+    let f = idle_session().await;
+    hook(&f, HookEvent::PromptSubmit);
+    wait_status(&f.daemon, f.session, SessionStatus::Working).await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(running(&f.daemon), 1);
+    assert_ne!(
+        f.daemon.session(f.session).unwrap().status,
+        SessionStatus::Hibernated
+    );
+}
+
+#[tokio::test]
+async fn task_hibernate_skips_a_session_without_agent_ref() {
+    let (_home, _repo, daemon, project) = setup();
+    let created = daemon
+        .create_task(TaskCreateParams {
+            project_id: project.id,
+            title: "t".into(),
+            agent: Some("echo-agent".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let session = created.session.unwrap().id;
+    wait_status(&daemon, session, SessionStatus::Idle).await;
+    daemon.hibernate_task(created.task.id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(running(&daemon), 1);
+    assert_eq!(daemon.session(session).unwrap().status, SessionStatus::Idle);
+}
+
+#[tokio::test]
+async fn task_hibernate_is_a_noop_when_repeated() {
+    let f = idle_session().await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    wait_status(&f.daemon, f.session, SessionStatus::Hibernated).await;
+    f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    assert_eq!(
+        f.daemon.session(f.session).unwrap().status,
+        SessionStatus::Hibernated
+    );
+}
+
+#[tokio::test]
+async fn task_hibernate_leaves_an_archived_task_alone() {
+    let f = idle_session().await;
+    f.daemon.archive_task(task_of(&f)).await.unwrap();
+    wait_status(&f.daemon, f.session, SessionStatus::Exited).await;
+    let task = f.daemon.hibernate_task(task_of(&f)).await.unwrap();
+    assert!(task.archived);
+    assert_eq!(
+        f.daemon.session(f.session).unwrap().status,
+        SessionStatus::Exited
+    );
+}

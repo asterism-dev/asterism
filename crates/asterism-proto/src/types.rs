@@ -24,6 +24,7 @@ pub mod method {
     pub const TASK_CREATE: &str = "task.create";
     pub const TASK_CREATE_SCRATCH: &str = "task.create_scratch";
     pub const TASK_ARCHIVE: &str = "task.archive";
+    pub const TASK_HIBERNATE: &str = "task.hibernate";
     pub const TASK_RENAME: &str = "task.rename";
     pub const TASK_DIFF: &str = "task.diff";
     pub const ACTIVITY_LIST: &str = "activity.list";

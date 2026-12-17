@@ -2065,6 +2065,26 @@ impl Daemon {
         Ok(task)
     }
 
+    /// Hibernates the task's resumable sessions now, regardless of the timeout or an attached client.
+    pub async fn hibernate_task(&self, task_id: i64) -> Result<Task> {
+        let task = self.task(task_id)?;
+        if task.archived {
+            return Ok(task);
+        }
+        for stored in self.store().sessions(Some(task_id))? {
+            let Ok(live) = self.live(stored.session.id) else {
+                continue;
+            };
+            if self.supports_hibernate(&stored.session.kind)
+                && hibernate::can_hibernate_now(*live.status.borrow(), stored.agent_ref.is_some())
+            {
+                live.hibernating.store(true, Ordering::Relaxed);
+                let _ = live.pty.kill();
+            }
+        }
+        Ok(task)
+    }
+
     pub async fn archive_cleanup_loop(self: Arc<Self>) {
         loop {
             tokio::time::sleep(ARCHIVE_SWEEP).await;
@@ -3120,14 +3140,21 @@ impl Daemon {
         Ok(())
     }
 
+    fn supports_hibernate(&self, kind: &SessionKind) -> bool {
+        let SessionKind::Agent { name } = kind else {
+            return false;
+        };
+        self.agent_decl(name)
+            .is_some_and(|(_, decl)| decl.settings.contains(&AgentSettingKind::Hibernate))
+    }
+
     fn hibernate_after(&self, config: &Config, kind: &SessionKind) -> Option<Duration> {
+        if !self.supports_hibernate(kind) {
+            return None;
+        }
         let SessionKind::Agent { name } = kind else {
             return None;
         };
-        let (_, decl) = self.agent_decl(name)?;
-        if !decl.settings.contains(&AgentSettingKind::Hibernate) {
-            return None;
-        }
         let minutes = config.agents.get(name).and_then(|a| a.hibernate_after_min);
         hibernate::timeout(minutes, self.options.hibernate_minute)
     }
