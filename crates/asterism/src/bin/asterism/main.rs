@@ -259,6 +259,10 @@ enum TaskCmd {
     Restore {
         id: i64,
     },
+    /// Put the task's resumable agent sessions to sleep now.
+    Hibernate {
+        id: i64,
+    },
     /// Delete the task and its worktree, optionally its branch too.
     Delete {
         id: i64,
@@ -683,6 +687,12 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
         Cmd::Task(TaskCmd::Restore { id }) => {
             let task: Task = client
                 .call(method::TASK_RESTORE, TaskIdParams { task_id: id })
+                .await?;
+            print(json, &task, || task_line(&task));
+        }
+        Cmd::Task(TaskCmd::Hibernate { id }) => {
+            let task: Task = client
+                .call(method::TASK_HIBERNATE, TaskIdParams { task_id: id })
                 .await?;
             print(json, &task, || task_line(&task));
         }

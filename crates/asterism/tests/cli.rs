@@ -93,6 +93,13 @@ fn archive_restore_and_delete_from_the_cli() {
 }
 
 #[test]
+fn task_hibernate_from_the_cli_returns_the_task() {
+    let node = Node::new();
+    let id = node.json(&["task", "new", "--no-agent", "sleepy"])["task"]["id"].to_string();
+    assert_eq!(node.json(&["task", "hibernate", &id])["title"], "sleepy");
+}
+
+#[test]
 fn hook_reports_status_and_is_silent_outside_sessions() {
     let node = Node::new();
     let task = node.json(&["task", "new", "--no-agent", "hooked"])["task"]["id"].to_string();
