@@ -26,11 +26,12 @@ vi.mock('./api', () => ({
       deleteTasks: call('deleteTasks'),
       archiveTask: call('archiveTask'),
       restoreTask: call('restoreTask'),
+      hibernateTask: call('hibernateTask'),
     };
   },
 }));
 
-import { deleteTask, deleteTasks, restoreTask, restoreTasks } from './taskActions';
+import { deleteTask, deleteTasks, hibernateTask, restoreTask, restoreTasks } from './taskActions';
 import type { Task } from './types';
 
 const task = (server: string) => ({ id: 1, title: 't', server }) as unknown as Task;
@@ -55,6 +56,16 @@ it('wakes a hibernated server before bulk deleting', async () => {
 it('wakes a hibernated server before restoring', async () => {
   await restoreTasks([task('vm')]);
   expect(mocks.calls).toEqual(['wake vm', 'online vm', 'restoreTask vm']);
+});
+
+it('hibernates a task on an awake server', async () => {
+  await hibernateTask(task('home'));
+  expect(mocks.calls).toEqual(['hibernateTask home']);
+});
+
+it('does not wake a hibernated server just to hibernate a task', async () => {
+  await hibernateTask(task('vm'));
+  expect(mocks.calls).toEqual([]);
 });
 
 it('leaves a server that is awake alone', async () => {

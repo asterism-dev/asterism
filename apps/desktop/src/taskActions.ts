@@ -22,6 +22,12 @@ export function archiveTask(task: Task) {
     .catch(report);
 }
 
+// A hibernated server's sessions are asleep already; waking it would do the opposite.
+export async function hibernateTask(task: Task) {
+  if (managedState(task.server) === 'hibernated') return;
+  await apiFor(task.server).hibernateTask(task.id).catch(report);
+}
+
 export function restoreTask(task: Task) {
   awakeApi(task.server)
     .then((api) => api.restoreTask(task.id))
